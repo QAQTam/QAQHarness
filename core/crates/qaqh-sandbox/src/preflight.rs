@@ -1,4 +1,5 @@
 
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -7,14 +8,16 @@ use crate::SandboxBackend;
 #[cfg(target_os = "linux")]
 use crate::SandboxCapabilities;
 
-mod guard;
+pub(crate) mod guard;
 #[cfg(test)]
 mod tests;
 
 pub use guard::{
     cached_write_isolation_verified, enforcement_proof, run_blocking, start, status,
 };
-use guard::{finish_run, now_ms, state_slot};
+use guard::state_slot;
+#[cfg(not(windows))]
+use guard::finish_run;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +71,7 @@ pub struct SandboxPreflightReport {
     pub finished_at_ms: Option<i64>,
 }
 
-fn mark_step_running(run_id: &str, idx: usize) {
+pub(crate) fn mark_step_running(run_id: &str, idx: usize) {
     let mut guard = state_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -83,7 +86,7 @@ fn mark_step_running(run_id: &str, idx: usize) {
     guard.progress_percent = ((idx * 100) / total) as u8;
 }
 
-fn complete_step(
+pub(crate) fn complete_step(
     run_id: &str,
     idx: usize,
     status: SandboxPreflightStepStatus,
@@ -117,7 +120,7 @@ fn complete_step(
 fn execute_preflight_run(run_id: &str) {
     #[cfg(windows)]
     {
-        execute_windows_preflight(run_id);
+        crate::mxc::preflight::run(run_id);
         return;
     }
     #[cfg(target_os = "linux")]
@@ -144,455 +147,6 @@ fn execute_preflight_run(run_id: &str) {
             false,
         );
     }
-}
-
-#[cfg(windows)]
-fn execute_windows_preflight(run_id: &str) {
-    use crate::win::{
-        acl, desktop,
-        events::NullSink,
-        policy::{AceMode, AceOp, AceTarget, NetworkPolicy, Precreate, SbxPolicy, build_ace_plan},
-        projfs, sid, spawn, token,
-    };
-
-    let comspec =
-        std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\system32\\cmd.exe".into());
-    let cmd_line = |inner: &str| format!("\"{comspec}\" /c {inner}");
-    let quoted = |p: &std::path::Path| format!("\"{}\"", p.display());
-
-    mark_step_running(run_id, 0);
-    let t0 = Instant::now();
-    let elevated = token::is_elevated();
-    if elevated {
-        complete_step(
-            run_id,
-            0,
-            SandboxPreflightStepStatus::Warning,
-            "当前进程处于管理员提权 (Elevated) 状态；Administrators 组对象可能绕过受限令牌写拦截"
-                .into(),
-            Some("建议以普通标准用户（非管理员）身份启动客户端与守护进程，以确保受限令牌 DACL 写隔离对所有个人文件严格生效。".into()),
-            t0.elapsed().as_millis() as u64,
-        );
-    } else {
-        complete_step(
-            run_id,
-            0,
-            SandboxPreflightStepStatus::Passed,
-            "当前进程以标准非提权用户运行，受限令牌边界正常".into(),
-            None,
-            t0.elapsed().as_millis() as u64,
-        );
-    }
-
-    mark_step_running(run_id, 1);
-    let t1 = Instant::now();
-    let cap = match sid::capability_sid() {
-        Ok(cap) => cap,
-        Err(err) => {
-            complete_step(
-                run_id,
-                1,
-                SandboxPreflightStepStatus::Failed,
-                format!("生成 Capability SID 失败: {err}"),
-                Some("请检查 Windows 安全子系统 (Advapi32) 状态。".into()),
-                t1.elapsed().as_millis() as u64,
-            );
-            finish_run(
-                run_id,
-                SandboxPreflightState::Failed,
-                SandboxBackend::None,
-                false,
-                false,
-            );
-            return;
-        }
-    };
-    let cap_text = sid::sid_to_string(&cap);
-    let everyone = sid::everyone_sid();
-    let tok = match token::create_restricted_token(&[cap.clone(), everyone]) {
-        Ok(tok) => tok,
-        Err(err) => {
-            complete_step(
-                run_id,
-                1,
-                SandboxPreflightStepStatus::Failed,
-                format!("派生 WRITE_RESTRICTED 受限令牌失败: {err}"),
-                Some("请检查本地安全策略是否限制了 CreateRestrictedToken。".into()),
-                t1.elapsed().as_millis() as u64,
-            );
-            finish_run(
-                run_id,
-                SandboxPreflightState::Failed,
-                SandboxBackend::None,
-                false,
-                false,
-            );
-            return;
-        }
-    };
-    let priv_desktop = match desktop::create_private_desktop(&cap_text) {
-        Ok(d) => d,
-        Err(err) => {
-            complete_step(
-                run_id,
-                1,
-                SandboxPreflightStepStatus::Failed,
-                format!("创建沙箱私有桌面失败: {err}"),
-                Some("请确认守护进程运行在交互式窗口站 (WinSta0) 下，而非受限服务会话。".into()),
-                t1.elapsed().as_millis() as u64,
-            );
-            finish_run(
-                run_id,
-                SandboxPreflightState::Failed,
-                SandboxBackend::None,
-                false,
-                false,
-            );
-            return;
-        }
-    };
-    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let ps_probe = format!(
-        "\"{system_root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"exit 0\""
-    );
-    let probe_env = vec![
-        ("SystemRoot".into(), system_root.clone()),
-        ("ComSpec".into(), comspec.clone()),
-    ];
-    let probe_cwd = std::path::Path::new(&system_root);
-    let user32_res = {
-        use windows::Win32::System::Diagnostics::Debug::{
-            SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
-        };
-        let prev_mode = unsafe {
-            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)
-        };
-        let spawned = spawn::spawn(
-            &spawn::Isolation::RestrictedToken {
-                token: tok.handle(),
-            },
-            &ps_probe,
-            probe_cwd,
-            &probe_env,
-            Some(priv_desktop.name()),
-        );
-        unsafe {
-            SetErrorMode(prev_mode);
-        }
-        spawned
-            .map_err(|e| format!("spawn: {e}"))
-            .and_then(|child| child.wait().map_err(|e| format!("wait: {e}")))
-    };
-    match user32_res {
-        Ok(exit) if exit.code == 0 => {}
-        Ok(exit) => {
-            complete_step(
-                run_id,
-                1,
-                SandboxPreflightStepStatus::Failed,
-                format!(
-                    "受限令牌私有桌面 user32 初始化探针失败 (exit=0x{:08X})",
-                    exit.code
-                ),
-                Some("私有桌面 DACL 或 ConPTY 启动配置异常，导致加载 user32.dll 的 shell 无法初始化（如 0xC0000142）。".into()),
-                t1.elapsed().as_millis() as u64,
-            );
-            finish_run(
-                run_id,
-                SandboxPreflightState::Failed,
-                SandboxBackend::None,
-                false,
-                false,
-            );
-            return;
-        }
-        Err(err) => {
-            complete_step(
-                run_id,
-                1,
-                SandboxPreflightStepStatus::Failed,
-                format!("启动受限令牌 user32 初始化探针失败: {err}"),
-                Some("请检查受限令牌、私有桌面与 ConPTY 创建权限。".into()),
-                t1.elapsed().as_millis() as u64,
-            );
-            finish_run(
-                run_id,
-                SandboxPreflightState::Failed,
-                SandboxBackend::None,
-                false,
-                false,
-            );
-            return;
-        }
-    }
-    complete_step(
-        run_id,
-        1,
-        SandboxPreflightStepStatus::Passed,
-        format!(
-            "WRITE_RESTRICTED 受限令牌、私有桌面 ({}) 与 user32/ConPTY 探针就绪",
-            priv_desktop.name()
-        ),
-        None,
-        t1.elapsed().as_millis() as u64,
-    );
-
-    let base = std::env::temp_dir().join(format!(
-        "qaqh-sbx-preflight-{}-{}",
-        std::process::id(),
-        now_ms()
-    ));
-    let scratch = base.join("scratch");
-    let ws_a = base.join("ws_a");
-    let git_dir = ws_a.join(".git");
-    let ws_b = base.join("ws_b");
-    let protected_file = ws_b.join("protected.txt");
-
-    let setup_res = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(scratch.join("tmp"))?;
-        std::fs::create_dir_all(scratch.join("home"))?;
-        std::fs::create_dir_all(&git_dir)?;
-        std::fs::write(git_dir.join("config"), "gitcfg")?;
-        std::fs::create_dir_all(&ws_b)?;
-        std::fs::write(&protected_file, "old")?;
-        Ok(())
-    })();
-
-    if let Err(err) = setup_res {
-        let _ = std::fs::remove_dir_all(&base);
-        complete_step(
-            run_id,
-            2,
-            SandboxPreflightStepStatus::Failed,
-            format!("创建自检临时目录失败: {err}"),
-            Some("请检查系统 TEMP 目录读写权限与剩余磁盘空间。".into()),
-            0,
-        );
-        finish_run(
-            run_id,
-            SandboxPreflightState::Failed,
-            SandboxBackend::None,
-            false,
-            false,
-        );
-        return;
-    }
-
-    mark_step_running(run_id, 2);
-    let t2 = Instant::now();
-    let policy = SbxPolicy {
-        writable_roots: vec![ws_a.clone()],
-        writable_files: vec![],
-        deny_write_paths: vec![git_dir.clone()],
-        network: NetworkPolicy::Deny,
-        isolation: crate::win::policy::IsolationKind::Token,
-        readable_roots: vec![],
-        capabilities: vec![],
-        writable_registry_keys: vec![],
-        redirect: false,
-    };
-    let mut plan = build_ace_plan(&policy, &cap);
-    plan.push(AceOp {
-        path: scratch.clone(),
-        mode: AceMode::Allow,
-        sid: cap.clone(),
-        inherit_tree: true,
-        precreate: Precreate::None,
-        full_mask: false,
-        kind: AceTarget::File,
-    });
-
-    if let Err(err) = acl::apply_ops(&plan, &NullSink) {
-        let _ = std::fs::remove_dir_all(&base);
-        complete_step(
-            run_id,
-            2,
-            SandboxPreflightStepStatus::Failed,
-            format!("挂载 Capability SID DACL 失败: {err}"),
-            Some("请确认系统临时目录与工作区位于支持 DACL 的 NTFS/ReFS 分区。".into()),
-            t2.elapsed().as_millis() as u64,
-        );
-        finish_run(
-            run_id,
-            SandboxPreflightState::Failed,
-            SandboxBackend::None,
-            false,
-            false,
-        );
-        return;
-    }
-
-    let env_pairs = vec![
-        (
-            "SystemRoot".into(),
-            std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()),
-        ),
-        ("ComSpec".into(), comspec.clone()),
-        ("TEMP".into(), scratch.join("tmp").display().to_string()),
-        ("TMP".into(), scratch.join("tmp").display().to_string()),
-    ];
-    let run_probe = |inner: String| -> std::io::Result<spawn::Exit> {
-        let child = spawn::spawn(
-            &spawn::Isolation::RestrictedToken {
-                token: tok.handle(),
-            },
-            &cmd_line(&inner),
-            &scratch,
-            &env_pairs,
-            Some(priv_desktop.name()),
-        )
-        .map_err(|e| std::io::Error::other(format!("spawn: {e}")))?;
-        child.wait()
-    };
-
-    let ok_file = ws_a.join("ok.txt");
-    let allow_res = run_probe(format!("echo x > {}", quoted(&ok_file)));
-    let allow_ok = allow_res
-        .as_ref()
-        .map(|e| e.code == 0 && ok_file.exists())
-        .unwrap_or(false);
-    let deny_res = run_probe(format!("echo x > {}", quoted(&protected_file)));
-    let deny_outside_ok = deny_res
-        .as_ref()
-        .map(|e| {
-            e.code != 0
-                && std::fs::read_to_string(&protected_file)
-                    .map(|c| c == "old")
-                    .unwrap_or(false)
-        })
-        .unwrap_or(false);
-
-    if allow_ok && deny_outside_ok {
-        complete_step(
-            run_id,
-            2,
-            SandboxPreflightStepStatus::Passed,
-            "授权工作区写入成功，未授权外部路径写入已被内核 DACL 拒绝".into(),
-            None,
-            t2.elapsed().as_millis() as u64,
-        );
-    } else {
-        let _ = std::fs::remove_dir_all(&base);
-        let probe_status = |res: &std::io::Result<spawn::Exit>| -> String {
-            match res {
-                Ok(e) => format!("exit=0x{:08X}", e.code),
-                Err(err) => format!("err={err}"),
-            }
-        };
-        let effective_deny = allow_ok && deny_outside_ok;
-        complete_step(
-            run_id,
-            2,
-            SandboxPreflightStepStatus::Failed,
-            format!(
-                "DACL 写隔离探针未通过 (allow_write={allow_ok} [{}], deny_outside={effective_deny} [{}])",
-                probe_status(&allow_res),
-                probe_status(&deny_res),
-            ),
-            Some(if elevated {
-                "当前处于管理员提权状态导致受限令牌未能拦截外部写入，请降权以普通用户身份重新启动应用。".into()
-            } else {
-                "请确认工作区与临时目录位于支持 NTFS ACL 的磁盘分区，且受限子进程未被安全策略拦截启动。".into()
-            }),
-            t2.elapsed().as_millis() as u64,
-        );
-        finish_run(
-            run_id,
-            SandboxPreflightState::Failed,
-            SandboxBackend::None,
-            false,
-            false,
-        );
-        return;
-    }
-
-    mark_step_running(run_id, 3);
-    let t3 = Instant::now();
-    let git_config = git_dir.join("config");
-    let deny_git_write = run_probe(format!("echo x > {}", quoted(&git_config)))
-        .map(|e| e.code != 0)
-        .unwrap_or(false);
-    let allow_git_read = run_probe(format!("type {}", quoted(&git_config)))
-        .map(|e| e.code == 0 && String::from_utf8_lossy(&e.stdout).contains("gitcfg"))
-        .unwrap_or(false);
-
-    let _ = std::fs::remove_dir_all(&base);
-
-    if deny_git_write && allow_git_read {
-        complete_step(
-            run_id,
-            3,
-            SandboxPreflightStepStatus::Passed,
-            "敏感子目录 (.git) 显式 Deny ACE 写保护与只读透传验证通过".into(),
-            None,
-            t3.elapsed().as_millis() as u64,
-        );
-    } else {
-        complete_step(
-            run_id,
-            3,
-            SandboxPreflightStepStatus::Failed,
-            format!(
-                "敏感目录保护探针失败 (deny_write={deny_git_write}, allow_read={allow_git_read})"
-            ),
-            Some("请检查文件系统 explicit Deny ACE 顺序是否被安全软件篡改。".into()),
-            t3.elapsed().as_millis() as u64,
-        );
-        finish_run(
-            run_id,
-            SandboxPreflightState::Failed,
-            SandboxBackend::None,
-            false,
-            false,
-        );
-        return;
-    }
-
-    mark_step_running(run_id, 4);
-    let t4 = Instant::now();
-    let projfs_ok = projfs::available();
-    let redirect_on = crate::sbx_map::redirect_promoted();
-    let effective_backend = if projfs_ok && redirect_on {
-        complete_step(
-            run_id,
-            4,
-            SandboxPreflightStepStatus::Passed,
-            "Client-ProjFS 已启用，沙箱已就绪于最强 RedirectPlane (虚拟视图写重定向 + 受限令牌)"
-                .into(),
-            None,
-            t4.elapsed().as_millis() as u64,
-        );
-        SandboxBackend::WindowsRedirect
-    } else if !projfs_ok {
-        complete_step(
-            run_id,
-            4,
-            SandboxPreflightStepStatus::Warning,
-            "Windows Client-ProjFS 可选功能尚未开启；当前已自动启用 TokenPlane (受限令牌 + DACL) 内核写隔离".into(),
-            Some("建议开启 Windows ProjFS 以获得虚拟视图写重定向隔离（管理员终端执行一次）：DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart".into()),
-            t4.elapsed().as_millis() as u64,
-        );
-        SandboxBackend::WindowsToken
-    } else {
-        complete_step(
-            run_id,
-            4,
-            SandboxPreflightStepStatus::Warning,
-            "环境变量 QAQH_SBX_REDIRECT=0 已显式关闭 ProjFS 重定向；当前使用 TokenPlane 内核写隔离"
-                .into(),
-            Some("移除环境变量 QAQH_SBX_REDIRECT=0 即可恢复 ProjFS RedirectPlane。".into()),
-            t4.elapsed().as_millis() as u64,
-        );
-        SandboxBackend::WindowsToken
-    };
-
-    finish_run(
-        run_id,
-        SandboxPreflightState::Completed,
-        effective_backend,
-        true,
-        false,
-    );
 }
 
 #[cfg(target_os = "linux")]

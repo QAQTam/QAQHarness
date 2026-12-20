@@ -4,16 +4,15 @@ use std::path::PathBuf;
 #[cfg(feature = "host")]
 use std::process::Command;
 
-#[cfg(any(windows, test))]
-pub mod win;
-
 #[cfg(feature = "host")]
 #[cfg(target_os = "linux")]
 mod linux;
 
+pub mod path_policy;
+pub mod protected_paths;
+
 #[cfg(all(feature = "host", windows))]
-#[cfg(windows)]
-pub mod sbx_map;
+pub mod mxc;
 
 #[cfg(feature = "host")]
 pub mod capability;
@@ -103,10 +102,9 @@ pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     }
     #[cfg(windows)]
     {
-        return matches!(
-            sbx_map::resolve_windows_backend(spec).ok().flatten(),
-            Some(SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect)
-        ) && SandboxCapabilities::detect().filesystem_write_isolation;
+        let resolved = crate::mxc::resolve_backend(spec);
+        return resolved == Ok(SandboxBackend::WindowsProcessContainer)
+            && SandboxCapabilities::detect().filesystem_write_isolation;
     }
     #[cfg(not(windows))]
     {
@@ -119,7 +117,29 @@ pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     }
 }
 
-#[cfg(feature = "host")]
+// Windows sandbox execution never wraps a caller-owned Command: MXC
+// ProcessContainer has no in-place std::process::Command wrapper. The only
+// supported entry points are qaqh_sandbox::mxc::run_blocking and mxc::spawn.
+// Refusing is fail-closed: no bare/no-backend fallback.
+#[cfg(all(feature = "host", windows))]
+pub fn wrap_command(
+    command: &mut Command,
+    argv: &[String],
+    cwd: Option<&str>,
+    spec: &SandboxSpec,
+) -> Result<SandboxLaunch, String> {
+    let _ = (command, argv, cwd);
+    if !spec.enabled {
+        return Ok(SandboxLaunch {
+            backend: SandboxBackend::None,
+            request: None,
+            sbx_policy_json: None,
+        });
+    }
+    Err("Windows sandbox uses qaqh_sandbox::mxc::run_blocking / mxc::spawn (MXC ProcessContainer); wrap_command is not supported and will not run unsandboxed".into())
+}
+
+#[cfg(all(feature = "host", not(windows)))]
 pub fn wrap_command(
     command: &mut Command,
     argv: &[String],
@@ -131,42 +151,6 @@ pub fn wrap_command(
             backend: SandboxBackend::None,
             request: None,
             sbx_policy_json: None,
-        });
-    }
-
-    #[cfg(windows)]
-    if matches!(
-        spec.backend,
-        SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect
-    ) || (spec.backend == SandboxBackend::Auto
-        && sbx_map::redirect_promoted()
-        && spec.workspace_root.is_some())
-    {
-        let backend = sbx_map::resolve_windows_backend(spec)?;
-        let backend = backend.unwrap_or(SandboxBackend::WindowsToken);
-
-        let mut resolved_spec = spec.clone();
-        resolved_spec.backend = backend;
-        let policy = sbx_map::map_policy(&resolved_spec);
-        log::info!(
-            target: "qaqh_sandbox",
-            "{}",
-            serde_json::json!({
-                "event": "sandbox_backend_selected",
-                "requested": spec.backend,
-                "resolved": backend,
-                "network": spec.network,
-                "writable_roots": spec.writable_roots,
-                "note": "token plane enforces writes only; network policy is NOT enforced",
-            })
-        );
-        return Ok(SandboxLaunch {
-            backend,
-            request: None,
-            sbx_policy_json: Some(
-                serde_json::to_string(&policy)
-                    .map_err(|error| format!("serialize sbx policy: {error}"))?,
-            ),
         });
     }
 
@@ -243,14 +227,8 @@ pub fn wrap_command(
             request: None,
             sbx_policy_json: None,
         }),
-        SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect => {
-
-            warn_spec_unenforced(spec);
-            Ok(SandboxLaunch {
-                backend: SandboxBackend::None,
-                request: None,
-                sbx_policy_json: None,
-            })
+        SandboxBackend::WindowsProcessContainer => {
+            Err("Windows ProcessContainer backend is only available on Windows".into())
         }
         SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
     }
@@ -267,10 +245,10 @@ pub struct PtySandboxLaunch {
     pub payload_path: Option<PathBuf>,
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(windows)))]
 static PTY_PAYLOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(windows)))]
 fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
     let payload = serde_json::to_vec(request)
         .map_err(|error| format!("serialize sandbox request: {error}"))?;
@@ -289,7 +267,29 @@ fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[cfg(feature = "host")]
+// ADR-0080: sandboxed Windows sessions use MXC pipes (mxc::spawn), not PTY.
+// Refuse instead of silently launching a bare PTY process.
+#[cfg(all(feature = "host", windows))]
+pub fn prepare_pty_launch(
+    argv: &[String],
+    cwd: Option<&str>,
+    spec: &SandboxSpec,
+) -> Result<PtySandboxLaunch, String> {
+    let _ = cwd;
+    if argv.is_empty() {
+        return Err("pty sandbox target argv is empty".into());
+    }
+    if !spec.enabled {
+        return Ok(PtySandboxLaunch {
+            backend: SandboxBackend::None,
+            argv: argv.to_vec(),
+            payload_path: None,
+        });
+    }
+    Err("Windows sandbox sessions use pipes via qaqh_sandbox::mxc::spawn; prepare_pty_launch does not support MXC ProcessContainer and will not run unsandboxed".into())
+}
+
+#[cfg(all(feature = "host", not(windows)))]
 pub fn prepare_pty_launch(
     argv: &[String],
     cwd: Option<&str>,
@@ -304,16 +304,6 @@ pub fn prepare_pty_launch(
             argv: argv.to_vec(),
             payload_path: None,
         });
-    }
-    #[cfg(windows)]
-    {
-        if let Some(backend) = sbx_map::resolve_windows_backend(spec)? {
-            return Ok(PtySandboxLaunch {
-                backend,
-                argv: argv.to_vec(),
-                payload_path: None,
-            });
-        }
     }
     if !cfg!(target_os = "linux") {
         warn_spec_unenforced(spec);
@@ -408,19 +398,14 @@ pub fn prepare_pty_launch(
             argv: argv.to_vec(),
             payload_path: None,
         }),
-        SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect => {
-            warn_spec_unenforced(spec);
-            Ok(PtySandboxLaunch {
-                backend: SandboxBackend::None,
-                argv: argv.to_vec(),
-                payload_path: None,
-            })
+        SandboxBackend::WindowsProcessContainer => {
+            Err("Windows ProcessContainer backend is only available on Windows".into())
         }
         SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(windows)))]
 fn warn_spec_unenforced(spec: &SandboxSpec) {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_ok() {
@@ -439,7 +424,7 @@ fn warn_spec_unenforced(spec: &SandboxSpec) {
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(windows)))]
 fn canonicalize_spec(spec: &SandboxSpec) -> Result<SandboxSpec, String> {
     let mut resolved = spec.clone();
     resolved.writable_roots = spec
@@ -457,7 +442,7 @@ fn canonicalize_spec(spec: &SandboxSpec) -> Result<SandboxSpec, String> {
     Ok(resolved)
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", any(not(windows), test)))]
 fn resolve_backend(
     requested: SandboxBackend,
     capabilities: &SandboxCapabilities,
@@ -486,11 +471,14 @@ fn resolve_backend(
             "Landlock/seccomp requested but unavailable: {}",
             capabilities.detail
         )),
+        SandboxBackend::WindowsProcessContainer => {
+            Err("Windows ProcessContainer backend is only available on Windows".into())
+        }
         other => Ok(other),
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", not(windows)))]
 fn configure_bubblewrap(
     command: &mut Command,
     argv: &[String],
@@ -560,8 +548,6 @@ pub fn classify_denial(
         backend,
         SandboxBackend::LinuxBubblewrap
             | SandboxBackend::LinuxLandlockSeccomp
-            | SandboxBackend::WindowsToken
-            | SandboxBackend::WindowsRedirect
     ) {
         return None;
     }

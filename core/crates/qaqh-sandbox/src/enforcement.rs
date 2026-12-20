@@ -26,12 +26,14 @@
 //!
 //! # 目前哪些后端会签发证明
 //!
-//! Windows 的 `execute_windows_preflight` 会真实创建受限令牌 + DACL，写入授权
-//! 目录并验证越权写入被内核拒绝，因此 `WindowsToken` / `WindowsRedirect` 在
-//! 探针全部通过后签发证明。Linux 的 `execute_linux_preflight` 目前只做能力探测
-//! （bwrap 版本/命名空间探针、Landlock 与 seccomp 字段读取），**没有**执行写隔离
-//! 探针，因此故意不签发证明；在包 C 接入真实探针之前，Linux 上拿不到证明的
-//! 唯一结果是 fail-closed（转审批）。
+//! 只有 Windows 的 MXC ProcessContainer 会签发证明：`mxc::preflight` 用与生产
+//! 同形的策略在当前进程内真实创建 ProcessContainer，执行写/读正负对照与默认
+//! loopback 网络负向探针，通过后由 [`settle_mxc_run`] 签发带维度结果的证明。
+//! `probe()` / `platform_support()` 仅作前置，不能单独构成证明。
+//!
+//! Linux 的 `execute_linux_preflight` 只做能力探测，**没有**执行写隔离探针，
+//! 因此故意不签发证明；在包 C 接入真实探针之前，Linux 上拿不到证明的唯一结果
+//! 是 fail-closed（转审批）。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -52,7 +54,7 @@ use crate::preflight::SandboxPreflightState;
 ///
 /// ```compile_fail
 /// use qaqh_sandbox::{EnforcementProof, SandboxBackend};
-/// let _forged = EnforcementProof { backend: SandboxBackend::WindowsToken };
+/// let _forged = EnforcementProof { backend: SandboxBackend::WindowsProcessContainer };
 /// ```
 ///
 /// 没有 `Default`：
@@ -65,7 +67,7 @@ use crate::preflight::SandboxPreflightState;
 ///
 /// ```compile_fail,E0277
 /// let _forged: qaqh_sandbox::EnforcementProof =
-///     serde_json::from_str("{\"backend\":\"windows_token\"}").unwrap();
+///     serde_json::from_str("{\"backend\":\"windows_process_container\"}").unwrap();
 /// ```
 ///
 /// 也没有任何公开构造方法：
@@ -80,7 +82,7 @@ use crate::preflight::SandboxPreflightState;
 /// use qaqh_sandbox::{EnforcementProof, SandboxBackend};
 ///
 /// fn may_auto_approve_unclassified(proof: &EnforcementProof) -> bool {
-///     proof.holds_for(SandboxBackend::WindowsToken)
+///     proof.holds_for(SandboxBackend::WindowsProcessContainer)
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +90,10 @@ pub struct EnforcementProof {
     backend: SandboxBackend,
     run_id: String,
     generation: u64,
+    write_verified: bool,
+    read_verified: bool,
+    network_verified: bool,
+    issued_at_ms: i64,
 }
 
 impl EnforcementProof {
@@ -120,6 +126,27 @@ impl EnforcementProof {
         self.backend == backend && self.is_current()
     }
 
+    /// 写维度是否实测通过且证明仍有效（越界写 / 受保护路径写被拒且宿主未变）。
+    pub fn write_enforced(&self) -> bool {
+        self.write_verified && self.is_current()
+    }
+
+    /// 读维度是否实测通过且证明仍有效（越权 canary 读取被拒）。
+    pub fn read_enforced(&self) -> bool {
+        self.read_verified && self.is_current()
+    }
+
+    /// 默认拒绝的 loopback 网络负向探针是否实测通过且证明仍有效。
+    /// 无法建立有效负向测试时如实为 `false`（NotVerified），不会伪装为已实测。
+    pub fn network_enforced(&self) -> bool {
+        self.network_verified && self.is_current()
+    }
+
+    /// 证明签发时刻（Unix epoch 毫秒）。
+    pub fn issued_at_ms(&self) -> i64 {
+        self.issued_at_ms
+    }
+
     /// B2 准入层消费方式：证明仍有效、且覆盖本次 exec 通过 `spec` **实际会生效**的
     /// 沙箱后端时才为 `true`。
     ///
@@ -136,8 +163,8 @@ impl EnforcementProof {
 ///
 /// 解析语义与执行层保持一致：
 /// - **Windows**：`wrap_command`、`prepare_pty_launch` 与 exec session manager 都调用
-///   `sbx_map::resolve_windows_backend(spec)`；`Err` 表示执行层会直接拒绝启动，
-///   `Ok(None)` 表示裸跑 → 两者都返回 `None`。
+///   `mxc::resolve_backend(spec)`；仅 `Auto` / `WindowsProcessContainer` 解析为
+///   MXC ProcessContainer，其余后端一律 `None`（执行层拒绝启动，不会裸跑）。
 /// - **Linux**：`wrap_command` / `prepare_pty_launch` 走 `resolve_backend(spec.backend, &caps)`；
 ///   `ProcessHardening` / `None` 只是告警后的裸跑，`LinuxLandlockSeccomp` 在缺少
 ///   `QAQH_SANDBOX_EXEC` helper 时也不会进入隔离 → 返回 `None`。
@@ -152,7 +179,7 @@ pub fn effective_exec_backend(spec: &SandboxSpec) -> Option<SandboxBackend> {
     }
     #[cfg(windows)]
     {
-        return crate::sbx_map::resolve_windows_backend(spec).ok().flatten();
+        return crate::mxc::resolve_backend(spec).ok();
     }
     #[cfg(target_os = "linux")]
     {
@@ -190,15 +217,13 @@ fn state_slot() -> &'static Mutex<ProofState> {
     }))
 }
 
-/// 只有真正执行了写隔离探针的后端才有资格签发证明。
-///
-/// Windows preflight 实测“授权目录可写 + 越权路径被内核拒绝”；Linux preflight
-/// 目前只做能力探测（见模块文档），因此故意返回 `false`。
-fn backend_has_live_write_probe(backend: SandboxBackend) -> bool {
-    matches!(
-        backend,
-        SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect
-    )
+/// 维度结果，由真实行为探针产生，只能经 `pub(crate)` 通道交给签发函数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct ProbeVerdict {
+    pub(crate) write_verified: bool,
+    pub(crate) read_verified: bool,
+    pub(crate) network_verified: bool,
 }
 
 /// 撤销当前证明并开启新一代；由 preflight 状态机在每轮运行真正开始时调用。
@@ -210,31 +235,67 @@ pub(crate) fn begin_run() {
     state.current = None;
 }
 
-/// 由 preflight 状态机在某轮运行进入终态时调用。
+/// 由非 MXC 的 preflight 路径（Linux/其他平台）在某轮运行进入终态时调用。
 ///
-/// 只有 `Completed` + `filesystem_write_enforced` + 真实探针后端同时成立才签发
-/// 新证明；其余终态一律撤销证明。
+/// 这些平台没有行为探针，一律不签发证明（fail-closed）。MXC 证明只能由
+/// [`settle_mxc_run`] 在当前进程内真实行为探针通过后签发。
 pub(crate) fn settle_run(
-    run_id: &str,
-    outcome: SandboxPreflightState,
-    backend: SandboxBackend,
-    filesystem_write_enforced: bool,
+    _run_id: &str,
+    _outcome: SandboxPreflightState,
+    _backend: SandboxBackend,
+    _filesystem_write_enforced: bool,
 ) {
     let mut state = state_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.current = if outcome == SandboxPreflightState::Completed
-        && filesystem_write_enforced
-        && backend_has_live_write_probe(backend)
-    {
+    state.current = None;
+}
+
+/// 由 Windows MXC preflight 在行为探针跑完后调用。只有 Completed、后端为
+/// WindowsProcessContainer 且写/读正负对照全部 Verified 才签发；network 维度
+/// 如实记录为已验证或 NotVerified(false)。
+#[cfg(windows)]
+pub(crate) fn settle_mxc_run(
+    run_id: &str,
+    outcome: SandboxPreflightState,
+    backend: SandboxBackend,
+    verdict: ProbeVerdict,
+) {
+    let mut state = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let issue = outcome == SandboxPreflightState::Completed
+        && backend == SandboxBackend::WindowsProcessContainer
+        && verdict.write_verified
+        && verdict.read_verified;
+    state.current = if issue {
         Some(EnforcementProof {
             backend,
             run_id: run_id.to_owned(),
             generation: state.generation,
+            write_verified: verdict.write_verified,
+            read_verified: verdict.read_verified,
+            network_verified: verdict.network_verified,
+            issued_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0),
         })
     } else {
         None
     };
+}
+
+/// 真实启动/等待/终止返回后端错误或出现安全类 warning 时撤销当前证明。
+#[cfg(windows)]
+pub(crate) fn invalidate_runtime_proof() {
+    {
+        let mut state = state_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.current = None;
+    }
+    crate::preflight::guard::note_runtime_failure();
 }
 
 /// 当前进程内有效证明的克隆；未实测、运行中或失败时返回 `None`。
