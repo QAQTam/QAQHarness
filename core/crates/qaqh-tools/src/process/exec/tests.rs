@@ -80,7 +80,8 @@ fn shell_test_context(exec_default_shell: Option<&str>) -> crate::process::tool_
         workspace_root: workspace_root.clone(),
         permission_level: crate::process::permission::PermissionLevel::SkipPermissions,
         sandbox: crate::process::tool_api::SandboxMode::Main,
-        sandbox_spec: crate::process::tool_api::SandboxSpec::workspace_write(workspace_root),
+        // Non-sandbox host pipeline test: enabled Windows specs are covered by mxc_tests.
+        sandbox_spec: crate::process::tool_api::SandboxSpec::disabled(),
         exec_default_shell: exec_default_shell.map(str::to_string),
         exec_max_output_chars: None,
         timeout: Duration::from_secs(30),
@@ -645,7 +646,7 @@ fn per_call_cancel_stops_only_the_running_command() {
         100,
         10,
         None,
-        Some(cancel.as_ref()),
+        Some(cancel.clone()),
         None,
         "test",
     );
@@ -673,7 +674,7 @@ fn per_call_cancel_stops_only_the_running_command() {
         100,
         10,
         None,
-        Some(cancel.as_ref()),
+        Some(cancel.clone()),
         None,
         "test",
     );
@@ -1329,9 +1330,7 @@ fn make_ctx(name: &str, args: serde_json::Value) -> TestCall {
             )),
             permission_level: crate::process::permission::PermissionLevel::ReadOnly,
             sandbox: crate::process::tool_api::SandboxMode::Main,
-            sandbox_spec: crate::process::tool_api::SandboxSpec::workspace_write(std::path::PathBuf::from(
-                workspace,
-            )),
+            sandbox_spec: crate::process::tool_api::SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,
             timeout: std::time::Duration::from_secs(30),
@@ -1486,182 +1485,6 @@ fn exec_rejects_removed_argv_and_requires_command() {
         r.payload.error,
         r.model_text()
     );
-}
-
-#[cfg(windows)]
-#[test]
-fn sbx_bypass_authorized_write_lands_and_unauthorized_denied() {
-    use crate::process::exec::direct::direct_exec_sandboxed;
-    use qaqh_config::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
-
-    if is_elevated() {
-        eprintln!("skipped: elevated process");
-        return;
-    }
-
-    let ws = tempfile::tempdir().expect("workspace tempdir");
-    let ws_root = ws.path().to_path_buf();
-    let ws_str = ws_root.to_string_lossy().into_owned();
-
-    let mut spec = SandboxSpec::workspace_write(ws_root.clone());
-    spec.backend = SandboxBackend::WindowsToken;
-    spec.network = NetworkPolicy::Deny;
-
-    let argv = vec![
-        "cmd".to_string(),
-        "/c".to_string(),
-        "echo sbx-ok".to_string(),
-    ];
-    let out = direct_exec_sandboxed(
-        &argv,
-        None,
-        Some(&ws_str),
-        10000,
-        60,
-        None,
-        None,
-        None,
-        "sbx-smoke-echo",
-        &spec,
-        "echo sbx-ok",
-    );
-    assert_eq!(out.exit_code, Some(0), "output: {}", out.output);
-    assert!(
-        out.output.contains("sbx-ok"),
-        "echo output missing: {}",
-        out.output
-    );
-
-    let argv = vec![
-        "cmd".to_string(),
-        "/c".to_string(),
-        "echo sbx-data > sbx_smoke.txt".to_string(),
-    ];
-    let out = direct_exec_sandboxed(
-        &argv,
-        None,
-        Some(&ws_str),
-        10000,
-        60,
-        None,
-        None,
-        None,
-        "sbx-smoke-allow",
-        &spec,
-        "echo sbx-data > sbx_smoke.txt",
-    );
-    assert_eq!(out.exit_code, Some(0), "output: {}", out.output);
-    assert!(
-        ws_root.join("sbx_smoke.txt").is_file(),
-        "authorized write did not land in workspace"
-    );
-
-    let outside = tempfile::tempdir().expect("outside tempdir");
-    let target = outside.path().join("sbx_escape_probe.txt");
-    let argv = vec![
-        "cmd".to_string(),
-        "/c".to_string(),
-        format!("echo escape > {}", target.display()),
-    ];
-    let out = direct_exec_sandboxed(
-        &argv,
-        None,
-        None,
-        10000,
-        60,
-        None,
-        None,
-        None,
-        "sbx-smoke-deny",
-        &spec,
-        &format!("echo escape > {}", target.display()),
-    );
-    assert!(
-        !target.exists(),
-        "unauthorized write ESCAPED the token plane: {}",
-        target.display()
-    );
-    let _ = out;
-}
-
-#[cfg(windows)]
-#[test]
-fn sbx_auto_session_spec_unauthorized_write_is_enforced() {
-    use crate::process::exec::direct::direct_exec_sandboxed;
-    use qaqh_config::policy::SandboxSpec;
-
-    if is_elevated() {
-        eprintln!("skipped: elevated process");
-        return;
-    }
-
-    let ws = tempfile::tempdir().expect("workspace tempdir");
-    let ws_root = ws.path().to_path_buf();
-    let ws_str = ws_root.to_string_lossy().into_owned();
-
-    let spec = SandboxSpec::workspace_write(ws_root.clone());
-
-    let argv = vec![
-        "cmd".to_string(),
-        "/c".to_string(),
-        "echo auto-ok > sbx_auto_probe.txt".to_string(),
-    ];
-    let out = direct_exec_sandboxed(
-        &argv,
-        None,
-        Some(&ws_str),
-        10000,
-        60,
-        None,
-        None,
-        None,
-        "sbx-auto-allow",
-        &spec,
-        "echo auto-ok > sbx_auto_probe.txt",
-    );
-    assert_eq!(out.exit_code, Some(0), "output: {}", out.output);
-    assert!(
-        ws_root.join("sbx_auto_probe.txt").is_file(),
-        "authorized write did not land in workspace"
-    );
-
-    let outside = tempfile::tempdir().expect("outside tempdir");
-    let target = outside.path().join("sbx_auto_escape.txt");
-    let argv = vec![
-        "cmd".to_string(),
-        "/c".to_string(),
-        format!("echo escape > {}", target.display()),
-    ];
-    let out = direct_exec_sandboxed(
-        &argv,
-        None,
-        None,
-        10000,
-        60,
-        None,
-        None,
-        None,
-        "sbx-auto-deny",
-        &spec,
-        &format!("echo escape > {}", target.display()),
-    );
-    assert!(
-        !target.exists(),
-        "AUTO-spec unauthorized write ESCAPED (plain spawn despite windows_token log): {} — output: {}",
-        target.display(),
-        out.output
-    );
-    let _ = out;
-}
-
-#[cfg(windows)]
-fn is_elevated() -> bool {
-    let probe = std::path::PathBuf::from("C:/Program Files/qaqh-sbx-elevation-probe.tmp");
-    let Ok(_) = std::fs::write(&probe, b"probe") else {
-        return false;
-    };
-    let _ = std::fs::remove_file(&probe);
-    true
 }
 
 #[cfg(any(unix, windows))]

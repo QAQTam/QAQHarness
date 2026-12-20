@@ -3,6 +3,8 @@ pub mod capture;
 #[cfg(not(windows))]
 mod input;
 pub mod manager;
+#[cfg(windows)]
+pub(crate) mod mxc_session;
 mod pid_wait;
 
 pub mod resource_guard;
@@ -23,3 +25,6 @@ pub use tool::{
 
 #[cfg(test)]
 pub(crate) use tool::ShellName;
+
+#[cfg(all(test, windows))]
+mod mxc_tests;

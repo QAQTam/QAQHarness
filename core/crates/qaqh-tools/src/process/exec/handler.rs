@@ -236,7 +236,7 @@ pub(crate) fn run_exec(
             progress_tx,
             &ctx.call_id,
             Some(sandbox),
-        );
+        )?;
         if let Some(proc_id) = result.process_id {
             crate::process::process_registry::ProcessRegistry::set_owner(proc_id, &ctx.session_id);
         }
@@ -250,12 +250,12 @@ pub(crate) fn run_exec(
         max_output_chars,
         timeout_secs,
         background_after_secs,
-        Some(cancel.as_ref()),
+        Some(cancel.clone()),
         progress_tx,
         &ctx.call_id,
         sandbox,
         &shell_command,
-    );
+    )?;
 
     if result.status == "completed" && detect_background_derivation(&shell_command) {
         result.output.push_str(BACKGROUND_DERIVATION_HINT);

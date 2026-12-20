@@ -2,6 +2,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::process::tool_api::ToolExecutionError;
 use crate::process::{ExecOutputStream, ExecProgressSender};
 
 use super::truncate::{clean_pty_model_text, char_truncate};
@@ -19,7 +20,7 @@ pub(crate) fn pty_exec(
     progress_tx: Option<ExecProgressSender>,
     tool_call_id: &str,
     sandbox: Option<&qaqh_sandbox::SandboxSpec>,
-) -> super::direct::ExecOutput {
+) -> Result<super::direct::ExecOutput, ToolExecutionError> {
     let start_time = std::time::Instant::now();
     let display_name = if argv.len() > 1 {
         format!("{} ...", argv[0])
@@ -29,16 +30,25 @@ pub(crate) fn pty_exec(
 
     let Some(spec) = sandbox else {
 
-        return failure_output(
+        return Ok(failure_output(
             &display_name,
             "SANDBOX SPEC MISSING: tty path requires a sandbox spec",
-        );
+        ));
     };
+    #[cfg(windows)]
+    if spec.enabled {
+        // ADR-0080 §6: MXC ProcessContainer has no PTY. Never launch a bare
+        // ConPTY for an enabled sandbox spec.
+        return Err(windows_sandbox_tty_error(&display_name));
+    }
     let launch = match qaqh_sandbox::prepare_pty_launch(argv, cwd, spec) {
         Ok(launch) => launch,
         Err(error) => {
 
-            return failure_output(&display_name, &format!("SANDBOX PREPARE FAILED: {error}"));
+            return Ok(failure_output(
+                &display_name,
+                &format!("SANDBOX PREPARE FAILED: {error}"),
+            ));
         }
     };
     let sandbox_backend = launch.backend;
@@ -66,7 +76,7 @@ pub(crate) fn pty_exec(
             if let Some(path) = &payload_path {
                 let _ = std::fs::remove_file(path);
             }
-            return failure_output(&display_name, &format!("SPAWN FAILED: {error}"));
+            return Ok(failure_output(&display_name, &format!("SPAWN FAILED: {error}")));
         }
     };
     let (io, mut handle) = session.into_parts();
@@ -76,7 +86,10 @@ pub(crate) fn pty_exec(
         if let Some(path) = &payload_path {
             let _ = std::fs::remove_file(path);
         }
-        return failure_output(&display_name, &format!("PTY NONBLOCK FAILED: {error}"));
+        return Ok(failure_output(
+            &display_name,
+            &format!("PTY NONBLOCK FAILED: {error}"),
+        ));
     }
 
     let proc_id = crate::process::process_registry::ProcessRegistry::register(&display_name);
@@ -181,7 +194,7 @@ pub(crate) fn pty_exec(
         };
 
     let status = if cancelled { "cancelled" } else { "completed" };
-    super::direct::ExecOutput {
+    Ok(super::direct::ExecOutput {
         status: status.to_string(),
         command: display_name,
         exit_code,
@@ -195,7 +208,24 @@ pub(crate) fn pty_exec(
         process_id: Some(proc_id),
         output_omitted_bytes: outcome.omitted as u64,
         protocol_dropped_bytes: outcome.protocol_dropped,
-    }
+    })
+}
+
+#[cfg(windows)]
+fn windows_sandbox_tty_error(display_name: &str) -> ToolExecutionError {
+    crate::file::file_mutate::mutation_error_with_retryable(
+        super::mxc_support::CODE_SANDBOX_TTY_UNSUPPORTED,
+        format!(
+            "tty=true is not available for MXC-sandboxed execution ({display_name}): the Windows MXC ProcessContainer backend exposes pipes only"
+        ),
+        Some(false),
+        Some(
+            "Retry with tty=false to run inside the MXC sandbox, or request explicit escalated (unsandboxed) execution for a real ConPTY session.",
+        ),
+        serde_json::json!({
+            "sandbox": {"stage": "prepare", "code": "pty_unsupported", "tty": true}
+        }),
+    )
 }
 
 fn failure_output(command: &str, message: &str) -> super::direct::ExecOutput {

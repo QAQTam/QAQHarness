@@ -555,7 +555,7 @@ mod tests {
     fn platform_enforcing_backend() -> qaqh_sandbox::SandboxBackend {
         #[cfg(windows)]
         {
-            qaqh_sandbox::SandboxBackend::WindowsToken
+            qaqh_sandbox::SandboxBackend::WindowsProcessContainer
         }
         #[cfg(not(windows))]
         {
@@ -764,7 +764,7 @@ mod tests {
             crate::workspace::permission::PermissionLevel::SandboxRun as u8,
         ] {
             let mut context = legacy_tool_call_context(&invocation, level, &workspace);
-            context.sandbox_spec.backend = qaqh_sandbox::SandboxBackend::WindowsToken;
+            context.sandbox_spec.backend = qaqh_sandbox::SandboxBackend::WindowsProcessContainer;
             let admission = admit_with_context(invocation.clone(), &context, &HashSet::new());
             assert!(
                 asks(admission),
