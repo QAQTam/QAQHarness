@@ -5,13 +5,18 @@ pub mod handler;
 pub mod head_tail;
 pub mod pipe;
 pub mod pty_exec;
-pub mod redirect_guard;
 pub mod shell;
 pub mod truncate;
 pub mod uutils;
 
 #[cfg(windows)]
-pub(crate) mod sbx_bypass;
+pub(crate) mod mxc_exec;
+#[cfg(windows)]
+pub(crate) mod mxc_output;
+#[cfg(windows)]
+pub(crate) mod mxc_support;
+#[cfg(windows)]
+pub(crate) mod mxc_toolchain;
 
 pub use shell::{bootstrap, register_shell, user_shell_argv};
 
@@ -37,3 +42,6 @@ pub(crate) use truncate::char_truncate;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod mxc_tests;

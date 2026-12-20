@@ -73,6 +73,9 @@ struct ManagedSession {
     command: String,
     cwd: Option<String>,
     tty: bool,
+    /// Input can be written even without a PTY (MXC piped sessions); decoupled
+    /// from `tty`, which stays honest about whether a terminal is allocated.
+    stdin_supported: bool,
     /// P1-5：发起时是否在沙箱外运行（提权命令或沙箱未启用）。
     unconfined: bool,
     started_at_ms: i64,
@@ -114,7 +117,7 @@ enum ProcessControl {
     Pty(crate::pty::SpawnedSession),
     Pipe(crate::pty::SpawnedPipeSession),
     #[cfg(windows)]
-    Sbx(crate::process::exec::sbx_bypass::SbxInteractiveSession),
+    Mxc(crate::process::exec_session::mxc_session::MxcSession),
     Closed,
 }
 
@@ -130,8 +133,32 @@ impl ProcessControl {
             Self::Pty(process) => Some(process.pid),
             Self::Pipe(process) => Some(process.pid),
             #[cfg(windows)]
-            Self::Sbx(_) => None,
+            Self::Mxc(_) => None,
             Self::Closed => None,
+        }
+    }
+
+    /// Whether stdin can be written for this control. A PTY always accepts
+    /// input; an MXC piped session accepts input even though `tty` is false.
+    /// Plain unsandboxed pipes keep rejecting stdin input.
+    fn stdin_supported(&self) -> bool {
+        match self {
+            #[cfg(any(unix, windows))]
+            Self::Pty(_) => true,
+            Self::Pipe(_) => false,
+            #[cfg(windows)]
+            Self::Mxc(_) => true,
+            Self::Closed => false,
+        }
+    }
+
+    /// `view.tty` must stay honest: an MXC session has no terminal even when
+    /// the caller requested `tty=true`.
+    fn reports_tty(&self, requested: bool) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Mxc(_) => false,
+            _ => requested,
         }
     }
 
@@ -141,7 +168,7 @@ impl ProcessControl {
             Self::Pty(process) => process.try_wait(),
             Self::Pipe(process) => process.try_wait(),
             #[cfg(windows)]
-            Self::Sbx(process) => process.try_wait(),
+            Self::Mxc(process) => process.try_wait(),
             Self::Closed => Ok(None),
         }
     }
@@ -152,7 +179,7 @@ impl ProcessControl {
             Self::Pty(process) => process.interrupt(),
             Self::Pipe(process) => process.interrupt(),
             #[cfg(windows)]
-            Self::Sbx(process) => process.kill_tree(),
+            Self::Mxc(process) => process.interrupt(),
             Self::Closed => Ok(()),
         }
     }
@@ -163,7 +190,7 @@ impl ProcessControl {
             Self::Pty(process) => process.kill_group(),
             Self::Pipe(process) => process.kill_group(),
             #[cfg(windows)]
-            Self::Sbx(process) => process.kill_tree(),
+            Self::Mxc(process) => process.kill_group(),
             Self::Closed => Ok(()),
         }
     }
@@ -174,20 +201,8 @@ impl ProcessControl {
             Self::Pty(process) => process.close_terminal(),
             Self::Pipe(_) => {}
             #[cfg(windows)]
-            Self::Sbx(_) => {}
+            Self::Mxc(_) => {}
             Self::Closed => {}
-        }
-    }
-
-    #[cfg(windows)]
-    fn settle_sandbox_after_exit(
-        &mut self,
-        exit_code: Option<i32>,
-        stderr_preview: &str,
-    ) -> Option<String> {
-        match self {
-            Self::Sbx(process) => process.settle_after_exit(exit_code, stderr_preview),
-            _ => None,
         }
     }
 }
@@ -268,48 +283,33 @@ impl ExecSessionManager {
         };
         let spec_cols = 160u16;
         let spec = build_spec(argv, guard_unit.is_some());
-        #[cfg(windows)]
-        let use_windows_sbx = match request.sandbox_spec.as_ref() {
-            Some(sbx_spec) => match qaqh_sandbox::sbx_map::resolve_windows_backend(sbx_spec) {
-                Ok(Some(_)) => Some(sbx_spec),
-                Ok(None) => None,
-                Err(error) => {
-                    self.release_reservation(&request.owner_session_id);
-                    return Err(manager_error(
-                        ExecManagerErrorKind::Spawn,
-                        format!("sandbox prepare failed: {error}"),
-                        0,
-                    ));
-                }
-            },
-            None => None,
-        };
-        #[cfg(not(windows))]
-        let use_windows_sbx: Option<&qaqh_tool_core::tool_api::SandboxSpec> = None;
 
         let spawned = {
             #[cfg(windows)]
-            if let Some(sbx_spec) = use_windows_sbx {
-                crate::process::exec::sbx_bypass::spawn_sbx_interactive(
+            if let Some(sandbox_spec) = request
+                .sandbox_spec
+                .as_ref()
+                .filter(|spec| spec.enabled)
+            {
+                crate::process::exec_session::mxc_session::spawn_piped_session(
                     &request.argv,
                     &request.env,
                     request.cwd.as_deref(),
-                    sbx_spec,
-                    &request.command,
+                    sandbox_spec,
                     &request.origin_call_id,
                 )
-                .map(|(sbx_session, stdin_file, stdout_file, stderr_file)| {
-                    let writer: Box<dyn Write + Send> = Box::new(stdin_file);
+                .map(|parts| {
+                    let writer: Box<dyn Write + Send> = parts.stdin;
                     let readers: Vec<(Box<dyn Read + Send>, OutputSource)> = vec![
-                        (Box::new(stdout_file), OutputSource::Stdout),
-                        (Box::new(stderr_file), OutputSource::Stderr),
+                        (parts.stdout, OutputSource::Stdout),
+                        (parts.stderr, OutputSource::Stderr),
                     ];
-                    (ProcessControl::Sbx(sbx_session), writer, readers, 2, false)
+                    (ProcessControl::Mxc(parts.session), writer, readers, 2, false)
                 })
                 .map_err(|error| {
                     manager_error(
                         ExecManagerErrorKind::Spawn,
-                        format!("spawn sandboxed command (sbx-win): {error}"),
+                        format!("spawn sandboxed command (MXC): {}", error.summary()),
                         0,
                     )
                 })
@@ -318,7 +318,6 @@ impl ExecSessionManager {
             }
             #[cfg(not(windows))]
             {
-                let _ = use_windows_sbx;
                 match spawn_pty_or_pipe(request.tty, &spec) {
                     Ok(ok) => Ok(ok),
                     Err(error) if guard_unit.is_some() => {
@@ -341,6 +340,8 @@ impl ExecSessionManager {
                 return Err(error);
             }
         };
+        let stdin_supported = process.stdin_supported();
+        let reported_tty = process.reports_tty(request.tty);
 
         let session = Arc::new(ManagedSession {
             id: id.clone(),
@@ -349,7 +350,8 @@ impl ExecSessionManager {
             origin_call_id: request.origin_call_id,
             command: request.command,
             cwd: request.cwd,
-            tty: request.tty,
+            tty: reported_tty,
+            stdin_supported,
             unconfined,
             started_at_ms: now_ms(),
             publisher,
@@ -436,10 +438,10 @@ impl ExecSessionManager {
         if !request.chars.is_empty() && request.chars == "\u{3}" {
             self.request_stop(&session, StopPending::Interrupt);
         } else if !request.chars.is_empty() {
-            if !session.tty {
+            if !session.stdin_supported {
                 return Err(manager_error(
                     ExecManagerErrorKind::InputUnsupported,
-                    "stdin input requires a PTY execution session".into(),
+                    "stdin input is not supported by this execution session".into(),
                     0,
                 ));
             }
@@ -1088,24 +1090,7 @@ fn watch_process(inner: Arc<ManagerInner>, session: Arc<ManagedSession>, timeout
             break;
         }
     }
-    #[cfg(windows)]
-    settle_sandbox_session(&session, exit.code);
     finalize_session(inner, &session, Some(exit), watch_failed);
-}
-
-#[cfg(windows)]
-fn settle_sandbox_session(session: &ManagedSession, exit_code: Option<i32>) {
-    let stderr_preview = {
-        let core = session.core.lock().unwrap_or_else(|e| e.into_inner());
-        core.capture.snapshot().output_preview
-    };
-    let extra_stderr = {
-        let mut process = session.process.lock().unwrap_or_else(|e| e.into_inner());
-        process.settle_sandbox_after_exit(exit_code, &stderr_preview)
-    };
-    if let Some(extra) = extra_stderr {
-        append_output(session, OutputSource::Stderr, extra.as_bytes());
-    }
 }
 
 #[cfg(any(unix, windows))]
@@ -1181,11 +1166,6 @@ fn force_shutdown_finalize(inner: Arc<ManagerInner>, session: &Arc<ManagedSessio
         core = next;
     }
     drop(core);
-    #[cfg(windows)]
-    settle_sandbox_session(
-        session,
-        observed_exit.as_ref().and_then(|status| status.code),
-    );
     let watch_failed = observed_exit.is_none();
     finalize_session(inner, session, observed_exit, watch_failed);
 }
