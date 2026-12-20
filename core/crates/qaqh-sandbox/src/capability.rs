@@ -60,6 +60,16 @@ impl SandboxCapabilities {
         }
     }
 
+    /// B1/B2：能力报告只有在持有本进程内仍有效的 [`crate::EnforcementProof`]、
+    /// 且该证明针对报告中同一个后端签发时，才可宣称“写隔离已实测通过”。
+    ///
+    /// 未运行 preflight、预检失败、证明失效或后端不一致时一律返回 `false`
+    /// （fail-closed）。注意这与 `filesystem_write_isolation` 布尔报告不同：
+    /// 后者在 Linux 上仍只是能力探测结论（包 C 范围）。
+    pub fn write_isolation_proven(&self, proof: &crate::EnforcementProof) -> bool {
+        self.filesystem_write_isolation && proof.holds_for(self.backend)
+    }
+
     pub fn detect() -> Self {
         #[cfg(target_os = "linux")]
         {
@@ -85,7 +95,7 @@ impl SandboxCapabilities {
 
             let projfs = crate::win::projfs::available();
             let write_enforced =
-                crate::preflight::cached_write_isolation_verified().unwrap_or(true);
+                crate::preflight::cached_write_isolation_verified().unwrap_or(false);
             let backend = if projfs && crate::sbx_map::redirect_promoted() {
                 SandboxBackend::WindowsRedirect
             } else {
@@ -101,8 +111,9 @@ impl SandboxCapabilities {
                 network_isolation: false,
                 process_hardening: true,
                 detail: format!(
-                    "sbx TokenPlane (restricted token + cap-SID DACL) enforces filesystem \
-                     writes={write_enforced}; network NOT enforced on token plane; ProjFS redirect \
+                    "sbx TokenPlane (restricted token + cap-SID DACL) filesystem writes \
+                     preflight-verified={write_enforced} (false until this process passes \
+                     preflight); network NOT enforced on token plane; ProjFS redirect \
                      available={projfs}"
                 ),
             };
@@ -137,12 +148,32 @@ impl SandboxCapabilities {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn seccomp_mode_from_status(status: &str) -> Option<u8> {
+    status.lines().find_map(|line| {
+        let value = line.strip_prefix("Seccomp:")?.trim();
+        value.parse::<u8>().ok().filter(|mode| *mode <= 2)
+    })
+}
+
+/// 从给定的 `/proc/<pid>/status` 路径读取真实的 `Seccomp:` 字段。
+///
+/// 字段缺失、读取失败或取值非法都判定为不可用（fail-closed）；仅凭文件存在
+/// 不能说明内核暴露了 seccomp 状态。
+#[cfg(any(target_os = "linux", test))]
+fn seccomp_supported_at(status_path: &std::path::Path) -> bool {
+    match std::fs::read_to_string(status_path) {
+        Ok(status) => seccomp_mode_from_status(&status).is_some(),
+        Err(_) => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn detect_linux() -> SandboxCapabilities {
     let lsm = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
     let landlock = lsm.split(',').any(|entry| entry.trim() == "landlock");
 
-    let seccomp = std::path::Path::new("/proc/self/status").is_file();
+    let seccomp = seccomp_supported_at(std::path::Path::new("/proc/self/status"));
     let bubblewrap = bubblewrap_support();
 
     let (backend, detail) = if bubblewrap.available {
@@ -241,4 +272,54 @@ fn bubblewrap_support() -> &'static BubblewrapSupport {
             },
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seccomp_requires_real_status_field_not_file_existence() {
+        // 伪造的 /proc/self/status：文件存在但缺少 `Seccomp:` 字段 → 不可用。
+        let dir = tempfile::tempdir().expect("tempdir");
+        let without_field = dir.path().join("status_without_seccomp");
+        std::fs::write(&without_field, "Name:\tqaqh\nState:\tR (running)\n").expect("write");
+        assert!(without_field.is_file());
+        assert!(!seccomp_supported_at(&without_field));
+
+        let with_field = dir.path().join("status_with_seccomp");
+        std::fs::write(
+            &with_field,
+            "Name:\tqaqh\nSeccomp:\t0\nSeccomp_filters:\t1\n",
+        )
+        .expect("write");
+        assert!(seccomp_supported_at(&with_field));
+
+        let malformed = dir.path().join("status_malformed");
+        std::fs::write(&malformed, "Seccomp:\tnot-a-number\n").expect("write");
+        assert!(!seccomp_supported_at(&malformed));
+
+        let missing = dir.path().join("does-not-exist");
+        assert!(!seccomp_supported_at(&missing));
+    }
+
+    #[test]
+    fn seccomp_status_parser_accepts_only_real_seccomp_modes() {
+        assert_eq!(seccomp_mode_from_status("Seccomp:\t0\n"), Some(0));
+        assert_eq!(seccomp_mode_from_status("Seccomp:\t2\n"), Some(2));
+        assert_eq!(seccomp_mode_from_status("Name:\tqaqh\n"), None);
+        assert_eq!(seccomp_mode_from_status("Seccomp:\n"), None);
+        assert_eq!(seccomp_mode_from_status("Seccomp:\t9\n"), None);
+        assert_eq!(seccomp_mode_from_status("Seccomp_filters:\t1\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_detect_seccomp_agrees_with_real_status_field() {
+        let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
+        assert_eq!(
+            SandboxCapabilities::detect().seccomp,
+            seccomp_mode_from_status(&status).is_some()
+        );
+    }
 }
