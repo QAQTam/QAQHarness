@@ -32,7 +32,12 @@ const SDDL_REVISION_1: u32 = 1;
 pub fn create_private_desktop(cap_sid_text: &str) -> Result<Desktop> {
 
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let sddl = format!("D:(A;;GA;;;{cap_sid_text})");
+    // RestrictedToken tokens keep the caller's TokenUser in the normal SID list and place
+    // cap_sid only in TokenRestrictedSids; Windows intersects both checks, so the desktop
+    // DACL must grant both or user32.dll fails initialization with 0xC0000142.
+    let user_sid = crate::win::token::process_user_sid()?;
+    let user_sid_text = crate::win::sid::sid_to_string(&user_sid);
+    let sddl = format!("D:(A;;GA;;;{cap_sid_text})(A;;GA;;;{user_sid_text})");
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let name = format!(
         "sbx-desktop-{}-{}-{}",

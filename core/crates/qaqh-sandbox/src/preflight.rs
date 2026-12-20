@@ -522,12 +522,86 @@ fn execute_windows_preflight(run_id: &str) {
             return;
         }
     };
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let ps_probe = format!(
+        "\"{system_root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"exit 0\""
+    );
+    let probe_env = vec![
+        ("SystemRoot".into(), system_root.clone()),
+        ("ComSpec".into(), comspec.clone()),
+    ];
+    let probe_cwd = std::path::Path::new(&system_root);
+    let user32_res = {
+        use windows::Win32::System::Diagnostics::Debug::{
+            SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+        };
+        let prev_mode = unsafe {
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)
+        };
+        let spawned = spawn::spawn(
+            &spawn::Isolation::RestrictedToken {
+                token: tok.handle(),
+            },
+            &ps_probe,
+            probe_cwd,
+            &probe_env,
+            Some(priv_desktop.name()),
+        );
+        unsafe {
+            SetErrorMode(prev_mode);
+        }
+        spawned
+            .map_err(|e| format!("spawn: {e}"))
+            .and_then(|child| child.wait().map_err(|e| format!("wait: {e}")))
+    };
+    match user32_res {
+        Ok(exit) if exit.code == 0 => {}
+        Ok(exit) => {
+            complete_step(
+                run_id,
+                1,
+                SandboxPreflightStepStatus::Failed,
+                format!(
+                    "受限令牌私有桌面 user32 初始化探针失败 (exit=0x{:08X})",
+                    exit.code
+                ),
+                Some("私有桌面 DACL 或 ConPTY 启动配置异常，导致加载 user32.dll 的 shell 无法初始化（如 0xC0000142）。".into()),
+                t1.elapsed().as_millis() as u64,
+            );
+            finish_run(
+                run_id,
+                SandboxPreflightState::Failed,
+                SandboxBackend::None,
+                false,
+                false,
+            );
+            return;
+        }
+        Err(err) => {
+            complete_step(
+                run_id,
+                1,
+                SandboxPreflightStepStatus::Failed,
+                format!("启动受限令牌 user32 初始化探针失败: {err}"),
+                Some("请检查受限令牌、私有桌面与 ConPTY 创建权限。".into()),
+                t1.elapsed().as_millis() as u64,
+            );
+            finish_run(
+                run_id,
+                SandboxPreflightState::Failed,
+                SandboxBackend::None,
+                false,
+                false,
+            );
+            return;
+        }
+    }
     complete_step(
         run_id,
         1,
         SandboxPreflightStepStatus::Passed,
         format!(
-            "WRITE_RESTRICTED 受限令牌与私有桌面 ({}) 就绪",
+            "WRITE_RESTRICTED 受限令牌、私有桌面 ({}) 与 user32/ConPTY 探针就绪",
             priv_desktop.name()
         ),
         None,

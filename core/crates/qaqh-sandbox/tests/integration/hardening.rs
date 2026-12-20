@@ -339,3 +339,125 @@ fn doctor_scan_finds_everyone_writable_paths() {
     assert!(!findings.contains(&clean), "clean 不应误报:{findings:?}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn user32_child_starts_on_private_desktop_without_dll_init_failure() {
+    let (base, env) = setup("user32-desktop");
+    let scratch_tmp = env.cwd.join("tmp");
+    let scratch_home = env.cwd.join("home");
+    let pairs = qaqh_sandbox::win::env::minimal_child_env(&scratch_tmp, &scratch_home);
+
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let ps = format!("{system_root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let cmdline = format!(
+        "\"{ps}\" -NoLogo -NoProfile -NonInteractive -Command \"Write-Output 'sbx-ps-ok'; exit 0\""
+    );
+    let child = spawn::spawn(
+        &spawn::Isolation::RestrictedToken {
+            token: env.token.handle(),
+        },
+        &cmdline,
+        &env.cwd,
+        &pairs,
+        Some(env.desktop.name()),
+    )
+    .expect("spawn powershell on private desktop");
+    let exit = child.wait().expect("wait powershell");
+    let _ = std::fs::remove_dir_all(&base);
+    assert_ne!(
+        exit.code, 0xC000_0142,
+        "child loading user32.dll hit STATUS_DLL_INIT_FAILED (0xC0000142) on private desktop"
+    );
+    assert_eq!(exit.code, 0, "powershell exit code unexpected: 0x{:08X}", exit.code);
+    let stdout = String::from_utf8_lossy(&exit.stdout);
+    assert!(
+        stdout.contains("sbx-ps-ok"),
+        "expected marker in powershell stdout via ConPTY, got: {stdout:?}"
+    );
+}
+
+#[test]
+fn pwsh_emits_stdout_and_enforces_write_isolation_under_conpty() {
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let pwsh = PathBuf::from(local_app_data).join(r"Microsoft\WindowsApps\pwsh.exe");
+    if !pwsh.is_file() {
+        eprintln!("skip: pwsh not installed at {}", pwsh.display());
+        return;
+    }
+    let (base, env) = setup("pwsh-conpty");
+    let scratch_tmp = env.cwd.join("tmp");
+    let scratch_home = env.cwd.join("home");
+    let pairs = qaqh_sandbox::win::env::minimal_child_env(&scratch_tmp, &scratch_home);
+
+    let denied_path = base.join("denied.txt");
+    let script = format!(
+        "Write-Output 'sbx-pwsh-ok'; Out-File -FilePath '{}' -InputObject 'nope' -ErrorAction SilentlyContinue; if (Test-Path '{}') {{ exit 99 }} else {{ exit 0 }}",
+        denied_path.display(),
+        denied_path.display()
+    );
+    let cmdline = format!(
+        "\"{}\" -NoLogo -NoProfile -NonInteractive -Command \"{script}\"",
+        pwsh.display()
+    );
+    let child = spawn::spawn(
+        &spawn::Isolation::RestrictedToken {
+            token: env.token.handle(),
+        },
+        &cmdline,
+        &env.cwd,
+        &pairs,
+        Some(env.desktop.name()),
+    )
+    .expect("spawn pwsh with ConPTY");
+    let exit = child.wait().expect("wait pwsh");
+    let denied_exists = denied_path.exists();
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(exit.code, 0, "pwsh exit=0x{:08X}", exit.code);
+    assert!(!denied_exists, "pwsh must not write outside allowed roots");
+    let stdout = String::from_utf8_lossy(&exit.stdout);
+    assert!(
+        stdout.contains("sbx-pwsh-ok"),
+        "expected marker in pwsh stdout via ConPTY, got: {stdout:?}"
+    );
+}
+
+#[test]
+fn niubash_runs_and_emits_stdout_on_private_desktop() {
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let niubash = PathBuf::from(local_app_data).join(r"Programs\Niubash\winuxcmd\bin\bash.exe");
+    if !niubash.is_file() {
+        eprintln!("skip: niubash not installed at {}", niubash.display());
+        return;
+    }
+    let (base, env) = setup("niubash-desktop");
+    let scratch_tmp = env.cwd.join("tmp");
+    let scratch_home = env.cwd.join("home");
+    let pairs = qaqh_sandbox::win::env::minimal_child_env(&scratch_tmp, &scratch_home);
+    let cmdline = format!("\"{}\" -c \"echo sbx-niubash-ok\"", niubash.display());
+    let child = spawn::spawn(
+        &spawn::Isolation::RestrictedToken {
+            token: env.token.handle(),
+        },
+        &cmdline,
+        &env.cwd,
+        &pairs,
+        Some(env.desktop.name()),
+    )
+    .expect("spawn niubash on private desktop");
+    let exit = child.wait().expect("wait niubash");
+    let _ = std::fs::remove_dir_all(&base);
+    assert_ne!(
+        exit.code, 0xC000_0142,
+        "niubash hit STATUS_DLL_INIT_FAILED (0xC0000142) on private desktop"
+    );
+    assert_eq!(exit.code, 0, "niubash exit code unexpected: 0x{:08X}", exit.code);
+    let stdout = String::from_utf8_lossy(&exit.stdout);
+    assert!(
+        stdout.contains("sbx-niubash-ok"),
+        "expected marker in stdout, got: {stdout:?}"
+    );
+}

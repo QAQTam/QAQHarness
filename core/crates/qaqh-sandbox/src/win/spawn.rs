@@ -15,13 +15,17 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows::Win32::System::Console::{
+    COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON,
+};
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DETACHED_PROCESS,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, Result};
 
@@ -36,11 +40,87 @@ pub struct Exit {
     pub stderr: Vec<u8>,
 }
 
+// Note: MSYS2 / Git Bash (msys-2.0.dll) is unsupported under WRITE_RESTRICTED tokens
+// because its init writes TokenDefaultDacl and \Sessions\...\BNOLINKS\... (0xC0000022).
+struct PseudoConsole {
+    handle: HPCON,
+    pty_in_w: Option<OwnedHandle>,
+    drain_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+unsafe impl Send for PseudoConsole {}
+unsafe impl Sync for PseudoConsole {}
+
+impl PseudoConsole {
+    fn create() -> Result<Self> {
+        unsafe {
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: std::ptr::null_mut(),
+                bInheritHandle: false.into(),
+            };
+            let mut pty_in_r = HANDLE::default();
+            let mut pty_in_w = HANDLE::default();
+            CreatePipe(&mut pty_in_r, &mut pty_in_w, Some(&sa), 0)?;
+            let mut pty_out_r = HANDLE::default();
+            let mut pty_out_w = HANDLE::default();
+            if let Err(e) = CreatePipe(&mut pty_out_r, &mut pty_out_w, Some(&sa), 0) {
+                let _ = CloseHandle(pty_in_r);
+                let _ = CloseHandle(pty_in_w);
+                return Err(e);
+            }
+            let hpc = CreatePseudoConsole(COORD { X: 120, Y: 30 }, pty_in_r, pty_out_w, 0);
+            let _ = CloseHandle(pty_in_r);
+            let _ = CloseHandle(pty_out_w);
+            let handle = match hpc {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = CloseHandle(pty_in_w);
+                    let _ = CloseHandle(pty_out_r);
+                    return Err(ctx(e, "CreatePseudoConsole"));
+                }
+            };
+            let out_r = OwnedHandle::from_raw_handle(pty_out_r.0 as _);
+            let in_w = OwnedHandle::from_raw_handle(pty_in_w.0 as _);
+            let drain_thread = std::thread::Builder::new()
+                .name("sbx-conpty-drain".into())
+                .spawn(move || {
+                    let mut file = File::from(out_r);
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = file.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                })
+                .ok();
+            Ok(Self {
+                handle,
+                pty_in_w: Some(in_w),
+                drain_thread,
+            })
+        }
+    }
+}
+
+impl Drop for PseudoConsole {
+    fn drop(&mut self) {
+        unsafe {
+            ClosePseudoConsole(self.handle);
+        }
+        drop(self.pty_in_w.take());
+        if let Some(t) = self.drain_thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 pub struct Child {
     pub pid: u32,
     process: HANDLE,
     thread: HANDLE,
     job: HANDLE,
+    pty: Option<PseudoConsole>,
     stdin: Option<OwnedHandle>,
     stdout: Option<OwnedHandle>,
     stderr: Option<OwnedHandle>,
@@ -90,6 +170,7 @@ impl Child {
         }
         let stdout = t_out.and_then(|t| t.join().ok()).unwrap_or_default();
         let stderr = t_err.and_then(|t| t.join().ok()).unwrap_or_default();
+        drop(self.pty.take());
         Ok(Exit {
             code,
             stdout,
@@ -116,6 +197,7 @@ impl Drop for Child {
                 }
                 let _ = TerminateProcess(self.process, 1);
             }
+            drop(self.pty.take());
             let _ = CloseHandle(self.thread);
             let _ = CloseHandle(self.process);
         }
@@ -212,7 +294,9 @@ fn spawn_inner(
         let (err_r, err_w) = make_pipe(&sa)?;
         let (in_r, in_w) = make_stdin_pipe(&sa)?;
 
-        let attr_count = 1u32;
+        let pty = PseudoConsole::create()?;
+
+        let attr_count = 2u32;
         let mut size = 0usize;
 
         let _ = InitializeProcThreadAttributeList(None, attr_count, Some(0), &mut size);
@@ -226,6 +310,15 @@ fn spawn_inner(
         let mut attr_buf = vec![0u8; size];
         let attr = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as *mut core::ffi::c_void);
         InitializeProcThreadAttributeList(Some(attr), attr_count, Some(0), &mut size)?;
+        UpdateProcThreadAttribute(
+            attr,
+            0,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+            Some(pty.handle.0 as *const core::ffi::c_void),
+            std::mem::size_of::<HPCON>(),
+            None,
+            None,
+        )?;
         let inherit_handles: [HANDLE; 3] = [in_r, out_w, err_w];
         UpdateProcThreadAttribute(
             attr,
@@ -266,10 +359,7 @@ fn spawn_inner(
             None,
             None,
             true,
-            DETACHED_PROCESS
-                | CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             Some(env_block.as_ptr() as *const core::ffi::c_void),
             PCWSTR(cwd_w.as_ptr()),
             startupinfo_ptr,
@@ -289,8 +379,13 @@ fn spawn_inner(
         DeleteProcThreadAttributeList(attr);
         created?;
 
-        AssignProcessToJobObject(job, pi.hProcess)
-            .map_err(|e| ctx(e, "AssignProcessToJobObject"))?;
+        if let Err(e) = AssignProcessToJobObject(job, pi.hProcess) {
+            let _ = TerminateProcess(pi.hProcess, 1);
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+            let _ = CloseHandle(job);
+            return Err(ctx(e, "AssignProcessToJobObject"));
+        }
         ResumeThread(pi.hThread);
 
         Ok(Child {
@@ -298,6 +393,7 @@ fn spawn_inner(
             process: pi.hProcess,
             thread: pi.hThread,
             job,
+            pty: Some(pty),
             stdin,
             stdout: Some(out_r),
             stderr: Some(err_r),

@@ -12,6 +12,7 @@ use std::path::Path;
 pub struct CheckResult {
     pub name: String,
     pub passed: bool,
+    pub skipped: bool,
     pub detail: String,
 }
 
@@ -43,6 +44,16 @@ fn check(name: &str, cond: bool, detail: String) -> CheckResult {
     CheckResult {
         name: name.to_string(),
         passed: cond,
+        skipped: false,
+        detail,
+    }
+}
+
+fn skip(name: &str, detail: String) -> CheckResult {
+    CheckResult {
+        name: name.to_string(),
+        passed: true,
+        skipped: true,
         detail,
     }
 }
@@ -206,15 +217,14 @@ pub fn run_all(base: &Path) -> io::Result<Report> {
     ));
 
     let projfs_ok = crate::win::projfs::available();
-    checks.push(check(
-        "d0_projfs_available",
-        projfs_ok,
-        if projfs_ok {
-            "ok".into()
-        } else {
-            "一次性启用(需 admin):DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart".into()
-        },
-    ));
+    if projfs_ok {
+        checks.push(check("d0_projfs_available", true, "ok".into()));
+    } else {
+        checks.push(skip(
+            "d0_projfs_available",
+            "可选功能未启用(需 admin):DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart".into(),
+        ));
+    }
     if projfs_ok {
         let ws_d = base.join("ws_d");
         let target_d = ws_d.join("target");
