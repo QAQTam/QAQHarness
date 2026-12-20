@@ -115,15 +115,14 @@ pub fn backend_label(backend: SandboxBackendView) -> &'static str {
         SandboxBackendView::LinuxBubblewrap => "Bubblewrap 命名空间",
         SandboxBackendView::LinuxLandlockSeccomp => "Landlock + Seccomp",
         SandboxBackendView::ProcessHardening => "基础进程加固",
-        SandboxBackendView::WindowsToken => "TokenPlane（受限令牌 + DACL）",
-        SandboxBackendView::WindowsRedirect => "RedirectPlane（ProjFS + 受限令牌）",
+        SandboxBackendView::WindowsProcessContainer => "MXC ProcessContainer（Windows 内核隔离）",
         SandboxBackendView::None => "无内核隔离",
     }
 }
 
-/// 若修复建议中包含常见可复制命令（如 `DISM /Online ...`），提取命令本体供一键复制。
+/// 若修复建议中包含常见可复制命令（如 `sudo ...`、`sysctl ...`），提取命令本体供一键复制。
 pub fn extract_remediation_command(text: &str) -> Option<&str> {
-    for marker in ["DISM ", "dism ", "sudo ", "sysctl "] {
+    for marker in ["sudo ", "sysctl "] {
         if let Some(pos) = text.find(marker) {
             let cmd = text[pos..].trim();
             if !cmd.is_empty() {
@@ -132,6 +131,33 @@ pub fn extract_remediation_command(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+fn card_subtitle(report: Option<&SandboxPreflightReportView>) -> String {
+    match report {
+        Some(report) => format!(
+            "{} · {}",
+            backend_label(report.effective_backend),
+            report.platform
+        ),
+        None => "检测 MXC ProcessContainer 的读隔离、写隔离、网络隔离与受保护路径边界".to_string(),
+    }
+}
+
+fn write_isolation_chip(report: &SandboxPreflightReportView) -> (&'static str, bool) {
+    if report.state == SandboxPreflightStateView::Completed && report.filesystem_write_enforced {
+        ("写隔离：已实测", true)
+    } else {
+        ("写隔离：未生效", false)
+    }
+}
+
+fn network_isolation_chip(report: &SandboxPreflightReportView) -> (&'static str, bool) {
+    if report.state == SandboxPreflightStateView::Completed && report.network_isolation_enforced {
+        ("网络隔离：已实测", true)
+    } else {
+        ("网络隔离：未实测", false)
+    }
 }
 
 fn has_warning(report: &SandboxPreflightReportView) -> bool {
@@ -161,10 +187,7 @@ pub fn render_card(
         },
     };
 
-    let subtitle = match &state.report {
-        Some(r) => format!("{} · {}", backend_label(r.effective_backend), r.platform),
-        None => "检测受限令牌、DACL 写隔离、敏感目录保护与平台沙箱能力".to_string(),
-    };
+    let subtitle = card_subtitle(state.report.as_ref());
 
     let is_running = state.loading
         || state
@@ -255,7 +278,10 @@ pub fn render_card(
                 .child(div().h_full().w(relative(pct)).bg(status_color)),
         );
 
-        // 能力摘要胶囊行
+        // 能力摘要胶囊行：只投影 preflight 报告的 state 与 bool，
+        // 自检未完成或未取得证明时绝不显示“已实测”。
+        let (write_label, write_proven) = write_isolation_chip(report);
+        let (network_label, network_proven) = network_isolation_chip(report);
         let mut caps_row = div()
             .px_4()
             .py_2p5()
@@ -266,29 +292,13 @@ pub fn render_card(
             .border_b_1()
             .border_color(t.border_subtle)
             .child(pill(
-                if report.filesystem_write_enforced {
-                    "写隔离：已实测"
-                } else {
-                    "写隔离：未生效"
-                },
-                if report.filesystem_write_enforced {
-                    t.ok
-                } else {
-                    t.bad
-                },
+                write_label,
+                if write_proven { t.ok } else { t.bad },
                 t,
             ))
             .child(pill(
-                if report.network_isolation_enforced {
-                    "网络隔离：已启用"
-                } else {
-                    "网络隔离：未启用"
-                },
-                if report.network_isolation_enforced {
-                    t.ok
-                } else {
-                    t.dim
-                },
+                network_label,
+                if network_proven { t.ok } else { t.dim },
                 t,
             ));
         if report.elevated {
@@ -499,20 +509,118 @@ fn step_row(
 mod tests {
     use super::*;
 
+    fn report(
+        state: SandboxPreflightStateView,
+        effective_backend: SandboxBackendView,
+        filesystem_write_enforced: bool,
+        network_isolation_enforced: bool,
+    ) -> SandboxPreflightReportView {
+        SandboxPreflightReportView {
+            run_id: "preflight_test".into(),
+            state,
+            platform: "Windows".into(),
+            effective_backend,
+            filesystem_write_enforced,
+            network_isolation_enforced,
+            elevated: false,
+            progress_percent: 100,
+            current_step_id: None,
+            steps: vec![],
+            remediations: vec![],
+            started_at_ms: 1,
+            finished_at_ms: Some(2),
+        }
+    }
+
     #[test]
-    fn extract_remediation_command_finds_dism_and_ignores_plain_prose() {
-        let hint = "建议开启 Windows ProjFS 以获得虚拟视图写重定向隔离（管理员终端执行一次）：DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart";
+    fn extract_remediation_command_finds_shell_command_and_ignores_plain_prose() {
+        let hint = "确认内核已启用 Landlock 后可运行：sudo sysctl -w kernel.unprivileged_userns_clone=1";
         assert_eq!(
             extract_remediation_command(hint),
-            Some("DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart")
+            Some("sudo sysctl -w kernel.unprivileged_userns_clone=1")
         );
-        assert_eq!(extract_remediation_command("请以普通用户身份启动客户端。"), None);
+        assert_eq!(
+            extract_remediation_command("请检查系统 TEMP 与用户目录的读写权限及剩余磁盘空间。"),
+            None
+        );
     }
 
     #[test]
     fn backend_label_returns_readable_names() {
-        assert_eq!(backend_label(SandboxBackendView::WindowsToken), "TokenPlane（受限令牌 + DACL）");
-        assert_eq!(backend_label(SandboxBackendView::WindowsRedirect), "RedirectPlane（ProjFS + 受限令牌）");
+        assert_eq!(
+            backend_label(SandboxBackendView::WindowsProcessContainer),
+            "MXC ProcessContainer（Windows 内核隔离）"
+        );
         assert_eq!(backend_label(SandboxBackendView::None), "无内核隔离");
+        assert_eq!(backend_label(SandboxBackendView::Auto), "自动选择");
+    }
+
+    #[test]
+    fn subtitle_describes_mxc_read_write_network_and_protected_paths() {
+        assert_eq!(
+            card_subtitle(None),
+            "检测 MXC ProcessContainer 的读隔离、写隔离、网络隔离与受保护路径边界"
+        );
+        let completed = report(
+            SandboxPreflightStateView::Completed,
+            SandboxBackendView::WindowsProcessContainer,
+            true,
+            false,
+        );
+        assert_eq!(
+            card_subtitle(Some(&completed)),
+            "MXC ProcessContainer（Windows 内核隔离） · Windows"
+        );
+    }
+
+    #[test]
+    fn capability_chips_only_report_verified_outcomes_from_completed_preflight() {
+        let completed = report(
+            SandboxPreflightStateView::Completed,
+            SandboxBackendView::WindowsProcessContainer,
+            true,
+            true,
+        );
+        assert_eq!(write_isolation_chip(&completed), ("写隔离：已实测", true));
+        assert_eq!(
+            network_isolation_chip(&completed),
+            ("网络隔离：已实测", true)
+        );
+
+        let network_unverified = report(
+            SandboxPreflightStateView::Completed,
+            SandboxBackendView::WindowsProcessContainer,
+            true,
+            false,
+        );
+        assert_eq!(
+            write_isolation_chip(&network_unverified),
+            ("写隔离：已实测", true)
+        );
+        assert_eq!(
+            network_isolation_chip(&network_unverified),
+            ("网络隔离：未实测", false)
+        );
+
+        for state in [
+            SandboxPreflightStateView::Idle,
+            SandboxPreflightStateView::Running,
+            SandboxPreflightStateView::Failed,
+        ] {
+            let not_completed = report(
+                state,
+                SandboxBackendView::WindowsProcessContainer,
+                true,
+                true,
+            );
+            assert_eq!(
+                write_isolation_chip(&not_completed),
+                ("写隔离：未生效", false)
+            );
+            assert_eq!(
+                network_isolation_chip(&not_completed),
+                ("网络隔离：未实测", false)
+            );
+        }
     }
 }
