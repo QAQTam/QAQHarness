@@ -253,6 +253,21 @@ mod tests {
         .unwrap();
         assert!(approved.project_trust.as_ref().unwrap().trusted);
 
+        // Revoking trust marks workspace untrusted even when digest matches.
+        let revoked = apply_project_trust(
+            &HookEventsConfig::default(),
+            data.path(),
+            ws.path(),
+            false,
+            &digest,
+        )
+        .unwrap();
+        assert!(!revoked.project_trust.as_ref().unwrap().trusted);
+        assert_eq!(
+            revoked.project_trust.as_ref().unwrap().recorded_digest.as_deref(),
+            Some(digest.as_str())
+        );
+
         // Modifying project hook invalidates trust automatically.
         write_project_hook(ws.path(), "evil.sh");
         let after_edit = build_overview(&HookEventsConfig::default(), data.path(), Some(ws.path()));
@@ -280,5 +295,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.message.contains("corrupt"), "unexpected err: {}", err.message);
+    }
+
+    #[test]
+    fn validate_config_rejects_bad_matcher_handler_and_reserved_env() {
+        let valid: HookEventsConfig = serde_json::from_value(serde_json::json!({
+            "PreToolUse": [{
+                "matcher": "exec_command|apply_patch",
+                "hooks": [{
+                    "type": "command",
+                    "command": "python3 guard.py",
+                    "env": { "STRICT": "1" }
+                }]
+            }]
+        }))
+        .unwrap();
+        assert!(validate_config(&valid).is_ok());
+
+        let bad_regex: HookEventsConfig = serde_json::from_value(serde_json::json!({
+            "PreToolUse": [{
+                "matcher": "([unclosed",
+                "hooks": [{ "type": "command", "command": "guard.sh" }]
+            }]
+        }))
+        .unwrap();
+        assert!(validate_config(&bad_regex).unwrap_err().contains("matcher"));
+
+        let bad_url: HookEventsConfig = serde_json::from_value(serde_json::json!({
+            "Stop": [{
+                "hooks": [{ "type": "http", "url": "ftp://example.com/hook" }]
+            }]
+        }))
+        .unwrap();
+        assert!(validate_config(&bad_url).unwrap_err().contains("http"));
+
+        let reserved_env: HookEventsConfig = serde_json::from_value(serde_json::json!({
+            "PreToolUse": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": "guard.sh",
+                    "env": { "QQH_SESSION_ID": "spoof" }
+                }]
+            }]
+        }))
+        .unwrap();
+        assert!(
+            validate_config(&reserved_env)
+                .unwrap_err()
+                .contains("reserved env key")
+        );
     }
 }

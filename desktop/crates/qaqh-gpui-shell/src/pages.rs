@@ -1153,6 +1153,13 @@ pub(crate) fn tools_page(
             let _ = daemon
                 .requests
                 .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::LoadFull));
+            if daemon.tools_tab == ToolsTab::Hooks {
+                let tx = daemon.requests.clone();
+                let ws = daemon.hooks.selected_workspace.clone().or_else(|| {
+                    daemon.workspaces.iter().find(|w| !w.missing_dir).map(|w| w.path.clone())
+                });
+                daemon.hooks.refresh(&tx, ws);
+            }
             cx.notify();
         }),
     );
