@@ -267,7 +267,7 @@ fn render_structured(
     let ids: Vec<String> = questions.iter().map(|q| q.id.clone()).collect();
     let multiples: Vec<bool> = questions.iter().map(|q| q.multiple).collect();
     let total = questions.len();
-    let (active_index, collapsed, focus_handle, custom_field, chosen, cursor) = {
+    let (active_index, collapsed, focus_handle, custom_field, chosen, cursor, is_skipped) = {
         let draft = store.ask_draft(iid, &ids, &multiples, window, cx);
         let idx = draft.active_index.min(total - 1);
         draft.active_index = idx;
@@ -278,6 +278,7 @@ fn render_structured(
             draft.customs[idx].clone(),
             draft.answers[idx].clone(),
             draft.option_cursors[idx],
+            draft.skipped.get(idx).copied().unwrap_or(false),
         )
     };
 
@@ -286,7 +287,7 @@ fn render_structured(
     let custom_non_empty = !custom_value.is_empty();
     let custom_focused = custom_field.read(cx).focus_handle(cx).is_focused(window);
     let custom_active = custom_non_empty || custom_focused;
-    let current_answered = custom_non_empty || !chosen.is_empty();
+    let current_answered = custom_non_empty || !chosen.is_empty() || is_skipped;
     let answered_count = (0..total)
         .filter(|&idx| store.ask_question_answered(iid, idx, cx))
         .count();
@@ -355,6 +356,20 @@ fn render_structured(
                     t,
                 )),
         );
+        if is_skipped && !custom_non_empty && chosen.is_empty() {
+            header_left = header_left.child(
+                div()
+                    .flex_shrink_0()
+                    .mt(px(2.))
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(soft(t.dim, 0.14))
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child("已跳过"),
+            );
+        }
     }
 
     let mut header_right = div().flex_shrink_0().flex().items_center().gap_1();
@@ -428,7 +443,11 @@ fn render_structured(
             format!("ask-close-{iid}"),
             IconName::X,
             t.dim,
-            "跳过此提问",
+            if total > 1 {
+                "跳过全部提问"
+            } else {
+                "跳过此提问"
+            },
             false,
             t,
             cx.listener(move |store, _, _, cx| {
@@ -565,9 +584,8 @@ fn render_structured(
         cx.listener(move |store, _, window, cx| {
             store.ask_focus_custom(&iid_custom, active_index, window, cx);
         }),
-        cx.listener(move |store, _, _, cx| {
-            store.ask_dismiss(&iid_skip);
-            cx.notify();
+        cx.listener(move |store, _, window, cx| {
+            store.ask_skip_question(&iid_skip, active_index, window, cx);
         }),
         cx.listener(move |store, _, _, cx| {
             store.ask_advance_or_submit(&iid_primary, cx);
@@ -821,9 +839,8 @@ fn render_fallback(
         cx.listener(move |store, _, window, cx| {
             store.ask_focus_custom(&iid_custom, 0, window, cx);
         }),
-        cx.listener(move |store, _, _, cx| {
-            store.ask_dismiss(&iid_skip);
-            cx.notify();
+        cx.listener(move |store, _, window, cx| {
+            store.ask_skip_question(&iid_skip, 0, window, cx);
         }),
         cx.listener(move |store, _, _, cx| {
             store.ask_advance_or_submit(&iid_primary, cx);

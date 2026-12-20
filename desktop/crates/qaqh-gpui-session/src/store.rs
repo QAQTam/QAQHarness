@@ -40,12 +40,17 @@ pub enum StreamState {
     Closed { reason: String },
 }
 
-/// ask 卡草稿:题号列表 + 多选标记 + 步进页码 + 折叠态 + 卡片焦点 + 每题已选项/自定义输入框。
+/// 单题被用户跳过时提交给后端的回答文本。
+pub const ASK_SKIPPED_TEXT: &str = "（用户跳过）";
+
+/// ask 卡草稿:题号列表 + 多选标记 + 跳过标记 + 步进页码 + 折叠态 + 卡片焦点 + 每题已选项/自定义输入框。
 pub struct AskDraft {
     /// 与请求对齐的题号列表;仅在题号/模式变化时重建草稿。
     pub question_ids: Vec<String>,
     /// 与题号对齐的多选标记。
     pub multiples: Vec<bool>,
+    /// 与题号对齐的跳过标记(逐题跳过时置 true,作答时清 false)。
+    pub skipped: Vec<bool>,
     /// 每题点选的选项文本列表(单选模式下与 customs 互斥,多选模式下可并存)。
     pub answers: Vec<Vec<String>>,
     /// 多选键盘焦点游标(0-based)。
@@ -839,6 +844,9 @@ provider_retry: None,
                                 {
                                     slot.clear();
                                 }
+                                if let Some(flag) = draft.skipped.get_mut(q_idx) {
+                                    *flag = false;
+                                }
                             }
                             store.ask_hint = None;
                         }
@@ -857,6 +865,7 @@ provider_retry: None,
         AskDraft {
             question_ids: question_ids.to_vec(),
             multiples: multiples.to_vec(),
+            skipped: vec![false; question_ids.len()],
             answers: vec![Vec::new(); question_ids.len()],
             option_cursors: vec![None; question_ids.len()],
             customs,
@@ -928,6 +937,9 @@ provider_retry: None,
                 slot.clear();
                 slot.push(option);
             }
+        }
+        if let Some(flag) = draft.skipped.get_mut(index) {
+            *flag = false;
         }
         if let Some(cursor_slot) = draft.option_cursors.get_mut(index)
             && option_index.is_some()
@@ -1042,6 +1054,73 @@ provider_retry: None,
                 .answers
                 .get(index)
                 .is_some_and(|selected| !selected.is_empty())
+            || draft.skipped.get(index).copied().unwrap_or(false)
+    }
+
+    /// 跳过当前单题:标记为已跳过并自动推进下一题;若为最后一题且前面均已处置则直接提交。
+    pub fn ask_skip_question(
+        &mut self,
+        interaction_id: &InteractionId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((total, field, focus)) = self
+            .ask_drafts
+            .iter_mut()
+            .find(|(id, _)| id == interaction_id)
+            .map(|(_, draft)| {
+                if let Some(slot) = draft.answers.get_mut(index) {
+                    slot.clear();
+                }
+                if let Some(flag) = draft.skipped.get_mut(index) {
+                    *flag = true;
+                }
+                (
+                    draft.question_ids.len(),
+                    draft.customs.get(index).cloned(),
+                    draft.focus_handle.clone(),
+                )
+            })
+        else {
+            return;
+        };
+        if total == 0 {
+            return;
+        }
+        if let Some(field) = field {
+            field.update(cx, |custom, cx| custom.set_value("", window, cx));
+        }
+        self.ask_hint = None;
+        if index + 1 < total {
+            if let Some((_, draft)) = self
+                .ask_drafts
+                .iter_mut()
+                .find(|(id, _)| id == interaction_id)
+            {
+                draft.active_index = index + 1;
+            }
+            focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(missing) =
+            (0..total).find(|&idx| !self.ask_question_answered(interaction_id, idx, cx))
+        {
+            if let Some((_, draft)) = self
+                .ask_drafts
+                .iter_mut()
+                .find(|(id, _)| id == interaction_id)
+            {
+                draft.active_index = missing;
+            }
+            self.ask_hint = Some(format!("第 {} 题尚未回答", missing + 1));
+            focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let _ = self.ask_submit(interaction_id, cx);
+        cx.notify();
     }
 
     pub fn ask_advance_or_submit(
@@ -1114,20 +1193,29 @@ provider_retry: None,
                 .map(|field| field.read(cx).value().trim().to_string())
                 .unwrap_or_default();
             let is_multiple = draft.multiples.get(position).copied().unwrap_or(false);
+            let is_skipped = draft.skipped.get(position).copied().unwrap_or(false);
             let mut selected = draft.answers.get(position).cloned().unwrap_or_default();
             let item_answers = if is_multiple {
                 if !custom.is_empty() && !selected.iter().any(|item| item == &custom) {
                     selected.push(custom);
                 }
                 if selected.is_empty() {
-                    return None;
+                    if is_skipped {
+                        vec![ASK_SKIPPED_TEXT.to_string()]
+                    } else {
+                        return None;
+                    }
+                } else {
+                    selected
                 }
-                selected
             } else if !custom.is_empty() {
                 vec![custom]
-            } else {
-                let first = selected.into_iter().next()?;
+            } else if let Some(first) = selected.into_iter().next() {
                 vec![first]
+            } else if is_skipped {
+                vec![ASK_SKIPPED_TEXT.to_string()]
+            } else {
+                return None;
             };
             answers.push(AskAnswer {
                 question_id: id.clone(),

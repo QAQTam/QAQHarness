@@ -51,6 +51,31 @@ pub(crate) async fn wait_for_turn_cancel(cancel: &mut watch::Receiver<bool>) {
     }
 }
 
+fn normalize_ask_args(
+    input: &serde_json::Value,
+) -> Result<
+    qaqh_tools::workspace::ask_user::NormalizedAsk,
+    qaqh_tools::workspace::ask_user::AskUserError,
+> {
+    qaqh_tools::workspace::ask_user::normalize_ask_user(&qaqh_tool_core::v2::strip_brief(input))
+}
+
+fn dismiss_outcome(
+    reply: Option<&AskReply>,
+) -> (&'static str, qaqh_tool_core::ToolCancellationReason) {
+    if matches!(reply, Some(AskReply::Dismissed)) {
+        (
+            "用户已跳过本次提问（未作答）",
+            qaqh_tool_core::ToolCancellationReason::InteractionDismissed,
+        )
+    } else {
+        (
+            "cancelled",
+            qaqh_tool_core::ToolCancellationReason::TurnCancel,
+        )
+    }
+}
+
 impl SessionLoop {
     pub(crate) async fn raise_ask(
         &self,
@@ -58,7 +83,7 @@ impl SessionLoop {
         call_id: &str,
         input: &serde_json::Value,
     ) -> Result<AskRaise, DbError> {
-        let ask = match qaqh_tools::workspace::ask_user::normalize_ask_user(input) {
+        let ask = match normalize_ask_args(input) {
             Ok(ask) => ask,
             Err(error) => {
                 settle_failed(self, call_id, "ask", Some(input.to_string()), error.code, &error.message);
@@ -91,11 +116,7 @@ impl SessionLoop {
             let turn_cancelled = *cancel_rx.borrow();
             let resolution = matches!(reply, Some(AskReply::Dismissed))
                 .then(|| InteractionResolution::Dismissed);
-            let reason = if resolution.is_some() {
-                qaqh_tool_core::ToolCancellationReason::InteractionDismissed
-            } else {
-                qaqh_tool_core::ToolCancellationReason::TurnCancel
-            };
+            let (text, reason) = dismiss_outcome(reply.as_ref());
             crate::session_interaction::complete_interaction(
                 &self.owner,
                 turn,
@@ -105,7 +126,7 @@ impl SessionLoop {
             )
             .await?;
             settle_cancelled(self, call_id, "ask", None, reason);
-            return Ok((false, "cancelled".into()));
+            return Ok((false, text.into()));
         };
         let text = answers
             .iter()
@@ -244,5 +265,51 @@ impl SessionLoop {
                 Some(call_id),
             )
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_ASK: &str =
+        "ASK v1\nQuestion: Choose A or B?\nOptions:\n- A\n- B\nAllow custom: no";
+
+    #[test]
+    fn normalize_ask_args_strips_brief_and_rejects_unknown_fields() {
+        let with_brief = serde_json::json!({
+            "input": VALID_ASK,
+            "brief": "询问部署方案",
+        });
+        let ask = normalize_ask_args(&with_brief).expect("brief must be accepted and stripped");
+        assert_eq!(ask.questions.len(), 1);
+        assert_eq!(ask.questions[0].question, "Choose A or B?");
+
+        let with_extra = serde_json::json!({
+            "input": VALID_ASK,
+            "brief": "询问部署方案",
+            "extra": true,
+        });
+        assert_eq!(
+            normalize_ask_args(&with_extra).unwrap_err().code,
+            "ask_input_fields_invalid"
+        );
+    }
+
+    #[test]
+    fn dismiss_outcome_distinguishes_user_skip_from_turn_cancel() {
+        let (dismiss_text, dismiss_reason) = dismiss_outcome(Some(&AskReply::Dismissed));
+        assert_eq!(dismiss_text, "用户已跳过本次提问（未作答）");
+        assert_eq!(
+            dismiss_reason,
+            qaqh_tool_core::ToolCancellationReason::InteractionDismissed
+        );
+
+        let (cancel_text, cancel_reason) = dismiss_outcome(None);
+        assert_eq!(cancel_text, "cancelled");
+        assert_eq!(
+            cancel_reason,
+            qaqh_tool_core::ToolCancellationReason::TurnCancel
+        );
     }
 }
