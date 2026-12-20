@@ -2,7 +2,7 @@
 
 use qaqh_protocol::{InteractionId, PermissionGrantScope, ToolCallId, TurnId, TurnPhase};
 use qaqh_protocol::{
-    AskQuestionView, ChoiceTone, InteractionChoiceView, InteractionDecisionKind, InteractionKind,
+    AskQuestionView, ChoiceTone, InteractionChoiceView, PermissionDecisionKind, InteractionKind,
     InteractionResolution, InteractionView,
 };
 use qaqh_session::db::DbError;
@@ -134,19 +134,19 @@ pub(crate) fn build_permission_view(
         options: vec![],
         choices: vec![
             InteractionChoiceView {
-                decision: InteractionDecisionKind::Approved,
+                decision: PermissionDecisionKind::Approved,
                 label: "允许本次".into(),
                 description: None,
                 tone: ChoiceTone::Primary,
             },
             InteractionChoiceView {
-                decision: InteractionDecisionKind::ApprovedForSession,
+                decision: PermissionDecisionKind::ApprovedForSession,
                 label: "本对话默认允许".into(),
                 description: None,
                 tone: ChoiceTone::Secondary,
             },
             InteractionChoiceView {
-                decision: InteractionDecisionKind::Rejected,
+                decision: PermissionDecisionKind::Rejected,
                 label: "拒绝".into(),
                 description: None,
                 tone: ChoiceTone::Destructive,

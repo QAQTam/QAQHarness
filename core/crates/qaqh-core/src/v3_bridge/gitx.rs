@@ -2,9 +2,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use qaqh_protocol::SessionId;
+use qaqh_protocol::{
+    GitStatus, GitUnpushedCommit, GitxRequest, GitxResponse, RpcError, SessionId, WorktreeView,
+};
 use qaqh_gitx::{GitxError, WorktreeManager};
-use qaqh_protocol::{GitStatus, GitxRequest, GitxResponse, RpcError, WorktreeView};
 use qaqh_session::db::{DbError, sessions, workspace};
 
 use super::bad_request;
@@ -29,18 +30,7 @@ pub(super) async fn handle(
             })
             .await
             .map_err(|error| internal(format!("gitx status task: {error}")))??;
-            Ok(GitxResponse::Status(GitStatus {
-                branch: status.branch.unwrap_or_else(|| {
-                    if status.detached {
-                        "HEAD".to_string()
-                    } else {
-                        "unknown".to_string()
-                    }
-                }),
-                dirty: !status.files.is_empty(),
-                ahead: status.ahead.unwrap_or(0),
-                behind: status.behind.unwrap_or(0),
-            }))
+            Ok(GitxResponse::Status(map_status(status)))
         }
         GitxRequest::Diff { session_id, path } => {
             backend.session_for(context, &session_id).await?;
@@ -149,6 +139,33 @@ fn list_worktrees_in_roots(
     Ok(worktrees)
 }
 
+fn map_status(status: qaqh_gitx::GitStatusSnapshot) -> GitStatus {
+    GitStatus {
+        branch: status.branch.unwrap_or_else(|| {
+            if status.detached {
+                "HEAD".to_string()
+            } else {
+                "unknown".to_string()
+            }
+        }),
+        head_sha: status.head_sha,
+        detached: status.detached,
+        upstream: status.upstream,
+        dirty: !status.files.is_empty(),
+        ahead: status.ahead,
+        behind: status.behind,
+        files: status.files,
+        unpushed: status
+            .unpushed
+            .into_iter()
+            .map(|commit| GitUnpushedCommit {
+                hash: commit.hash,
+                subject: commit.subject,
+            })
+            .collect(),
+    }
+}
+
 fn canonical_key(path: &Path) -> Result<String, RpcError> {
     std::fs::canonicalize(path)
         .map(|path| path.to_string_lossy().into_owned())
@@ -234,5 +251,48 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(worktrees.len(), 1);
+    }
+
+    #[test]
+    fn map_status_preserves_files_detached_upstream_and_unpushed() {
+        let snapshot = qaqh_gitx::GitStatusSnapshot {
+            schema: qaqh_gitx::GITX_SCHEMA.to_string(),
+            source_root: "/repo".to_string(),
+            branch: None,
+            head_sha: Some("deadbeefcafebabe".to_string()),
+            detached: true,
+            upstream: Some("origin/main".to_string()),
+            ahead: Some(2),
+            behind: None,
+            files: vec![
+                qaqh_protocol::GitFileStatus {
+                    path: "src/lib.rs".to_string(),
+                    index: ".".to_string(),
+                    worktree: "M".to_string(),
+                },
+                qaqh_protocol::GitFileStatus {
+                    path: "scratch.md".to_string(),
+                    index: "?".to_string(),
+                    worktree: "?".to_string(),
+                },
+            ],
+            unpushed: vec![qaqh_gitx::GitUnpushedCommit {
+                hash: "deadbee".to_string(),
+                subject: "feat: git ui".to_string(),
+            }],
+        };
+
+        let mapped = map_status(snapshot);
+        assert_eq!(mapped.branch, "HEAD");
+        assert!(mapped.detached);
+        assert_eq!(mapped.head_sha.as_deref(), Some("deadbeefcafebabe"));
+        assert_eq!(mapped.upstream.as_deref(), Some("origin/main"));
+        assert!(mapped.dirty);
+        assert_eq!(mapped.ahead, Some(2));
+        assert_eq!(mapped.behind, None);
+        assert_eq!(mapped.files.len(), 2);
+        assert_eq!(mapped.files[1].index, "?");
+        assert_eq!(mapped.unpushed.len(), 1);
+        assert_eq!(mapped.unpushed[0].hash, "deadbee");
     }
 }

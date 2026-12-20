@@ -322,26 +322,11 @@ pub enum ChoiceTone {
     Destructive,
 }
 
-/// 交互可选项的处置动作词表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InteractionDecisionKind {
-    /// 单次批准。
-    Approved,
-    /// 本会话批准。
-    ApprovedForSession,
-    /// 拒绝。
-    Rejected,
-    /// 已回答 Ask。
-    Answered,
-    /// 忽略/关闭 Ask。
-    Dismissed,
-}
-
 /// 交互卡片操作按钮视图（由后端直供，前端不猜按钮组）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteractionChoiceView {
     /// 点击后提交的处置动作。
-    pub decision: InteractionDecisionKind,
+    pub decision: crate::PermissionDecisionKind,
     /// 按钮展示文案。
     pub label: String,
     /// 按钮补充说明。

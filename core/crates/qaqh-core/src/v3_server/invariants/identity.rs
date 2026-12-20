@@ -7,7 +7,7 @@ use qaqh_client::v3::{ClientError, V3Client};
 use qaqh_protocol::{InputId, JsonText, SessionId};
 use qaqh_protocol::{
     AccountRequest, ClientCredential, ClientHello, ClientKind, CommandRequest, ConfigRequest,
-    ConfigSection, ControlRequest, ControlResponse, ErrorCode, FsRequest, GitxRequest,
+    ControlRequest, ControlResponse, ErrorCode, FsRequest, GitxRequest,
     HandshakeRejectReason, MarketplaceRequest, PairingRequest, SessionRequest, ShellRequest,
     SystemRequest,
 };
@@ -182,16 +182,15 @@ fn admin_surface(session_id: &SessionId) -> Vec<ControlRequest> {
         ControlRequest::Pairing(PairingRequest::RevokeDevice {
             device_id: "dev-0001".to_string(),
         }),
-        ControlRequest::Config(ConfigRequest::Set {
-            section: ConfigSection::Providers,
+        ControlRequest::Config(ConfigRequest::SetHooksConfig {
             value: JsonText::new("{}"),
         }),
         ControlRequest::Marketplace(MarketplaceRequest::Install {
             id: "evil".to_string(),
             version: None,
         }),
-        ControlRequest::Account(AccountRequest::Select {
-            account_id: "someone-else".to_string(),
+        ControlRequest::Account(AccountRequest::SiwcSignOut {
+            profile_id: Some("someone-else".to_string()),
         }),
         ControlRequest::Gitx(GitxRequest::Commit {
             session_id: session_id.clone(),

@@ -764,6 +764,49 @@ impl DaemonStore {
                 }
                 cx.notify();
             }
+            BridgeMsg::Fs {
+                session_id,
+                request_id,
+                result,
+            } => {
+                if let Some(store) = self
+                    .stores
+                    .iter()
+                    .find(|s| s.read(cx).session_id == session_id)
+                {
+                    store.update(cx, |s, cx| {
+                        if s.workspace_fs.apply_response(request_id, result) {
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            BridgeMsg::Gitx {
+                session_id,
+                request_id,
+                result,
+            } => {
+                if let Some(store) = self
+                    .stores
+                    .iter()
+                    .find(|s| s.read(cx).session_id == session_id)
+                {
+                    store.update(cx, |s, cx| {
+                        let (c, blob) = s.git_state.apply_response(request_id, result);
+                        if let Some(hash) = blob {
+                            s.wanted_blobs.insert(hash);
+                            let _ = s.requests.unbounded_send(BridgeRequest::FetchBlob(hash));
+                        }
+                        if s.git_state.take_post_commit_refresh() {
+                            s.refresh_git_view();
+                        }
+                        if c {
+                            cx.notify();
+                        }
+                    });
+                    cx.notify();
+                }
+            }
             BridgeMsg::ToolCatalog { session_id, result } => {
                 match result {
                     Ok(qaqh_protocol::ToolCatalogResponse::Catalog(catalog)) => {
@@ -816,14 +859,15 @@ impl DaemonStore {
                 }
             }
             BridgeMsg::Blob { hash, bytes } => {
-                self.blobs.put(hash, bytes);
                 for store in &self.stores {
                     store.update(cx, |store, cx| {
-                        if store.wanted_blobs.remove(&hash) {
+                        let git_hit = store.git_state.apply_blob(hash, &bytes);
+                        if store.wanted_blobs.remove(&hash) || git_hit {
                             cx.notify();
                         }
                     });
                 }
+                self.blobs.put(hash, bytes);
             }
             BridgeMsg::Sessions(value) => {
                 let rows = rows_from(&value);
@@ -835,7 +879,19 @@ impl DaemonStore {
                     let id = store.read(cx).session_id.clone();
                     if let Some(row) = self.sessions.iter().find(|row| row.id == id) {
                         let cwd = row.cwd.as_deref().map(Into::into);
-                        store.update(cx, |store, _| store.code_panel.cwd = cwd);
+                        store.update(cx, |store, _| {
+                            let changed = store.code_panel.cwd != cwd;
+                            store.code_panel.cwd = cwd;
+                            if (changed || store.git_state.status.is_none())
+                                && !store.git_state.status_loading
+                                && (store.code_panel.cwd.is_some()
+                                    || store.code_panel.local_root().is_some())
+                            {
+                                store
+                                    .git_state
+                                    .refresh_status(&store.session_id, &store.requests);
+                            }
+                        });
                     }
                     if let Some(summary) = self
                         .summaries
@@ -1331,14 +1387,11 @@ impl DaemonStore {
                 }
                 cx.notify();
             }
-            Ok(ConfigResponse::Value {
-                section: qaqh_protocol::ConfigSection::Hooks,
-                value,
-            }) => {
+            Ok(ConfigResponse::HooksConfig(value)) => {
                 self.hooks.apply_config_json(value.as_str());
                 cx.notify();
             }
-            Ok(ConfigResponse::Value { .. } | ConfigResponse::Ack) => {
+            Ok(ConfigResponse::Ack) => {
                 cx.notify();
             }
             Err(error) => {

@@ -3,21 +3,6 @@
 use crate::{CredentialSource, JsonText, ModelSelection, Wire};
 use serde::{Deserialize, Serialize};
 
-/// 配置分区。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConfigSection {
-    /// 模型与端点。
-    Providers,
-    /// 工具与权限。
-    Tools,
-    /// 沙箱。
-    Sandbox,
-    /// 界面偏好。
-    Ui,
-    /// 钩子。
-    Hooks,
-}
-
 /// ACP Agent 配置来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AcpAgentOrigin {
@@ -121,15 +106,10 @@ pub struct ProviderPresetView {
 /// 配置域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigRequest {
-    /// 读一个分区（原始 JSON 文本搬运）。
-    Get {
-        /// 分区。
-        section: ConfigSection,
-    },
-    /// 写一个分区。
-    Set {
-        /// 分区。
-        section: ConfigSection,
+    /// 读取 `config.toml` 的 `[hooks]` 原始配置（保留 `unknown_events`）。
+    GetHooksConfig,
+    /// 写入 `config.toml` 的 `[hooks]` 原始配置。
+    SetHooksConfig {
         /// 原始 JSON 文本。
         value: JsonText,
     },
@@ -405,13 +385,8 @@ pub struct SandboxPreflightReportView {
 /// 配置域回执。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigResponse {
-    /// 分区取值。
-    Value {
-        /// 分区。
-        section: ConfigSection,
-        /// 原始 JSON 文本。
-        value: JsonText,
-    },
+    /// `[hooks]` 原始配置文档（保留 `unknown_events`）。
+    HooksConfig(JsonText),
     /// 全量配置文档。
     FullDocument {
         /// 原始文档。

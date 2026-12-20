@@ -155,13 +155,6 @@ pub(crate) fn render(
         .current
         .as_ref()
         .map(|current| current.read(cx).session_id.clone());
-    let todo_counts = match (&daemon.todos, &current_seed) {
-        (Some((seed, items)), Some(cur)) if seed == cur && !items.is_empty() => {
-            let done = items.iter().filter(|i| i.status == "completed").count();
-            Some((done, items.len()))
-        }
-        _ => None,
-    };
     let team_counts = match (&daemon.team, &current_seed) {
         (Some((seed, resp)), Some(cur)) if seed == cur && !resp.tasks.tasks.is_empty() => {
             let tasks = &resp.tasks.tasks;
@@ -184,25 +177,49 @@ pub(crate) fn render(
         && !daemon.new_session_open
         && daemon.current.is_some();
 
-    let todo_card_open = daemon
+    let (overview_open, overview_badge) = daemon
         .current
         .as_ref()
-        .is_some_and(|current| current.read(cx).todo_card_open);
-    let todo_btn = (in_session && todo_counts.is_some()).then(|| {
-        let (done, total) = todo_counts.unwrap();
+        .map(|current| {
+            let store = current.read(cx);
+            let badge = store.git_state.status.as_ref().and_then(|st| {
+                if !st.dirty {
+                    return None;
+                }
+                if !st.files.is_empty() {
+                    Some(SharedString::from(st.files.len().to_string()))
+                } else {
+                    Some(SharedString::from("•"))
+                }
+            });
+            (store.code_panel.is_open(), badge)
+        })
+        .unwrap_or((false, None));
+    let overview_btn = in_session.then(|| {
         titlebar_pill(
-            "tb-todo",
-            IconName::ListChecks,
-            Some("任务".into()),
-            Some(SharedString::from(format!("{done}/{total}"))),
-            todo_card_open,
-            "显示/隐藏任务清单卡片",
+            "tb-overview",
+            IconName::GitCompare,
+            Some("概览".into()),
+            overview_badge,
+            overview_open,
+            "打开/收起 Git、文件与代码预览概览面板",
             t,
             cx.listener(|daemon, _, _, cx| {
                 if let Some(current) = daemon.current.clone() {
+                    let opening = !current.read(cx).code_panel.is_open();
+                    if opening {
+                        daemon.inspector_open = false;
+                    }
                     current.update(cx, |store, cx| {
-                        store.todo_card_open = !store.todo_card_open;
-                        cx.notify();
+                        if opening {
+                            qaqh_gpui_session::code_panel::open_tab(
+                                store,
+                                qaqh_gpui_session::code_panel::DrawerTab::Git,
+                                cx,
+                            );
+                        } else {
+                            qaqh_gpui_session::code_panel::close(store, cx);
+                        }
                     });
                 }
                 cx.notify();
@@ -221,7 +238,15 @@ pub(crate) fn render(
             "收起/展开团队任务面板",
             t,
             cx.listener(|daemon, _, _, cx| {
-                daemon.inspector_open = !daemon.inspector_open;
+                let opening = !daemon.inspector_open;
+                daemon.inspector_open = opening;
+                if opening && let Some(current) = daemon.current.clone() {
+                    current.update(cx, |store, cx| {
+                        if store.code_panel.is_open() {
+                            qaqh_gpui_session::code_panel::close(store, cx);
+                        }
+                    });
+                }
                 cx.notify();
             }),
         )
@@ -294,7 +319,7 @@ pub(crate) fn render(
         .pr_2()
         .flex_shrink_0()
         .children(trace_btn)
-        .children(todo_btn)
+        .children(overview_btn)
         .children(team_btn)
         .child(terminal_btn)
         .child(theme_btn);

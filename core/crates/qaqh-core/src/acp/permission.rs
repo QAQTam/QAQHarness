@@ -14,7 +14,7 @@ use qaqh_protocol::{
 };
 use qaqh_protocol::{
     CommandInteractionResolution, CommandRequest,
-    ControlRequest, InteractionDecisionKind,
+    ControlRequest, PermissionDecisionKind,
     InteractionView, PermissionRequestView,
 };
 pub(super) struct PermissionPrompt {
@@ -66,9 +66,9 @@ impl PermissionPrompt {
             .iter()
             .filter_map(|choice| {
                 let kind = match choice.decision {
-                    InteractionDecisionKind::Approved => PermissionOptionKind::AllowOnce,
-                    InteractionDecisionKind::ApprovedForSession => PermissionOptionKind::AllowAlways,
-                    InteractionDecisionKind::Rejected => PermissionOptionKind::RejectOnce,
+                    PermissionDecisionKind::Approved => PermissionOptionKind::AllowOnce,
+                    PermissionDecisionKind::ApprovedForSession => PermissionOptionKind::AllowAlways,
+                    PermissionDecisionKind::Rejected => PermissionOptionKind::RejectOnce,
 
                     _ => return None,
                 };
@@ -118,13 +118,13 @@ impl PermissionPrompt {
 }
 
 
-pub(super) fn decision_id(decision: InteractionDecisionKind) -> &'static str {
+pub(super) fn decision_id(decision: PermissionDecisionKind) -> &'static str {
     match decision {
-        InteractionDecisionKind::Approved => "approved",
-        InteractionDecisionKind::ApprovedForSession => "approved_for_session",
-        InteractionDecisionKind::Rejected => "rejected",
-        InteractionDecisionKind::Answered => "answered",
-        InteractionDecisionKind::Dismissed => "dismissed",
+        PermissionDecisionKind::Approved => "approved",
+        PermissionDecisionKind::ApprovedForSession => "approved_for_session",
+        PermissionDecisionKind::Rejected => "rejected",
+        PermissionDecisionKind::Answered => "answered",
+        PermissionDecisionKind::Dismissed => "dismissed",
     }
 }
 

@@ -345,10 +345,16 @@ pub struct SessionStore {
     pub goal_draft: Option<(Entity<InputState>, Entity<InputState>)>,
     /// 待二段确认撤回的 turn_id(conversation.truncate)。
     pub confirm_truncate_turn: Option<String>,
-    /// 当前会话任务清单(内联悬挂在消息区右上角圆角卡片)。
+    /// 当前会话任务清单（未完成项内联于最新用户消息与工具调用之间；全完成仅留环状徽标）。
     pub todos: Vec<TodoRow>,
-    /// 消息区悬挂任务卡片开关(顶部「任务」按钮与卡片 × 均可自由切换)。
-    pub todo_card_open: bool,
+    /// 内联 Todo 卡片折叠态。
+    pub inline_todo: crate::inline_todo::InlineTodoState,
+    /// 工作区文件浏览器状态（`FsRequest` / `FsResponse`）。
+    pub workspace_fs: crate::workspace_fs::WorkspaceFsState,
+    /// Git 状态机（`GitxRequest` / `GitxResponse`）。
+    pub git_state: crate::git_state::GitState,
+    /// Overview 抽屉惰性控件状态。
+    pub overview: crate::overview_panel::OverviewState,
     /// Composer 模型选择器「管理」弹出卡片开关与行内输入框。
     pub model_params_open: bool,
     pub model_params_max_output: Option<Entity<InputState>>,
@@ -501,7 +507,10 @@ provider_retry: None,
             goal_draft: None,
             confirm_truncate_turn: None,
             todos: Vec::new(),
-            todo_card_open: true,
+            inline_todo: crate::inline_todo::InlineTodoState::default(),
+            workspace_fs: crate::workspace_fs::WorkspaceFsState::default(),
+            git_state: crate::git_state::GitState::default(),
+            overview: crate::overview_panel::OverviewState::default(),
             model_params_open: false,
             model_params_max_output: None,
             model_params_routing_only: None,
@@ -1411,12 +1420,23 @@ provider_retry: None,
         if self.is_tool_mode_locked() {
             return;
         }
-        let _ = self.requests.unbounded_send(BridgeRequest::Session(
-            SessionRequest::SetToolMode {
-                session_id: self.session_id.clone(),
-                mode,
-            },
-        ));
+        let tools = match mode {
+            ToolMode::Core => qaqh_protocol::ToolsSettingPatch::Core,
+            ToolMode::Standard => qaqh_protocol::ToolsSettingPatch::Standard,
+            ToolMode::Ptc => qaqh_protocol::ToolsSettingPatch::Ptc,
+            ToolMode::Custom => {
+                let names = self
+                    .settings
+                    .as_ref()
+                    .map(|s| s.custom_tools.clone())
+                    .unwrap_or_default();
+                qaqh_protocol::ToolsSettingPatch::Custom { tools: names }
+            }
+        };
+        self.patch_settings(SessionSettingsPatch {
+            tools: Some(tools),
+            ..Default::default()
+        });
     }
 
     pub fn patch_model(&mut self, model: ModelSelection) {

@@ -8,10 +8,10 @@ use std::time::Instant;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, Entity, FollowMode, Font,
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, Entity, FollowMode,
     FontWeight, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
-    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TextRun, Window,
-    div, list, px, relative, rems,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, list, px, relative,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -23,18 +23,17 @@ use qaqh_protocol::{
 };
 use qaqh_protocol::{
     BlockActor, BlockKind, BlockView, ChoiceTone, CommandInteractionResolution,
-    ExecSessionStateView, ImageRefView, InputPurpose, InteractionDecisionKind, InteractionKind,
+    ExecSessionStateView, ImageRefView, InputPurpose, PermissionDecisionKind, InteractionKind,
     ToolCallStatus, ToolCallView, ToolArtifactView,
 };
 
 use qaqh_gpui_kit::icons::{AppIcon, command_icon, render_app_icon};
 use qaqh_gpui_kit::kit::{
-    RADIUS_BUBBLE, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, shadow_card,
-    shadow_popover, soft,
+    RADIUS_BUBBLE, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, shadow_card, soft,
 };
 use qaqh_gpui_kit::motion::{
     accordion_reveal, bottom_fade_mask, effective_motion, live_dot,
-    shimmer_label, spring_chevron, spring_f32, spring_panel_policy, top_fade_mask,
+    shimmer_label, spring_chevron, top_fade_mask,
 };
 use qaqh_gpui_kit::primitives::action_button;
 use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
@@ -45,501 +44,6 @@ use crate::activity_phrase::{
     summarize_work_trace, tool_brief,
 };
 use crate::store::{ArgStream, SessionStore};
-
-const TOOLTIP_PAD_X: f32 = 12.0;
-const TOOLTIP_PAD_Y: f32 = 8.0;
-const TOOLTIP_BORDER: f32 = 1.0;
-const TOOLTIP_CHROME_W: f32 = (TOOLTIP_PAD_X + TOOLTIP_BORDER) * 2.0;
-const TOOLTIP_EDGE_MARGIN: f32 = 16.0;
-const TOOLTIP_MIN_INNER_W: f32 = 64.0;
-const TOOLTIP_MIN_RIGHT_W: f32 = 280.0;
-const TOOLTIP_MAX_OUTER_W: f32 = 680.0;
-const TOOLTIP_MEASURE_SLACK: f32 = 4.0;
-
-fn collapse_tooltip_text(raw: &str) -> SharedString {
-    let joined = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    SharedString::from(joined)
-}
-
-fn measure_unwrapped_width(
-    text: &SharedString,
-    font: Font,
-    font_size: Pixels,
-    line_height: Pixels,
-    window: &Window,
-) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let runs = [TextRun {
-        len: text.len(),
-        font,
-        color: Hsla::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }];
-    match window
-        .text_system()
-        .shape_text(text.clone(), font_size, &runs, None, None)
-    {
-        Ok(lines) => lines
-            .iter()
-            .map(|line| f32::from(line.size(line_height).width))
-            .fold(0.0_f32, f32::max)
-            .ceil(),
-        Err(_) => 0.0,
-    }
-}
-
-/// 动态向右延伸、最多两行的悬停提示卡:用于 Todo 条目展示标题、说明与完成/更新依据。
-struct WrappingTooltip {
-    title: SharedString,
-    description: Option<SharedString>,
-    evidence: Option<SharedString>,
-}
-
-impl Render for WrappingTooltip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *cx.colors();
-        let title = collapse_tooltip_text(self.title.as_ref());
-        let description = self
-            .description
-            .as_deref()
-            .map(collapse_tooltip_text)
-            .filter(|s| !s.is_empty());
-        let evidence = self
-            .evidence
-            .as_deref()
-            .map(|ev| collapse_tooltip_text(&format!("原因：{ev}")))
-            .filter(|s| !s.is_empty());
-
-        let rem_size = window.rem_size();
-        let font_size = rems(0.75).to_pixels(rem_size);
-        let base_style = window.text_style();
-        let line_height = base_style
-            .line_height
-            .to_pixels(font_size.into(), rem_size);
-        let normal_font = base_style.font();
-        let title_font = Font {
-            weight: FontWeight::MEDIUM,
-            ..normal_font.clone()
-        };
-
-        let mut natural_w =
-            measure_unwrapped_width(&title, title_font, font_size, line_height, window);
-        if let Some(desc) = &description {
-            natural_w = natural_w.max(measure_unwrapped_width(
-                desc,
-                normal_font.clone(),
-                font_size,
-                line_height,
-                window,
-            ));
-        }
-        if let Some(ev) = &evidence {
-            natural_w = natural_w.max(measure_unwrapped_width(
-                ev,
-                normal_font,
-                font_size,
-                line_height,
-                window,
-            ));
-        }
-
-        let viewport_w = f32::from(window.viewport_size().width);
-        let mouse_x = f32::from(window.mouse_position().x);
-        let viewport_cap = (viewport_w - TOOLTIP_EDGE_MARGIN).clamp(120.0, TOOLTIP_MAX_OUTER_W);
-        let right_avail = (viewport_w - mouse_x - TOOLTIP_EDGE_MARGIN).max(0.0);
-        let left_avail = (mouse_x - TOOLTIP_EDGE_MARGIN).max(0.0);
-        let max_outer_w = if right_avail >= TOOLTIP_MIN_RIGHT_W {
-            right_avail.min(viewport_cap)
-        } else {
-            right_avail
-                .max(left_avail)
-                .min(viewport_cap)
-                .max(120.0_f32.min(viewport_cap))
-        };
-        let max_inner_w = (max_outer_w - TOOLTIP_CHROME_W).max(TOOLTIP_MIN_INNER_W);
-        let inner_w = (natural_w + TOOLTIP_MEASURE_SLACK)
-            .clamp(TOOLTIP_MIN_INNER_W.min(max_inner_w), max_inner_w);
-        let outer_w = inner_w + TOOLTIP_CHROME_W;
-
-        let has_detail = description.is_some() || evidence.is_some();
-        let has_evidence = evidence.is_some();
-
-        let title_el = if has_detail {
-            div()
-                .w(px(inner_w))
-                .truncate()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text)
-                .child(title)
-        } else {
-            div()
-                .w(px(inner_w))
-                .line_clamp(2)
-                .text_ellipsis()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text)
-                .child(title)
-        };
-
-        div()
-            .w(px(outer_w))
-            .px(px(TOOLTIP_PAD_X))
-            .py(px(TOOLTIP_PAD_Y))
-            .rounded(px(RADIUS_POPOVER))
-            .bg(t.card)
-            .border_1()
-            .border_color(t.border)
-            .shadow(shadow_popover(&t))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(title_el)
-            .children(description.map(|desc| {
-                let row = div().w(px(inner_w)).text_xs().text_color(t.dim);
-                if has_evidence {
-                    row.truncate().child(desc)
-                } else {
-                    row.line_clamp(2).text_ellipsis().child(desc)
-                }
-            }))
-            .children(evidence.map(|ev| {
-                div()
-                    .w(px(inner_w))
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(t.border_subtle)
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .text_xs()
-                    .text_color(t.dim)
-                    .child(ev)
-            }))
-    }
-}
-
-fn todo_status_icon(anim_id: SharedString, status: &str, animate_motion: bool, t: &Palette) -> AnyElement {
-    match status {
-        "completed" => Icon::new(IconName::CircleCheck)
-            .with_size(Size::XSmall)
-            .text_color(t.ok)
-            .into_any_element(),
-        "cancelled" => Icon::new(IconName::CircleX)
-            .with_size(Size::XSmall)
-            .text_color(t.bad)
-            .into_any_element(),
-        "in_progress" => {
-            let icon = Icon::new(IconName::LoaderCircle)
-                .with_size(Size::XSmall)
-                .text_color(t.accent);
-            if animate_motion {
-                icon.with_animation(
-                    anim_id,
-                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                    |icon, val| icon.rotate(gpui_kit::Radians(val * std::f32::consts::TAU)),
-                )
-                .into_any_element()
-            } else {
-                icon.into_any_element()
-            }
-        }
-        _ => Icon::new(IconName::Circle)
-            .with_size(Size::XSmall)
-            .text_color(t.faint)
-            .into_any_element(),
-    }
-}
-
-const TODO_CARD_WIDTH_PX: f32 = 288.0;
-const TODO_SCROLLBAR_GUTTER_PX: f32 = 16.0;
-const TODO_DRAWER_FULL_WIDTH_PX: f32 = TODO_CARD_WIDTH_PX + TODO_SCROLLBAR_GUTTER_PX;
-const TODO_DOCK_MIN_VIEWPORT_PX: f32 = 860.0;
-
-struct TodoDrawerLayout {
-    docked: Option<Div>,
-    floating: Option<AnyElement>,
-    push_width: f32,
-}
-
-/// 构造任务清单卡片主体(同时供右侧推挤槽与窄屏悬浮回退复用):
-/// - 每条 Todo 严格单行省略号截断,鼠标悬停弹出自动换行完整标签;
-/// - 顶部「任务」按钮与卡片右上角 × 均可随时收起/展开。
-fn todo_card_panel(
-    store: &SessionStore,
-    list_max_h: f32,
-    elevated: bool,
-    cx: &mut Context<SessionStore>,
-    t: &Palette,
-) -> gpui_kit::Stateful<Div> {
-    let total = store.todos.len().max(1);
-    let done = store
-        .todos
-        .iter()
-        .filter(|item| item.status == "completed")
-        .count();
-    let ratio = done as f32 / total as f32;
-
-    let header = div()
-        .px_3()
-        .pt_2p5()
-        .pb_2()
-        .flex()
-        .flex_col()
-        .gap_1p5()
-        .border_b_1()
-        .border_color(t.border_subtle)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            Icon::new(IconName::ListChecks)
-                                .with_size(Size::XSmall)
-                                .text_color(if done == total { t.ok } else { t.accent }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.text)
-                                .child("任务"),
-                        )
-                        .child(
-                            div()
-                                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                                .text_xs()
-                                .text_color(if done == total { t.ok } else { t.dim })
-                                .child(SharedString::from(format!("{done}/{total}"))),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("close-floating-todo")
-                        .size(px(20.))
-                        .rounded(px(RADIUS_CHIP))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover))
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("收起任务卡片")
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|store, _, _, cx| {
-                            store.todo_card_open = false;
-                            cx.notify();
-                        }))
-                        .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.dim)),
-                ),
-        )
-        .child(
-            div()
-                .h(px(3.))
-                .w_full()
-                .rounded_full()
-                .bg(t.surface_subtle)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(ratio))
-                        .rounded_full()
-                        .bg(if done == total { t.ok } else { t.accent }),
-                ),
-        );
-
-    let mut list = div()
-        .id("floating-todo-list")
-        .flex_initial()
-        .min_h_0()
-        .max_h(px(list_max_h))
-        .overflow_y_scroll()
-        .p_1p5()
-        .flex()
-        .flex_col()
-        .gap_0p5();
-
-    let animate_motion = effective_motion(cx) != MotionLevel::Off;
-    for (idx, item) in store.todos.iter().enumerate() {
-        let in_progress = item.status == "in_progress";
-        let settled = item.status == "completed" || item.status == "cancelled";
-        let icon_el = todo_status_icon(
-            SharedString::from(format!("floating-todo-spin-{idx}")),
-            item.status.as_str(),
-            animate_motion,
-            t,
-        );
-        let full_title = SharedString::from(item.title.clone());
-        let tip_desc = (!item.description.trim().is_empty())
-            .then(|| SharedString::from(item.description.trim().to_owned()));
-        let tip_evidence = item
-            .evidence
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| SharedString::from(s.to_owned()));
-        list = list.child(
-            div()
-                .id(SharedString::from(format!("floating-todo-row-{idx}")))
-                .flex_shrink_0()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_CHIP))
-                .when(in_progress, |row| row.bg(t.accent_soft))
-                .when(!in_progress, |row| row.hover(|s| s.bg(t.hover)))
-                .flex()
-                .items_center()
-                .gap_2()
-                .tooltip(move |_window, cx| {
-                    let title = full_title.clone();
-                    let description = tip_desc.clone();
-                    let evidence = tip_evidence.clone();
-                    cx.new(move |_| WrappingTooltip {
-                        title,
-                        description,
-                        evidence,
-                    })
-                    .into()
-                })
-                .child(div().flex_shrink_0().child(icon_el))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_weight(if in_progress {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if settled { t.dim } else { t.text })
-                        .child(item.title.clone()),
-                ),
-        );
-    }
-
-    div()
-        .id("floating-todo-card")
-        .rounded(px(RADIUS_CARD))
-        .bg(t.card)
-        .border_1()
-        .border_color(if elevated { t.border } else { t.border_subtle })
-        .shadow(if elevated {
-            shadow_popover(t)
-        } else {
-            shadow_card(t)
-        })
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(header)
-        .child(list)
-}
-
-/// 采样任务卡片布局:宽屏且无右侧分屏抽屉时作为时间线内右侧弹簧推挤槽,
-/// 把消息列与底部输入区一并推向左方,同时把外层时间线滚动条锚定在最右缘;
-/// 窄屏或与 code/terminal 分屏共存时自动退回右上角悬浮浮层。
-fn sample_todo_drawer(
-    store: &SessionStore,
-    window: &mut Window,
-    cx: &mut Context<SessionStore>,
-    t: &Palette,
-) -> TodoDrawerLayout {
-    let want_open = store.todo_card_open && !store.todos.is_empty();
-    let split_drawer_open = store.code_panel.is_open()
-        || (store.terminal_panel.open && !store.terminal_panel.modal_visible());
-    let dock_mode =
-        !split_drawer_open && f32::from(window.viewport_size().width) >= TODO_DOCK_MIN_VIEWPORT_PX;
-    let target_width = if want_open && dock_mode {
-        TODO_DRAWER_FULL_WIDTH_PX
-    } else {
-        0.0
-    };
-    let animated_width = spring_f32(
-        SharedString::from(format!("todo-drawer-{}", store.session_id)),
-        target_width,
-        spring_panel_policy(),
-        window,
-        cx,
-    )
-    .max(0.0);
-
-    let docked = (animated_width > 0.5).then(|| {
-        let ratio = (animated_width / TODO_DRAWER_FULL_WIDTH_PX).clamp(0.0, 1.0);
-        let slide_shift = if effective_motion(cx) == MotionLevel::Full {
-            (1.0 - ratio) * 16.0
-        } else {
-            0.0
-        };
-        let card = (!store.todos.is_empty()).then(|| {
-            todo_card_panel(store, 320.0, false, cx, t)
-                .w(px(TODO_CARD_WIDTH_PX))
-                .max_h_full()
-        });
-        div()
-            .h_full()
-            .min_h_0()
-            .w(px(animated_width))
-            .opacity(ratio)
-            .flex_shrink_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .w(px(TODO_DRAWER_FULL_WIDTH_PX))
-                    .h_full()
-                    .min_h_0()
-                    .pt(px(12.))
-                    .pb(px(12.))
-                    .pl(px(slide_shift))
-                    .pr(px(TODO_SCROLLBAR_GUTTER_PX))
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .children(card),
-            )
-    });
-
-    let floating = (want_open && !dock_mode).then(|| {
-        todo_card_panel(store, 220.0, true, cx, t)
-            .occlude()
-            .absolute()
-            .top(px(12.))
-            .right(px(TODO_SCROLLBAR_GUTTER_PX))
-            .w(px(TODO_CARD_WIDTH_PX))
-            .into_any_element()
-    });
-
-    let push_width = if docked.is_some() {
-        animated_width
-    } else {
-        0.0
-    };
-    TodoDrawerLayout {
-        docked,
-        floating,
-        push_width,
-    }
-}
 
 /// 大内容未到货时的占位(blob 帧到达后重渲染)。
 pub(crate) const CONTENT_LOADING: &str = "内容加载中…";
@@ -2017,6 +1521,7 @@ fn work_trace_card(
     trace_key: String,
     indices: &[usize],
     attach_live_tail: bool,
+    completed_todos: Option<Vec<crate::store::TodoRow>>,
     t: &Palette,
     ty: &settings::Typography,
     tail_max: usize,
@@ -2121,10 +1626,9 @@ fn work_trace_card(
         .id(SharedString::from(format!("work-trace-{trace_key}")))
         .flex()
         .items_center()
-        .justify_between()
-        .gap_2()
-        .px_2()
+        .gap_1p5()
         .py_1()
+        .px_1()
         .rounded(px(RADIUS_CHIP))
         .cursor_pointer()
         .hover(|style| style.bg(t.hover))
@@ -2144,9 +1648,8 @@ fn work_trace_card(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .min_w_0()
-                .flex_1()
                 .child(if attach_live_tail {
                     live_dot(t.accent, true)
                 } else {
@@ -2157,6 +1660,14 @@ fn work_trace_card(
                 })
                 .child(header_title),
         )
+        .children(completed_todos.map(|todos| {
+            crate::inline_todo::completed_badge(
+                SharedString::from(format!("trace-todo-{trace_key}")),
+                todos,
+                t,
+                cx,
+            )
+        }))
         .child(spring_chevron(
             SharedString::from(format!("trace-chev-{trace_key}")),
             expanded,
@@ -2290,24 +1801,21 @@ fn work_trace_card(
         move |_cx| {
             let scroll_list = div()
                 .id(SharedString::from(format!("trace-scroll-{key_for_body}")))
-                .max_h(px(224.))
+                .max_h(px(320.))
                 .w_full()
                 .overflow_y_scroll()
                 .track_scroll(&scroll_handle)
-                .py_1p5()
+                .py_1()
                 .pr_2p5()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_0p5()
                 .children(body_rows.into_iter().map(|row| div().flex_shrink_0().child(row)));
 
             div()
                 .relative()
-                .mt_1()
-                .ml_2p5()
-                .pl_3()
-                .border_l_1()
-                .border_color(t_copy.border_subtle)
+                .mt_0p5()
+                .pl_1()
                 .vertical_scrollbar(&scroll_handle)
                 .child(scroll_list)
                 .child(
@@ -3497,8 +3005,34 @@ impl Render for SessionStore {
                 _ => None,
             })
         }).flatten();
+        let latest_user_item_idx = display_items.iter().rposition(|item| match item {
+            TimelineItem::Single(idx) => self.entries.get(*idx).is_some_and(is_user_turn_trigger),
+            _ => false,
+        });
+        let todos_all_done = crate::inline_todo::all_completed(&self.todos);
+        let unattached_live_trace = collapse_work_trace
+            && !live_tail_attached
+            && has_live_foldable_tail(self);
+        let completed_todo_trace_key: Option<String> = todos_all_done
+            .then(|| {
+                if unattached_live_trace {
+                    return Some(live_tail_key.clone());
+                }
+                let start = latest_user_item_idx.unwrap_or(0);
+                display_items
+                    .get(start..)
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .find_map(|item| match item {
+                        TimelineItem::WorkTrace { trace_key, .. } => Some(trace_key.clone()),
+                        _ => None,
+                    })
+            })
+            .flatten();
         let entity = cx.entity();
         let items_for_list = display_items.clone();
+        let completed_key_for_list = completed_todo_trace_key.clone();
         let timeline_list_el = list(list_state, move |index, window, cx| {
             let row = div().w_full().when(index == 0, |row| row.pt_4());
             let gap = px((10.0 + ty.density_shift).max(4.));
@@ -3519,13 +3053,37 @@ impl Render for SessionStore {
                                 } else {
                                     prose_rail(&ty).child(content).into_any_element()
                                 };
-                                let row = row.pb(gap).child(wrapped);
-                                if last_assistant == Some(*entry_idx) {
-                                    row.child(prose_rail(&ty).child(copy_conversation_chip(&entity, &t)))
-                                        .into_any_element()
-                                } else {
-                                    row.into_any_element()
+                                let mut row = row.pb(gap).child(wrapped);
+                                if latest_user_item_idx == Some(index) {
+                                    let store = entity.read(cx);
+                                    if crate::inline_todo::should_show_inline_card(&store.todos) {
+                                        let todos = store.todos.clone();
+                                        let collapsed = store.inline_todo.collapsed;
+                                        row = row.child(
+                                            prose_rail(&ty).pt(gap).child(
+                                                crate::inline_todo::render_inline_card(
+                                                    &entity, &todos, collapsed, &t, cx,
+                                                ),
+                                            ),
+                                        );
+                                    } else if todos_all_done && completed_key_for_list.is_none() {
+                                        let todos = store.todos.clone();
+                                        row = row.child(
+                                            prose_rail(&ty).pt_1p5().child(
+                                                crate::inline_todo::completed_badge(
+                                                    "inline-todo-done-fallback".into(),
+                                                    todos,
+                                                    &t,
+                                                    cx,
+                                                ),
+                                            ),
+                                        );
+                                    }
                                 }
+                                if last_assistant == Some(*entry_idx) {
+                                    row = row.child(prose_rail(&ty).child(copy_conversation_chip(&entity, &t)));
+                                }
+                                row.into_any_element()
                             }
                             None => row.into_any_element(),
                         }
@@ -3541,20 +3099,24 @@ impl Render for SessionStore {
                         indices,
                         attach_live_tail,
                         ..
-                    } => row
-                        .pb(gap)
-                        .child(prose_rail(&ty).child(work_trace_card(
-                            window,
-                            cx,
-                            &entity,
-                            trace_key.clone(),
-                            indices,
-                            *attach_live_tail,
-                            &t,
-                            &ty,
-                            tail_max,
-                        )))
-                        .into_any_element(),
+                    } => {
+                        let done_todos = (completed_key_for_list.as_deref() == Some(trace_key.as_str()))
+                            .then(|| entity.read(cx).todos.clone());
+                        row.pb(gap)
+                            .child(prose_rail(&ty).child(work_trace_card(
+                                window,
+                                cx,
+                                &entity,
+                                trace_key.clone(),
+                                indices,
+                                *attach_live_tail,
+                                done_todos,
+                                &t,
+                                &ty,
+                                tail_max,
+                            )))
+                            .into_any_element()
+                    }
                     TimelineItem::TurnOutcome(turn_id) => row
                         .pb(gap)
                         .child(prose_rail(&ty).child(turn_outcome_card(cx, &entity, turn_id, &t)))
@@ -3601,6 +3163,8 @@ impl Render for SessionStore {
             };
 
             let live_trace_el = show_unattached_live_trace.then(|| {
+                let done_todos = (completed_key_for_list.as_deref() == Some(live_tail_key.as_str()))
+                    .then(|| entity.read(cx).todos.clone());
                 prose_rail(&ty)
                     .child(work_trace_card(
                         window,
@@ -3609,12 +3173,41 @@ impl Render for SessionStore {
                         live_tail_key.clone(),
                         &[],
                         true,
+                        done_todos,
                         &t,
                         &ty,
                         tail_max,
                     ))
                     .into_any_element()
             });
+            let live_inline_todo_el = latest_user_item_idx.is_none().then(|| {
+                let store = entity.read(cx);
+                if crate::inline_todo::should_show_inline_card(&store.todos) {
+                    let todos = store.todos.clone();
+                    let collapsed = store.inline_todo.collapsed;
+                    Some(
+                        prose_rail(&ty)
+                            .child(crate::inline_todo::render_inline_card(
+                                &entity, &todos, collapsed, &t, cx,
+                            ))
+                            .into_any_element(),
+                    )
+                } else if todos_all_done && completed_key_for_list.is_none() {
+                    let todos = store.todos.clone();
+                    Some(
+                        prose_rail(&ty)
+                            .child(crate::inline_todo::completed_badge(
+                                "inline-todo-done-live-fallback".into(),
+                                todos,
+                                &t,
+                                cx,
+                            ))
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                }
+            }).flatten();
 
             let streaming_els: Vec<AnyElement> = streaming_meta
                 .into_iter()
@@ -3711,6 +3304,7 @@ impl Render for SessionStore {
                 .flex_col()
                 .gap(gap)
                 .children(top_banner)
+                .children(live_inline_todo_el)
                 .children(live_trace_el)
                 .children(streaming_els)
                 .children(arg_stream_els)
@@ -3747,9 +3341,6 @@ impl Render for SessionStore {
         .min_h_0()
         .w_full();
 
-        let todo_drawer = sample_todo_drawer(self, window, cx, &t);
-        let todo_push_width = todo_drawer.push_width;
-
         let timeline_body = div()
             .relative()
             .flex()
@@ -3768,8 +3359,7 @@ impl Render for SessionStore {
                     .right_0(),
             )
             .child(self.rail.clone())
-            .child(self.overlay.clone())
-            .children(todo_drawer.floating);
+            .child(self.overlay.clone());
 
         let timeline = div()
             .id("timeline-panel")
@@ -3799,7 +3389,6 @@ impl Render for SessionStore {
                 }
             }))
             .child(timeline_body)
-            .children(todo_drawer.docked)
             .vertical_scrollbar(&self.timeline_list);
 
         let mut pending_interactions = Vec::new();
@@ -3812,23 +3401,23 @@ impl Render for SessionStore {
                     let mut buttons: Vec<AnyElement> = Vec::new();
                     for (choice_index, choice) in interaction.choices.iter().enumerate() {
                         let resolution = match choice.decision {
-                            InteractionDecisionKind::Approved => {
+                            PermissionDecisionKind::Approved => {
                                 Some(CommandInteractionResolution::Approve {
                                     scope: PermissionGrantScope::Once,
                                 })
                             }
-                            InteractionDecisionKind::ApprovedForSession => {
+                            PermissionDecisionKind::ApprovedForSession => {
                                 Some(CommandInteractionResolution::Approve {
                                     scope: PermissionGrantScope::Session,
                                 })
                             }
-                            InteractionDecisionKind::Rejected => {
+                            PermissionDecisionKind::Rejected => {
                                 Some(CommandInteractionResolution::Reject {
                                     text: String::new(),
                                 })
                             }
-                            InteractionDecisionKind::Answered
-                            | InteractionDecisionKind::Dismissed => None,
+                            PermissionDecisionKind::Answered
+                            | PermissionDecisionKind::Dismissed => None,
                         };
                         let Some(resolution) = resolution else { continue };
                         let color = match choice.tone {
@@ -3920,7 +3509,6 @@ impl Render for SessionStore {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .pr(px(todo_push_width))
             .children(provider_retry_banner(self, &t))
             .children(crate::code_panel::review_button(self, &t, cx))
             .children(interactions_box)
@@ -3943,7 +3531,7 @@ impl Render for SessionStore {
             .min_w_0()
             .min_h_0()
             .child(conversation)
-            .children(crate::code_panel::render(self, &t, &ty, window, cx))
+            .children(crate::overview_panel::render(self, &t, &ty, window, cx))
             .children(crate::terminal_panel::render(self, &t, &ty, window, cx))
             .children(crate::composer::model_params_modal(self, cx, &t))
     }

@@ -27,7 +27,7 @@ impl SkeletonConfigAccount {
     ) -> Result<ConfigResponse, RpcError> {
         if matches!(
             request,
-            ConfigRequest::Set { .. }
+            ConfigRequest::SetHooksConfig { .. }
                 | ConfigRequest::Reload
                 | ConfigRequest::PatchFull { .. }
                 | ConfigRequest::UpsertProvider { .. }
@@ -51,9 +51,7 @@ impl SkeletonConfigAccount {
     ) -> Result<AccountResponse, RpcError> {
         if matches!(
             request,
-            AccountRequest::Select { .. }
-                | AccountRequest::Logout { .. }
-                | AccountRequest::SiwcSignInStart
+            AccountRequest::SiwcSignInStart
                 | AccountRequest::SiwcSignInCancel { .. }
                 | AccountRequest::SiwcSignOut { .. }
                 | AccountRequest::DsSignInStart { .. }

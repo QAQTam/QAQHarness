@@ -79,6 +79,12 @@ pub(super) async fn handle_request(
         BridgeRequest::Workspace(request) => {
             call(client, ControlRequest::Workspace(request.clone())).await
         }
+        BridgeRequest::Fs { request, .. } => {
+            call(client, ControlRequest::Fs(request.clone())).await
+        }
+        BridgeRequest::Gitx { request, .. } => {
+            call(client, ControlRequest::Gitx(request.clone())).await
+        }
         BridgeRequest::ToolCatalog(request) => {
             call(client, ControlRequest::ToolCatalog(request.clone())).await
         }
@@ -308,6 +314,24 @@ fn deliver(
                 BridgeRequest::Mcp(_) => BridgeMsg::Mcp(Err(error)),
                 BridgeRequest::Marketplace(_) => BridgeMsg::Marketplace(Err(error)),
                 BridgeRequest::Workspace(_) => BridgeMsg::Workspace(Err(error)),
+                BridgeRequest::Fs {
+                    session_id,
+                    request_id,
+                    ..
+                } => BridgeMsg::Fs {
+                    session_id: session_id.clone(),
+                    request_id: *request_id,
+                    result: Err(error),
+                },
+                BridgeRequest::Gitx {
+                    session_id,
+                    request_id,
+                    ..
+                } => BridgeMsg::Gitx {
+                    session_id: session_id.clone(),
+                    request_id: *request_id,
+                    result: Err(error),
+                },
                 BridgeRequest::ToolCatalog(ToolCatalogRequest::Get { session_id }) => {
                     BridgeMsg::ToolCatalog {
                         session_id: session_id.clone(),
@@ -339,6 +363,62 @@ fn deliver(
         (BridgeRequest::Workspace(_), Ok(ControlResponse::Workspace(response))) => {
             BridgeMsg::Workspace(Ok(response))
         }
+        (
+            BridgeRequest::Fs {
+                session_id,
+                request_id,
+                ..
+            },
+            Ok(ControlResponse::Fs(response)),
+        ) => BridgeMsg::Fs {
+            session_id: session_id.clone(),
+            request_id: *request_id,
+            result: Ok(response),
+        },
+        (
+            BridgeRequest::Gitx {
+                session_id,
+                request_id,
+                ..
+            },
+            Ok(ControlResponse::Gitx(response)),
+        ) => BridgeMsg::Gitx {
+            session_id: session_id.clone(),
+            request_id: *request_id,
+            result: Ok(response),
+        },
+        (
+            BridgeRequest::Fs {
+                session_id,
+                request_id,
+                ..
+            },
+            Ok(other),
+        ) => {
+            let message = format!("fs 回执形状异常：{other:?}");
+            send_line(to_ui, message.clone());
+            BridgeMsg::Fs {
+                session_id: session_id.clone(),
+                request_id: *request_id,
+                result: Err(message),
+            }
+        }
+        (
+            BridgeRequest::Gitx {
+                session_id,
+                request_id,
+                ..
+            },
+            Ok(other),
+        ) => {
+            let message = format!("gitx 回执形状异常：{other:?}");
+            send_line(to_ui, message.clone());
+            BridgeMsg::Gitx {
+                session_id: session_id.clone(),
+                request_id: *request_id,
+                result: Err(message),
+            }
+        },
         (
             BridgeRequest::ToolCatalog(ToolCatalogRequest::Get { session_id }),
             Ok(ControlResponse::ToolCatalog(response)),

@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionOutcome, SelectedPermissionOutcome,
 };
 use qaqh_protocol::{
-    ChoiceTone, InteractionChoiceView, InteractionDecisionKind, InteractionId, InteractionView,
+    ChoiceTone, InteractionChoiceView, PermissionDecisionKind, InteractionId, InteractionView,
     InteractionKind, PermissionRequestView, ToolCallId,
 };
 use tokio::sync::oneshot;
@@ -83,23 +83,23 @@ pub(super) fn to_interaction_view(
         .iter()
         .map(|option| {
             let (decision, label) = match option.kind {
-                PermissionOptionKind::AllowOnce => (InteractionDecisionKind::Approved, "允许一次"),
+                PermissionOptionKind::AllowOnce => (PermissionDecisionKind::Approved, "允许一次"),
                 PermissionOptionKind::AllowAlways => {
-                    (InteractionDecisionKind::ApprovedForSession, "始终允许")
+                    (PermissionDecisionKind::ApprovedForSession, "始终允许")
                 }
-                PermissionOptionKind::RejectOnce => (InteractionDecisionKind::Rejected, "拒绝"),
-                PermissionOptionKind::RejectAlways => (InteractionDecisionKind::Rejected, "始终拒绝"),
-                _ => (InteractionDecisionKind::Rejected, "拒绝"),
+                PermissionOptionKind::RejectOnce => (PermissionDecisionKind::Rejected, "拒绝"),
+                PermissionOptionKind::RejectAlways => (PermissionDecisionKind::Rejected, "始终拒绝"),
+                _ => (PermissionDecisionKind::Rejected, "拒绝"),
             };
             InteractionChoiceView {
                 decision,
                 label: label.to_string(),
                 description: None,
                 tone: match decision {
-                    InteractionDecisionKind::Approved | InteractionDecisionKind::ApprovedForSession => {
+                    PermissionDecisionKind::Approved | PermissionDecisionKind::ApprovedForSession => {
                         ChoiceTone::Primary
                     }
-                    InteractionDecisionKind::Rejected => ChoiceTone::Destructive,
+                    PermissionDecisionKind::Rejected => ChoiceTone::Destructive,
                     _ => ChoiceTone::Secondary,
                 },
             }

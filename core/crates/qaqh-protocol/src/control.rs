@@ -23,7 +23,8 @@
 
 use bytes::Bytes;
 use crate::{
-    ContentRef, ExecSessionId, InputId, PermissionGrantScope, SessionId, ToolCatalog,
+    ContentRef, ExecSessionId, GitFileStatus, InputId, PermissionGrantScope, SessionId,
+    ToolCatalog,
 };
 use serde::{Deserialize, Serialize};
 
@@ -211,7 +212,7 @@ impl ConfigRequest {
     /// 是否携带副作用。
     pub fn is_mutating(&self) -> bool {
         match self {
-            Self::Get { .. }
+            Self::GetHooksConfig
             | Self::LoadFull
             | Self::ListProviders
             | Self::ListProviderPresets
@@ -219,7 +220,7 @@ impl ConfigRequest {
             | Self::ProbeAcpAgent { .. }
             | Self::InspectHooks { .. }
             | Self::SandboxPreflightStatus => false,
-            Self::Set { .. }
+            Self::SetHooksConfig { .. }
             | Self::Reload
             | Self::PatchFull { .. }
             | Self::UpsertProvider { .. }
@@ -242,9 +243,7 @@ impl AccountRequest {
     pub fn is_mutating(&self) -> bool {
         use crate::account::AccountRequest as Req;
         match self {
-            Req::List
-            | Req::Current
-            | Req::SiwcStatus
+            Req::SiwcStatus
             | Req::SiwcProfiles
             | Req::SiwcModels
             | Req::SiwcSignInPoll { .. }
@@ -254,9 +253,7 @@ impl AccountRequest {
             | Req::DsBalance
             | Req::DsBonuses
             | Req::DsModels => false,
-            Req::Select { .. }
-            | Req::Logout { .. }
-            | Req::SiwcSignInStart
+            Req::SiwcSignInStart
             | Req::SiwcSignInCancel { .. }
             | Req::SiwcSignOut { .. }
             | Req::DsSignInStart { .. }
@@ -799,17 +796,36 @@ pub enum GitxRequest {
     Worktrees,
 }
 
+/// 一条未推送提交摘要（`%h` + `%s`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitUnpushedCommit {
+    /// 短提交哈希。
+    pub hash: String,
+    /// 提交标题。
+    pub subject: String,
+}
+
 /// 工作树状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStatus {
-    /// 分支名。
+    /// 分支名（游离头时为 `"HEAD"`）。
     pub branch: String,
+    /// HEAD 提交 sha（空仓库为 `None`）。
+    pub head_sha: Option<String>,
+    /// 是否游离头。
+    pub detached: bool,
+    /// 跟踪的上游分支（未配置上游时为 `None`）。
+    pub upstream: Option<String>,
     /// 是否有未提交改动。
     pub dirty: bool,
-    /// 领先上游提交数。
-    pub ahead: u32,
-    /// 落后上游提交数。
-    pub behind: u32,
+    /// 领先上游提交数（无上游时为 `None`）。
+    pub ahead: Option<u32>,
+    /// 落后上游提交数（无上游时为 `None`）。
+    pub behind: Option<u32>,
+    /// 文件级状态列表（含未追踪 `?` 项）。
+    pub files: Vec<GitFileStatus>,
+    /// 领先上游但尚未推送的提交摘要。
+    pub unpushed: Vec<GitUnpushedCommit>,
 }
 
 /// 工作树视图。

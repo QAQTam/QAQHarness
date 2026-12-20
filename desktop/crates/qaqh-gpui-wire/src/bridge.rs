@@ -28,7 +28,8 @@ use qaqh_client::v3::V3Client;
 use qaqh_protocol::{ContentHash, ContentRef, SessionId, TurnId};
 use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
-    ControlRequest, ControlResponse, DaemonEvent, MarketplaceRequest, MarketplaceResponse, McpRequest,
+    ControlRequest, ControlResponse, DaemonEvent, FsRequest, FsResponse, GitxRequest, GitxResponse,
+    MarketplaceRequest, MarketplaceResponse, McpRequest,
     McpResponse, SessionEventFrame, SessionRequest, SessionResponse, SessionSnapshot, SessionSummary,
     ShellRequest, ShellResponse, ShellView, ToolCatalogRequest, ToolCatalogResponse, TranscriptPage,
     WorkspaceEntry, WorkspaceRequest, WorkspaceResponse,
@@ -164,6 +165,18 @@ pub enum BridgeMsg {
     /// 市场与插件回执（检索 / 安装 / 卸载 / 启停 / 市场注册）。
     Marketplace(Result<MarketplaceResponse, String>),
     Workspace(Result<WorkspaceResponse, String>),
+    /// 文件系统域回执（始终携带 `session_id` + `request_id`，防止多会话 id 撞车且报错必解除 loading）。
+    Fs {
+        session_id: SessionId,
+        request_id: u64,
+        result: Result<FsResponse, String>,
+    },
+    /// Gitx 域回执（始终携带 `session_id` + `request_id`，防止多会话 id 撞车且报错必解除 loading）。
+    Gitx {
+        session_id: SessionId,
+        request_id: u64,
+        result: Result<GitxResponse, String>,
+    },
     ToolCatalog {
         session_id: SessionId,
         result: Result<ToolCatalogResponse, String>,
@@ -229,6 +242,18 @@ pub enum BridgeRequest {
     /// 市场与插件直通（Claude Code / Codex 双生态并集）。
     Marketplace(MarketplaceRequest),
     Workspace(WorkspaceRequest),
+    /// 文件系统域直通（范围由会话授权根决定）。
+    Fs {
+        session_id: SessionId,
+        request_id: u64,
+        request: FsRequest,
+    },
+    /// Gitx 域直通（worktree / 状态 / 差异 / 全量提交）。
+    Gitx {
+        session_id: SessionId,
+        request_id: u64,
+        request: GitxRequest,
+    },
     ToolCatalog(ToolCatalogRequest),
     /// Shell 域直通（`Open`/`Close`/`List` 由桥附带流订阅/退订副作用）。
     Shell(ShellRequest),

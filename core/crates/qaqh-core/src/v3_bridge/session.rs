@@ -9,7 +9,7 @@ mod views;
 use qaqh_engine::session_input::{InputImage, SessionTurnInput};
 use qaqh_protocol::ContentRef;
 use qaqh_protocol::{
-    self as v3, CommandRequest, CommandResponse, DaemonEvent, ErrorCode, RpcError, SessionRequest,
+    CommandRequest, CommandResponse, DaemonEvent, ErrorCode, RpcError, SessionRequest,
     SessionResponse, ToolCatalogRequest, ToolCatalogResponse,
 };
 use qaqh_engine::actors::InternalSessionCommand;
@@ -22,7 +22,6 @@ use commands::{
     CreateSession, create, dispatch, list, patch_settings, respond_interaction, stop_exec, summary,
 };
 pub(crate) use commands::summary_sync;
-use mappings::runtime_mode;
 use team::team;
 use views::{page, snapshot};
 
@@ -200,24 +199,6 @@ pub(crate) async fn handle_session(
                 .map(|value| SessionResponse::Team(Box::new(value)))
         }
         SessionRequest::GetSkillsCatalog { cwd } => skills_catalog(backend, context, cwd).await,
-        SessionRequest::SetToolMode { session_id, mode } => {
-            let runtime = backend.session_for(context, &session_id).await?;
-            let name = runtime_mode(mode);
-            backend
-                .service
-                .set_tool_mode(session_id.as_str(), &name)
-                .await
-                .map_err(internal)?;
-            runtime.set_tool_mode(mode);
-            backend
-                .service
-                .owners()
-                .get_or_create(session_id.as_str())
-                .publish(v3::SessionEvent::CatalogChanged {
-                    session_id: session_id.clone(),
-                });
-            upsert_summary(backend, &session_id).await
-        }
         SessionRequest::Attach {
             session_id,
             since_seq,

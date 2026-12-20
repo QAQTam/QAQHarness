@@ -229,11 +229,20 @@ pub(super) async fn patch_settings(
     patch: SessionSettingsPatch,
     expected_revision: u64,
 ) -> Result<(), RpcError> {
+    let next_tool_mode = patch.tools.as_ref().map(|tools| match tools {
+        qaqh_protocol::ToolsSettingPatch::Core => ToolMode::Core,
+        qaqh_protocol::ToolsSettingPatch::Standard => ToolMode::Standard,
+        qaqh_protocol::ToolsSettingPatch::Custom { .. } => ToolMode::Custom,
+        qaqh_protocol::ToolsSettingPatch::Ptc => ToolMode::Ptc,
+    });
     backend
         .service
         .patch_session_settings(runtime.id.as_str(), patch, expected_revision)
         .await
         .map_err(|error| internal(error.to_string()))?;
+    if let Some(mode) = next_tool_mode {
+        runtime.set_tool_mode(mode);
+    }
     runtime.emit(SessionEvent::CatalogChanged {
         session_id: runtime.id.clone(),
     });

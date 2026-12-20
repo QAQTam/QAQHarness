@@ -2,15 +2,15 @@ use std::collections::BTreeSet;
 
 use qaqh_protocol::JsonText;
 use qaqh_protocol::{
-    AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse, ConfigSection,
-    DaemonEvent, DeviceView, ErrorCode, PairingRequest, PairingResponse, RpcError,
+    AccountRequest, AccountResponse, ClientKind, ConfigRequest, ConfigResponse,
+    DaemonEvent, DeviceView, PairingRequest, PairingResponse, RpcError,
 };
 use qaqh_engine::QaqhService;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{RealBackend, bad_request, internal, json_text};
-use crate::v3_server::error::{denied, not_found, rpc};
+use crate::v3_server::error::{denied, not_found};
 use crate::v3_server::facade::CallContext;
 
 mod account_map;
@@ -28,7 +28,7 @@ pub(crate) async fn handle_config(
 ) -> Result<ConfigResponse, RpcError> {
     if matches!(
         request,
-        ConfigRequest::Set { .. }
+        ConfigRequest::SetHooksConfig { .. }
             | ConfigRequest::Reload
             | ConfigRequest::PatchFull { .. }
             | ConfigRequest::UpsertProvider { .. }
@@ -45,15 +45,12 @@ pub(crate) async fn handle_config(
         context.identity.require_owner("Config::Write/Reload")?;
     }
     match request {
-        ConfigRequest::Get { section } => {
-            let value = config_section(backend, section).await?;
-            Ok(ConfigResponse::Value {
-                section,
-                value: json_text(&redact(value))?,
-            })
+        ConfigRequest::GetHooksConfig => {
+            let value = hooks_config().await?;
+            Ok(ConfigResponse::HooksConfig(json_text(&redact(value))?))
         }
-        ConfigRequest::Set { section, value } => {
-            set_config_section(backend, section, &value).await?;
+        ConfigRequest::SetHooksConfig { value } => {
+            set_hooks_config(&value).await?;
             backend.publish_daemon_event(DaemonEvent::ConfigChanged);
             Ok(ConfigResponse::Stored)
         }
@@ -343,99 +340,34 @@ async fn load_config(backend: &RealBackend) -> Result<Value, RpcError> {
         .map_err(internal)
 }
 
-async fn config_section(backend: &RealBackend, section: ConfigSection) -> Result<Value, RpcError> {
-    if section == ConfigSection::Providers {
-        return provider_catalog(backend).await;
-    }
-    let full = load_config(backend).await?;
-    match section {
-        ConfigSection::Providers => unreachable!(),
-        ConfigSection::Tools => Ok(json!({
-            "toolAllowlistEnabled": &full["toolAllowlistEnabled"],
-            "toolAllowlist": &full["toolAllowlist"]
-        })),
-        ConfigSection::Sandbox => Ok(full["sandbox"].clone()),
-        ConfigSection::Ui => Ok(json!({
-            "lang": &full["lang"], "fontFamily": &full["fontFamily"],
-            "theme": &full["theme"], "notificationsEnabled": &full["notificationsEnabled"]
-        })),
-        ConfigSection::Hooks => {
-            tokio::task::spawn_blocking(move || {
-                let config = qaqh_config::Config::load().map_err(|error| error.to_string())?;
-                serde_json::to_value(config.hooks).map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| internal(format!("config hooks task: {error}")))?
-            .map_err(internal)
-        }
-    }
+async fn hooks_config() -> Result<Value, RpcError> {
+    tokio::task::spawn_blocking(move || {
+        let config = qaqh_config::Config::load().map_err(|error| error.to_string())?;
+        serde_json::to_value(config.hooks).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| internal(format!("config hooks task: {error}")))?
+    .map_err(internal)
 }
 
-async fn set_config_section(
-    backend: &RealBackend,
-    section: ConfigSection,
-    value: &JsonText,
-) -> Result<(), RpcError> {
-    let value: Value = parse_json(value, "config section")?;
+async fn set_hooks_config(value: &JsonText) -> Result<(), RpcError> {
+    let value: Value = parse_json(value, "hooks config")?;
     if !value.is_object() {
-        return Err(bad_request("config section must be a JSON object"));
+        return Err(bad_request("hooks config must be a JSON object"));
     }
-    match section {
-        ConfigSection::Providers => Err(bad_request(
-            "whole-catalog Config::Set is unsupported; use UpsertProvider/DeleteProvider",
-        )),
-        ConfigSection::Tools | ConfigSection::Sandbox => {
-            save_patch(backend, value).await.map(|_| ())
-        }
-        ConfigSection::Ui | ConfigSection::Hooks => {
-            tokio::task::spawn_blocking(move || {
-                qaqh_config::Config::update(|config| {
-                    if section == ConfigSection::Ui {
-                        apply_ui(config, &value)?;
-                    } else {
-                        config.hooks = serde_json::from_value(value)
-                            .map_err(|error| format!("invalid hooks: {error}"))?;
-                        hooks::validate_config(&config.hooks)?;
-                    }
-                    Ok(())
-                })
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| internal(format!("config update task: {error}")))?
-            .map_err(internal)
-        }
-    }
-}
-
-fn apply_ui(config: &mut qaqh_config::Config, value: &Value) -> Result<(), String> {
-    let allowed = ["lang", "fontFamily", "theme", "notificationsEnabled"];
-    if value
-        .as_object()
-        .expect("validated object")
-        .keys()
-        .any(|key| !allowed.contains(&key.as_str()))
-    {
-        return Err(format!("unknown UI config field; allowed: {allowed:?}"));
-    }
-    if let Some(value) = value.get("lang") {
-        config.lang = Some(required_string(value)?.to_string());
-    }
-    if let Some(value) = value.get("fontFamily") {
-        config.font_family = required_string(value)?.to_string();
-    }
-    if let Some(value) = value.get("theme") {
-        config.theme = Some(required_string(value)?.to_string());
-    }
-    if let Some(value) = value.get("notificationsEnabled") {
-        config.notifications_enabled = Some(
-            value
-                .as_bool()
-                .ok_or("notificationsEnabled must be boolean")?,
-        );
-    }
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        qaqh_config::Config::update(|config| {
+            config.hooks = serde_json::from_value(value)
+                .map_err(|error| format!("invalid hooks: {error}"))?;
+            hooks::validate_config(&config.hooks)?;
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| internal(format!("config update task: {error}")))?
+    .map_err(internal)
 }
 
 async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcError> {
@@ -462,9 +394,6 @@ pub(crate) async fn handle_account(
 ) -> Result<AccountResponse, RpcError> {
     context.identity.require_owner("Account")?;
     match request {
-        AccountRequest::List | AccountRequest::Current | AccountRequest::Select { .. } | AccountRequest::Logout { .. } => {
-            Err(rpc(ErrorCode::Unavailable, "generic account manager does not exist; use provider-specific SIWC/DeepSeek account operations"))
-        }
         AccountRequest::SiwcStatus => Ok(account_map::siwc_status(
             account_op(backend, "siwc.status", |service| service.siwc_status()).await?,
         )),
@@ -701,8 +630,4 @@ fn revision(value: &Value) -> Result<u64, RpcError> {
     value["revision"]
         .as_u64()
         .ok_or_else(|| internal("provider catalog missing revision"))
-}
-
-fn required_string(value: &Value) -> Result<&str, &'static str> {
-    value.as_str().ok_or("UI config values must be strings")
 }

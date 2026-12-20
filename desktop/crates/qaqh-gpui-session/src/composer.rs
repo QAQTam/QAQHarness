@@ -1459,22 +1459,7 @@ pub fn render(
             .child(effort_popover(store, entity.clone(), cx, t))
             .child(tools_popover(store, entity, cx, t)),
     };
-    toolbar = toolbar
-        .children(store.workspace_tail().map(|tail| {
-            div()
-                .px_2()
-                .py_0p5()
-                .rounded(px(RADIUS_CHIP))
-                .bg(t.surface_subtle)
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_xs()
-                .text_color(t.dim)
-                .child(Icon::new(IconName::Folder).with_size(Size::XSmall).text_color(t.dim))
-                .child(tail)
-                .into_any_element()
-        }));
+    toolbar = toolbar.children(crate::composer_git::render(store, cx, t));
 
     if running {
         toolbar = toolbar.child(solid_round_button(

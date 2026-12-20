@@ -49,9 +49,17 @@ fn main() {
 
     hasher.update(rev.to_le_bytes());
     for (name, text) in &sources {
+        let normalized = normalize(text);
+        if is_logic_only_file(name) {
+            assert!(
+                !contains_serde_codec_token(&normalized),
+                "logic-only file `{name}` excluded from PROTOCOL_FINGERPRINT must not reference Serialize/Deserialize"
+            );
+            continue;
+        }
         hasher.update(name.as_bytes());
         hasher.update([0u8]);
-        hasher.update(normalize(text));
+        hasher.update(normalized);
         hasher.update([0u8]);
     }
     let digest = hasher.finalize();
@@ -266,6 +274,16 @@ fn match_char_literal_len(bytes: &[u8], index: usize) -> Option<usize> {
     } else {
         None
     }
+}
+
+fn is_logic_only_file(rel: &str) -> bool {
+    matches!(rel, "a2ui/pointer.rs" | "a2ui/validate.rs" | "mcp/validate.rs")
+}
+
+fn contains_serde_codec_token(normalized: &[u8]) -> bool {
+    normalized
+        .split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_'))
+        .any(|token| token == b"Serialize" || token == b"Deserialize")
 }
 
 fn is_ident_continue(byte: u8) -> bool {

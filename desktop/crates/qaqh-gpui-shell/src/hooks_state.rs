@@ -1,6 +1,6 @@
 //! 「工具 → Hooks」前端状态、校验与请求构造。
 //!
-//! - 可编辑源：`config.toml`（通过 `ConfigSection::Hooks` 读写，保留 `unknown_events` 不丢弃）；
+//! - 可编辑源：`config.toml`（通过 `ConfigRequest::GetHooksConfig`/`SetHooksConfig` 读写，保留 `unknown_events` 不丢弃）；
 //! - 三来源审计与信任审批：通过 `ConfigRequest::InspectHooks` / `SetProjectHooksTrust` 强类型回执驱动。
 
 use std::collections::{BTreeMap, HashSet};
@@ -12,7 +12,7 @@ use gpui_kit::{App, Entity, Window};
 use qaqh_config::hooks::event::{GateKind, MatcherPolicy, RESERVED_ENV_KEYS};
 use qaqh_config::hooks::{FailurePolicy, HookEventName, HookEventsConfig, HookHandler, MatcherGroup};
 use qaqh_gpui_wire::bridge::BridgeRequest;
-use qaqh_protocol::{ConfigRequest, ConfigSection, HooksOverviewView, JsonText};
+use qaqh_protocol::{ConfigRequest, HooksOverviewView, JsonText};
 
 /// 单条事件的展示元数据（权威来源：`HookEventName::traits` + 引擎接线盘点）。
 pub struct EventMeta {
@@ -191,15 +191,13 @@ impl HooksWorkbench {
             self.selected_workspace = workspace_root.clone();
         }
         let ws = workspace_root.or_else(|| self.selected_workspace.clone());
-        let _ = tx.unbounded_send(BridgeRequest::Config(ConfigRequest::Get {
-            section: ConfigSection::Hooks,
-        }));
+        let _ = tx.unbounded_send(BridgeRequest::Config(ConfigRequest::GetHooksConfig));
         let _ = tx.unbounded_send(BridgeRequest::Config(ConfigRequest::InspectHooks {
             workspace_root: ws,
         }));
     }
 
-    /// 接收 `ConfigResponse::Value { section: Hooks, value }`。
+    /// 接收 `ConfigResponse::HooksConfig(value)`。
     pub fn apply_config_json(&mut self, raw: &str) {
         match parse_hooks_section(raw) {
             Ok((map, parsed)) => {
@@ -265,7 +263,7 @@ impl HooksWorkbench {
         ));
     }
 
-    /// 校验并提交当前草稿到 `ConfigSection::Hooks`。
+    /// 校验并提交当前草稿到 `ConfigRequest::SetHooksConfig`。
     pub fn save_draft(
         &mut self,
         tx: &UnboundedSender<BridgeRequest>,
@@ -428,8 +426,7 @@ impl HooksWorkbench {
         self.error = None;
         self.notice = Some(notice.to_string());
         self.draft = None;
-        let _ = tx.unbounded_send(BridgeRequest::Config(ConfigRequest::Set {
-            section: ConfigSection::Hooks,
+        let _ = tx.unbounded_send(BridgeRequest::Config(ConfigRequest::SetHooksConfig {
             value: JsonText::new(value),
         }));
         true

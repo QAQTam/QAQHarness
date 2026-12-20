@@ -6,7 +6,7 @@ use qaqh_protocol::{BlockId, GoalStatus, JsonText, SessionId, TurnId};
 use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::PairingTable};
 use qaqh_session::RingingHub;
 use qaqh_protocol::{
-    AccountRequest, AccountResponse, BlockKind, ConfigRequest, ConfigResponse, ConfigSection,
+    AccountRequest, AccountResponse, BlockKind, ConfigRequest, ConfigResponse,
     ControlRequest, ControlResponse, ErrorCode, SessionEvent, SessionRequest, SessionResponse,
 };
 use qaqh_engine::QaqhService;
@@ -342,7 +342,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     };
     use qaqh_protocol::{
         BlockActor, BlockKind, BlockView, ChoiceTone, CommandRequest, CodeDeltaView, ConfigRequest,
-        ConfigResponse, ExecSessionStateView, ImageRefView, InputPurpose, InteractionDecisionKind,
+        ConfigResponse, ExecSessionStateView, ImageRefView, InputPurpose, PermissionDecisionKind,
         InteractionKind, InteractionView, InterAgentView, PermissionRequestView, ToolCallStatus,
         ToolEffectView, ToolMetricsView,
     };
@@ -502,7 +502,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         body: "Requires write approval".into(),
         options: vec![],
         choices: vec![qaqh_protocol::InteractionChoiceView {
-            decision: InteractionDecisionKind::Approved,
+            decision: PermissionDecisionKind::Approved,
             label: "Allow".into(),
             description: Some("Once".into()),
             tone: ChoiceTone::Primary,
@@ -813,7 +813,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
     assert_eq!(ia.body, "Requires write approval");
     assert!(!ia.body.starts_with('{'));
     assert_eq!(ia.choices.len(), 1);
-    assert_eq!(ia.choices[0].decision, InteractionDecisionKind::Approved);
+    assert_eq!(ia.choices[0].decision, PermissionDecisionKind::Approved);
     assert_eq!(ia.choices[0].tone, ChoiceTone::Primary);
     assert_eq!(
         ia.permission.as_ref().map(|p| p.tool_name.as_str()),
@@ -1131,21 +1131,21 @@ async fn typed_service_paths_serve_config_todos_skills_and_provider_models() {
             .map(|object| object.keys().cloned().collect::<Vec<_>>())
     );
 
-    let tools = super::config_account::handle_config(
+    assert!(full.get("toolAllowlist").is_some());
+
+    let hooks_cfg = super::config_account::handle_config(
         &backend,
         &context,
-        ConfigRequest::Get {
-            section: ConfigSection::Tools,
-        },
+        ConfigRequest::GetHooksConfig,
     )
     .await
-    .expect("config tools");
-    let ConfigResponse::Value { value, .. } = tools else {
-        panic!("config.get 必须返回值，实际 {tools:?}");
+    .expect("config hooks");
+    let ConfigResponse::HooksConfig(value) = hooks_cfg else {
+        panic!("config.get_hooks_config 必须返回 HooksConfig，实际 {hooks_cfg:?}");
     };
-    let tools: serde_json::Value = serde_json::from_str(value.as_str()).expect("tools json");
-    assert!(tools.get("toolAllowlistEnabled").is_some());
-    assert!(tools.get("toolAllowlist").is_some());
+    let hooks_json: serde_json::Value =
+        serde_json::from_str(value.as_str()).expect("hooks json");
+    assert!(hooks_json.is_object());
 
     let todos = super::session::handle_session(
         &backend,

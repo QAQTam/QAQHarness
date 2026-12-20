@@ -10,10 +10,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, Window, div, px};
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::assets::IconName;
-use qaqh_gpui_kit::kit::{
-    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, shadow_stage, soft,
-};
-use qaqh_gpui_kit::motion::{sample_split_drawer, scroll_enter, wrap_split_drawer};
+use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, soft};
+use qaqh_gpui_kit::motion::scroll_enter;
 use qaqh_protocol::{ContentRef, ToolCallId, TurnId};
 use qaqh_protocol::ToolCallView;
 
@@ -159,8 +157,17 @@ impl Location {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawerTab {
+    #[default]
+    Git,
+    Files,
+    Preview,
+}
+
 pub struct CodePanel {
     pub cwd: Option<PathBuf>,
+    pub tab: DrawerTab,
     local_root: Option<PathBuf>,
     view: Option<View>,
     open: bool,
@@ -174,6 +181,7 @@ impl Default for CodePanel {
     fn default() -> Self {
         Self {
             cwd: None,
+            tab: DrawerTab::Git,
             local_root: None,
             view: None,
             open: false,
@@ -189,6 +197,33 @@ impl CodePanel {
     pub fn with_root(local_root: Option<PathBuf>) -> Self { Self { local_root, ..Self::default() } }
     pub fn local_root(&self) -> Option<PathBuf> { self.local_root.clone() }
     pub fn is_open(&self) -> bool { self.open }
+    pub fn wrap(&self) -> bool { self.wrap }
+    pub fn toggle_wrap(&mut self) { self.wrap = !self.wrap; }
+    pub fn clear_view_when_closed(&mut self) { self.view = None; }
+}
+
+pub fn open_tab(store: &mut SessionStore, tab: DrawerTab, cx: &mut Context<SessionStore>) {
+    store.code_panel.tab = tab;
+    match tab {
+        DrawerTab::Git => {
+            if store.git_state.status.is_none() && !store.git_state.status_loading {
+                store.refresh_git_view();
+            } else if store.git_state.diff.is_none() && !store.git_state.selected_is_untracked {
+                let path = store.git_state.selected_path.clone();
+                store
+                    .git_state
+                    .load_diff(&store.session_id, path, &store.requests);
+            }
+        }
+        DrawerTab::Files => {
+            store
+                .workspace_fs
+                .ensure_root_loaded(&store.session_id, &store.requests);
+        }
+        DrawerTab::Preview => {}
+    }
+    set_open(store, true, cx);
+    cx.notify();
 }
 
 fn set_open(store: &mut SessionStore, open: bool, cx: &mut Context<SessionStore>) {
@@ -273,8 +308,8 @@ struct Excerpt {
     lines: Vec<String>,
 }
 
-struct Patch {
-    path: String,
+pub(crate) struct Patch {
+    pub(crate) path: String,
     deleted: bool,
     edits: usize,
     rows: Vec<DiffRow>,
@@ -359,6 +394,7 @@ fn load_location(
     store.code_panel.request += 1;
     let request = store.code_panel.request;
     store.code_panel.view = Some(View::Loading(location.clone()));
+    store.code_panel.tab = DrawerTab::Preview;
     set_open(store, true, cx);
     cx.notify();
 
@@ -446,7 +482,7 @@ fn range(value: &str, prefix: char) -> Option<(usize, usize)> {
     }
 }
 
-fn parse_diff(text: &str) -> Vec<Patch> {
+pub(crate) fn parse_diff(text: &str) -> Vec<Patch> {
     let mut lines = text.lines().peekable();
     let mut files = Vec::new();
     while let Some(line) = lines.next() {
@@ -1183,6 +1219,7 @@ pub fn on_live_patch_event(
                 args_complete,
                 status: LivePatchStatus::Streaming,
             }));
+            store.code_panel.tab = DrawerTab::Preview;
             set_open(store, true, cx);
         }
         LivePatchEvent::Finished { call_id, success } => {
@@ -1282,6 +1319,7 @@ fn open_review(
         loading,
         failed: false,
     }));
+    store.code_panel.tab = DrawerTab::Preview;
     set_open(store, true, cx);
 }
 
@@ -1501,7 +1539,7 @@ fn render_files_strip(
     )
 }
 
-fn render_patch_body(
+pub(crate) fn render_patch_body(
     request: usize,
     selected_idx: usize,
     patch: &Patch,
@@ -1649,27 +1687,30 @@ fn render_patch_body(
     (body, copy_all)
 }
 
-pub fn render(
+pub(crate) fn render_preview_pane(
     store: &mut SessionStore,
     t: &Palette,
     ty: &Typography,
     window: &mut Window,
     cx: &mut Context<SessionStore>,
-) -> Option<Div> {
-    let sibling_open = store.terminal_panel.open && !store.terminal_panel.modal_visible();
-    let Some(sample) =
-        sample_split_drawer("code-panel-width", store.code_panel.open, sibling_open, window, cx)
-    else {
-        store.code_panel.view = None;
-        return None;
-    };
+) -> Div {
     let wrap = store.code_panel.wrap;
     let root = store
         .code_panel
         .local_root
         .clone()
         .or_else(|| store.code_panel.cwd.clone());
-    let view = store.code_panel.view.as_ref()?;
+    let Some(view) = store.code_panel.view.as_ref() else {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .text_color(t.faint)
+            .child("点击消息中的文件引用或本轮改动以预览");
+    };
     let (title, sub_header, body, full_copy_text) = match view {
         View::Loading(location) => (
             location.path.display().to_string(),
@@ -1946,137 +1987,56 @@ pub fn render(
             )
         });
 
-    let card = div()
-        .w(px(sample.card_width))
-        .h_full()
+    div()
+        .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        .rounded(px(RADIUS_STAGE))
-        .bg(t.stage)
-        .border_1()
-        .border_color(t.border_subtle)
-        .shadow(shadow_stage(t))
-        .overflow_hidden()
         .child(
             div()
-                .h(px(42.))
+                .flex_shrink_0()
+                .px_3()
+                .py_1p5()
+                .border_b_1()
+                .border_color(t.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_3p5()
-                .rounded_t(px(RADIUS_STAGE - 1.0))
-                .bg(t.surface_subtle)
-                .border_b_1()
-                .border_color(t.border_subtle)
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
                         .min_w_0()
-                        .child(
-                            Icon::new(IconName::FileCode)
-                                .with_size(Size::XSmall)
-                                .text_color(t.accent),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(t.text)
-                                .child(title),
-                        ),
+                        .truncate()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(t.dim)
+                        .child(title),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .flex_shrink_0()
-                        .children(
-                            match view {
-                                View::Source(location, _) if !location.path.is_absolute() => {
-                                    Some(location.clone())
-                                }
-                                _ => None,
-                            }
-                            .map(|location| {
-                                div()
-                                    .id("choose-source-root")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(RADIUS_CONTROL))
-                                    .bg(t.btn)
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .text_color(t.accent)
-                                    .hover(|style| style.bg(t.btn_hover))
-                                    .child("更换目录")
-                                    .on_click(cx.listener(move |store, _, _, cx| {
-                                        load_location(store, location.clone(), true, cx);
-                                    }))
-                            }),
-                        )
-                        .child(
-                            div()
-                                .id("toggle-code-wrap")
-                                .size(px(24.))
-                                .rounded(px(RADIUS_CHIP))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(wrap, |el| el.bg(t.accent_soft))
-                                .hover(|style| style.bg(t.hover))
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(if wrap {
-                                        "自动换行：已开启（点击切换为横向滚动）"
-                                    } else {
-                                        "自动换行：已关闭（点击开启自动换行）"
-                                    })
-                                    .build(window, cx)
-                                })
-                                .child(
-                                    Icon::new(IconName::TextWrap)
-                                        .with_size(Size::XSmall)
-                                        .text_color(if wrap { t.accent } else { t.dim }),
-                                )
-                                .on_click(cx.listener(|store, _, _, cx| {
-                                    store.code_panel.wrap = !store.code_panel.wrap;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("close-code-panel")
-                                .size(px(24.))
-                                .rounded(px(RADIUS_CHIP))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(t.hover))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("关闭文档面板")
-                                        .build(window, cx)
-                                })
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .with_size(Size::XSmall)
-                                        .text_color(t.dim),
-                                )
-                                .on_click(cx.listener(|store, _, _, cx| {
-                                    close(store, cx);
-                                })),
-                        ),
+                .children(
+                    match view {
+                        View::Source(location, _) if !location.path.is_absolute() => {
+                            Some(location.clone())
+                        }
+                        _ => None,
+                    }
+                    .map(|location| {
+                        div()
+                            .id("choose-source-root")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(t.btn)
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(t.accent)
+                            .hover(|style| style.bg(t.btn_hover))
+                            .child("更换目录")
+                            .on_click(cx.listener(move |store, _, _, cx| {
+                                load_location(store, location.clone(), true, cx);
+                            }))
+                    }),
                 ),
         )
         .children(sub_header)
-        .child(body_viewport);
-
-    Some(wrap_split_drawer(sample, card.into_any_element(), cx))
+        .child(body_viewport)
 }

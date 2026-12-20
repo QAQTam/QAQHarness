@@ -1,20 +1,7 @@
-//! 账号与凭据管理域强类型 RPC（覆盖通用账号查询与 `siwc` / `dsaccount` 完整流程）。
+//! 账号与凭据管理域强类型 RPC（覆盖 `siwc` / `dsaccount` 完整流程）。
 
 use crate::JsonText;
 use serde::{Deserialize, Serialize};
-
-/// 通用账号视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountView {
-    /// 账号 id。
-    pub account_id: String,
-    /// 供应商 id。
-    pub provider: String,
-    /// 展示名。
-    pub label: String,
-    /// 是否当前活动账号。
-    pub current: bool,
-}
 
 /// 服务面内嵌错误槽（如凭据失效需重登）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,20 +352,6 @@ pub struct DsAccountModelView {
 /// 账号域请求。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountRequest {
-    /// 列出全部通用账号。
-    List,
-    /// 当前通用账号。
-    Current,
-    /// 切换账号。
-    Select {
-        /// 账号 id。
-        account_id: String,
-    },
-    /// 登出通用账号。
-    Logout {
-        /// 账号 id。
-        account_id: String,
-    },
     /// 查询 `siwc` 状态。
     SiwcStatus,
     /// 列出 `siwc` profiles。
@@ -439,14 +412,6 @@ pub enum AccountRequest {
 /// 账号域回执。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountResponse {
-    /// 通用账号列表。
-    Accounts(Vec<AccountView>),
-    /// 当前通用账号。
-    Current(Option<AccountView>),
-    /// 已切换。
-    Selected,
-    /// 已登出。
-    LoggedOut,
     /// `siwc` 状态。
     SiwcStatus(SiwcStatusView),
     /// `siwc` profiles。

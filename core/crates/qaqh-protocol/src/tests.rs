@@ -18,8 +18,9 @@ use std::fmt::Debug;
 
 use bytes::Bytes;
 use crate::{
-    ActivityState, BlockId, ContentHash, ContentRef, CredentialSource, ExecSessionId, GoalStatus,
-    InputId, InteractionId, JsonText, ModelSelection, ModelSelectionOptions, PermissionGrantScope,
+    ActivityState, BlockId, ContentHash, ContentRef, CredentialSource, ExecSessionId,
+    GitFileStatus, GoalStatus,
+    InputId, InteractionId, JsonText, ModelSelection, ModelSelectionOptions, PermissionDecisionKind, PermissionGrantScope,
     SessionId, SettingOverride, ToolCallId, ToolCatalog, ToolMode, TurnId, TurnPhase,
     TurnTerminal, UsageInfo, Wire, WorkspaceId,
 };
@@ -72,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 14, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 16, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -320,7 +321,7 @@ fn option_and_vec_positions_never_drift() {
             body: "确认？".into(),
             options: vec!["A".into(), "B".into()],
             choices: vec![InteractionChoiceView {
-                decision: InteractionDecisionKind::Answered,
+                decision: PermissionDecisionKind::Answered,
                 label: "提交".into(),
                 description: None,
                 tone: ChoiceTone::Primary,
@@ -506,14 +507,6 @@ fn every_session_dto_round_trips() {
     });
     round_trip(SessionRequest::Delete {
         session_id: session_id(),
-    });
-    round_trip(SessionRequest::SetToolMode {
-        session_id: session_id(),
-        mode: ToolMode::Core,
-    });
-    round_trip(SessionRequest::SetToolMode {
-        session_id: session_id(),
-        mode: ToolMode::Ptc,
     });
     round_trip(SessionRequest::PatchSettings {
         session_id: session_id(),
@@ -795,12 +788,9 @@ fn shell_marketplace_config_domains_round_trip() {
         installed: true,
     }]));
     round_trip(MarketplaceResponse::Ack);
-    round_trip(ConfigRequest::Get {
-        section: ConfigSection::Providers,
-    });
-    round_trip(ConfigRequest::Set {
-        section: ConfigSection::Ui,
-        value: JsonText::new("[]"),
+    round_trip(ConfigRequest::GetHooksConfig);
+    round_trip(ConfigRequest::SetHooksConfig {
+        value: JsonText::new("{}"),
     });
     round_trip(ConfigRequest::LoadFull);
     round_trip(ConfigRequest::PatchFull {
@@ -937,10 +927,7 @@ fn shell_marketplace_config_domains_round_trip() {
         supports_load_session: true,
         auth_methods: vec!["oauth".into()],
     }));
-    round_trip(ConfigResponse::Value {
-        section: ConfigSection::Sandbox,
-        value: JsonText::new("{}"),
-    });
+    round_trip(ConfigResponse::HooksConfig(JsonText::new("{}")));
     round_trip(ConfigResponse::Providers {
         raw: JsonText::new("{}"),
         revision: 5,
@@ -1011,9 +998,6 @@ fn sandbox_backend_view_uses_pascal_case_mxc_vocabulary() {
 
 #[test]
 fn account_pairing_gitx_fs_catalog_domains_round_trip() {
-    round_trip(AccountRequest::Select {
-        account_id: "a1".into(),
-    });
     round_trip(AccountRequest::SiwcStatus);
     round_trip(AccountRequest::SiwcSignInPoll {
         flow_id: "f1".into(),
@@ -1022,13 +1006,6 @@ fn account_pairing_gitx_fs_catalog_domains_round_trip() {
     round_trip(AccountRequest::DsAckBonus {
         order_id: "o1".into(),
     });
-    round_trip(AccountResponse::Current(None));
-    round_trip(AccountResponse::Accounts(vec![AccountView {
-        account_id: "a1".into(),
-        provider: "p".into(),
-        label: "L".into(),
-        current: true,
-    }]));
     round_trip(AccountResponse::SiwcStatus(SiwcStatusView {
         status: SiwcConnectionState::Connected,
         sharing: true,
@@ -1086,9 +1063,21 @@ fn account_pairing_gitx_fs_catalog_domains_round_trip() {
     });
     round_trip(GitxResponse::Status(GitStatus {
         branch: "main".into(),
+        head_sha: Some("0123456789abcdef".into()),
+        detached: false,
+        upstream: Some("origin/main".into()),
         dirty: true,
-        ahead: 1,
-        behind: 0,
+        ahead: Some(1),
+        behind: Some(0),
+        files: vec![GitFileStatus {
+            path: "src/lib.rs".into(),
+            index: ".".into(),
+            worktree: "M".into(),
+        }],
+        unpushed: vec![GitUnpushedCommit {
+            hash: "0123456".into(),
+            subject: "feat: wip".into(),
+        }],
     }));
     round_trip(GitxResponse::Diff(ContentRef::Blob {
         hash: content_hash(),
@@ -1306,7 +1295,7 @@ fn stream_frames_and_events_round_trip() {
                 body: "b".into(),
                 options: vec!["允许".into(), "拒绝".into()],
                 choices: vec![InteractionChoiceView {
-                    decision: InteractionDecisionKind::Approved,
+                    decision: PermissionDecisionKind::Approved,
                     label: "允许".into(),
                     description: None,
                     tone: ChoiceTone::Primary,

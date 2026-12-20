@@ -164,13 +164,6 @@ pub enum SessionRequest {
         /// 会话 id。
         session_id: SessionId,
     },
-    /// 切换工具模式。
-    SetToolMode {
-        /// 会话 id。
-        session_id: SessionId,
-        /// 目标模式（三档，压测档解析不到这里）。
-        mode: ToolMode,
-    },
     /// 附着会话事件流（打开 `SessionEvents` 逻辑流的控制面入口）。
     Attach {
         /// 会话 id。
@@ -198,8 +191,7 @@ impl SessionRequest {
             | Self::Truncate { .. }
             | Self::SetGoal { .. }
             | Self::ClearGoal { .. }
-            | Self::Delete { .. }
-            | Self::SetToolMode { .. } => true,
+            | Self::Delete { .. } => true,
             // 附着只是本连接的事件订阅登记（无持久副作用），重连后必须新鲜执行。
             Self::Attach { .. } => false,
         }

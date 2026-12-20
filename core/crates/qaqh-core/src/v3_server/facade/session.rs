@@ -138,14 +138,6 @@ impl SkeletonSession {
                 self.state.remove_session(&session_id);
                 Ok(SessionResponse::Ack)
             }
-            SessionRequest::SetToolMode { session_id, mode } => {
-                let session = self.session_for(context, &session_id)?;
-                session.set_tool_mode(mode);
-                session.emit(SessionEvent::CatalogChanged {
-                    session_id: session_id.clone(),
-                });
-                Ok(SessionResponse::Ack)
-            }
             SessionRequest::Attach {
                 session_id,
                 since_seq: _,

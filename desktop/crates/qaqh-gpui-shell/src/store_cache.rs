@@ -187,8 +187,11 @@ impl DaemonStore {
                                 );
                             }
                             qaqh_gpui_session::store::SessionNavEvent::SidePanelOpenChanged {
-                                ..
+                                open,
                             } => {
+                                if *open {
+                                    daemon.inspector_open = false;
+                                }
                                 daemon.sync_sidebar_for_side_panel(cx);
                             }
                             qaqh_gpui_session::store::SessionNavEvent::OpenAccess => {

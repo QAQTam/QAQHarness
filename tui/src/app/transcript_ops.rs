@@ -1,7 +1,7 @@
 //! 对话动作（发送/取消/模式切换）与滚动（自 app/mod.rs 拆分）。
 //!
 //! RingingV3 命令面：发送走 `CommandRequest::SendPrompt`（`ApiCtx::send_prompt`）、
-//! 中止走 `CancelTurn`、工具档/模型走 `SessionRequest::{SetToolMode,PatchSettings}`、
+//! 中止走 `CancelTurn`、工具档/模型走 `SessionRequest::PatchSettings`、
 //! 撤销走 `SessionRequest::Truncate`、向上翻页走 `SessionRequest::TranscriptPage`。
 //! V2 的 `ConversationSendMessage`/`ConversationCancel` 命令信封、`QueryRequest`
 //! 与 `SessionTurn` 逐回合抓取已随 `ADR-0042` 物理退役；手动压缩在 V3 里不存在
@@ -227,10 +227,27 @@ impl App {
         if let Some(sess) = self.sessions.get_mut(&session_id) {
             sess.tool_mode = tool_mode_label(next).to_owned(); // 乐观更新
         }
+        let expected_revision = self
+            .session_list_cache
+            .iter()
+            .find(|entry| entry.session_id.as_str() == session_id)
+            .map(|entry| entry.settings_revision)
+            .unwrap_or(0);
+        let tools = match next {
+            ToolMode::Core => qaqh_protocol::ToolsSettingPatch::Core,
+            ToolMode::Standard => qaqh_protocol::ToolsSettingPatch::Standard,
+            ToolMode::Ptc => qaqh_protocol::ToolsSettingPatch::Ptc,
+            ToolMode::Custom => return,
+        };
+        let patch = SessionSettingsPatch {
+            tools: Some(tools),
+            ..Default::default()
+        };
         self.send_session_request(session_id, "切换工具档", move |session_id| {
-            Ok(SessionRequest::SetToolMode {
+            Ok(SessionRequest::PatchSettings {
                 session_id,
-                mode: next,
+                patch,
+                expected_revision,
             })
         });
     }
