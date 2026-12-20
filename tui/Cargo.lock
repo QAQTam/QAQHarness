@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-client"
-version = "27.0.0-beta.2"
+version = "27.0.0-rc.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config"
-version = "27.0.0-beta.2"
+version = "27.0.0-rc.1"
 dependencies = [
  "chrono",
  "dunce",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.0.0-beta.2"
+version = "27.0.0-rc.1"
 dependencies = [
  "bytes",
  "hex",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.0.0-beta.2"
+version = "27.0.0-rc.1"
 dependencies = [
  "log",
  "qaqh-protocol",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tui"
-version = "27.0.0-beta.2"
+version = "27.0.0-rc.1"
 dependencies = [
  "anyhow",
  "base64",
