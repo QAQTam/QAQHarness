@@ -106,6 +106,7 @@
 | [0075](0075-cross-platform-protected-paths-single-source.md) | **跨平台受保护路径单一来源**：跨平台唯一常量清单（`.git` 整体、`.qaqh/`、`qaqh.db`、`trusted_folders.json`、`workspace-hook-trust-v1.json`、`sessions_dir()` 等），所有后端从同一清单派生；禁用 `exists()` 作为条件；Deny 掩码补齐 DELETE / WRITE_DAC 等 | 已采纳（未实施）· 2026-12-20（审计 r2 §6-3、B4；包 B/C） |
 | [0076](0076-windows-isolation-route-appcontainer-first.md) | **Windows 隔离路线：AppContainer 为上线前提**：AppContainer（读隔离 + 网络隔离）+ 现有写隔离；默认空能力集，开网审批后才附加且只限本次进程；默认接受 loopback 隔离不做 `CheckNetIsolation` 豁免；v1 不用 LPAC（暂缓）；验收同一窗口物理删除 `WindowsToken` 单独模式，AppContainer 不可用只能 fail-closed；MXC 通过 S1–S6 时由新 ADR 取代 | 已采纳（未实施）· 2026-12-20（审计 r2 §9 决策④ / ④-a / ④-b / ④-c；包 D） |
 | [0077](0077-acl-ledger-recycle-policy.md) | **ACL ledger 回收策略：接线而非删除**：`revoke_ace` / `restore_dacl_from_sddl` 与 ledger 读路径接成生产路径；ledger 原子写入且设上限、写入失败即授权失败；会话结束与启动自愈按 ledger 回收 ACE；已知红灯测试必须修真绿 | 已采纳（未实施）· 2026-12-20（审计 r2 §9 决策⑤；包 D） |
+| [0078](0078-sandbox-tools-ci-baseline.md) | **沙箱与工具 CI 基线闸门**：新增 `sandbox-tools-baseline` job（ubuntu-latest + windows-latest），跑 `qaqh-sandbox` / `qaqh-tools` 单元测试；ubuntu 安装 bubblewrap 后追加 `linux_sandbox` 集成；失败即阻断，禁止 `continue-on-error` / `#[ignore]` 掩盖；Windows L3 由包 B/D 后续接入 | 已采纳（未实施）· 2026-12-20（PR-0） |
 
 ## 阅读顺序
 

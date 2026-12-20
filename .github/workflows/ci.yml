@@ -113,6 +113,45 @@ jobs:
       - name: HS-06 extensibility contract
         run: cargo test --locked -j2 -p qaqh-engine --test hard_standard_extensibility -- --test-threads=1
 
+  sandbox-tools-baseline:
+    name: 沙箱与工具基线 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+          components: clippy, rustc-codegen-cranelift-preview
+      - name: Install bubblewrap for Linux sandbox integration
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: qaqh-sandbox unit tests
+        run: cargo test --locked -j2 -p qaqh-sandbox --lib -- --test-threads=1
+
+      - name: qaqh-tools unit tests
+        run: cargo test --locked -j2 -p qaqh-tools --lib -- --test-threads=1
+
+      - name: Linux sandbox helper integration (Landlock/seccomp + bwrap)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -j2 -p qaqh-sandbox --test integration linux_sandbox -- --test-threads=1 --nocapture
+
   desktop-hs05:
     name: HS-05 桌面端联动门禁 (ubuntu-latest)
     runs-on: ubuntu-latest
