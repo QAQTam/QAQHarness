@@ -90,7 +90,9 @@ fn too_many_components_fails_closed() {
 
 #[test]
 fn bundled_qaqh_a2ui_skill_example_compiles_cleanly() {
-    let doc = include_str!("../../../../qaqh-skills/assets/bundled/qaqh-a2ui/SKILL.md");
+    // Windows 的 text=auto 检出可能把该资源写成 CRLF；先归一化为 LF 再解析围栏。
+    let doc = include_str!("../../../../qaqh-skills/assets/bundled/qaqh-a2ui/SKILL.md")
+        .replace("\r\n", "\n");
     let start = doc
         .find("```json\n")
         .expect("qaqh-a2ui SKILL.md must contain a ```json example")
