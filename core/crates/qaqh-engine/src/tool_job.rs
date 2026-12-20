@@ -396,6 +396,22 @@ impl WorkspaceToolPort {
             Err(ToolFailure::Denied(reason)) => return ToolAdmission::Denied(reason),
             Err(error) => return ToolAdmission::Denied(format!("{error:?}")),
         };
+        // P1-5：write_stdin 指向一个在沙箱外启动的交互会话时，审批必须是升级级别。
+        // 这里只读目标会话的不可变标记；具体批准仍走 challenge + 一次性 grant。
+        let write_stdin_unconfined = prepared.invocation.tool_name == "write_stdin"
+            && prepared
+                .invocation
+                .args
+                .get("exec_session_id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| {
+                    self.exec_sessions
+                        .session_unconfined(
+                            &self.session_id,
+                            &qaqh_tool_core::ExecSessionId::new(id.to_owned()),
+                        )
+                        .unwrap_or(false)
+                });
         match qaqh_tools::workspace::admit_with_context(
             prepared.invocation,
             &prepared.context,
@@ -406,28 +422,37 @@ impl WorkspaceToolPort {
                 if self.is_session_approved(&challenge) {
                     return ToolAdmission::Authorized;
                 }
-                ToolAdmission::ApprovalRequired {
-                    details: PermissionRequestView {
-                        tool_name: challenge.tool_name().to_string(),
-                        action_summary: challenge.action_summary(),
-                        reason: challenge.reason().to_string(),
-                        paths: challenge
-                            .resources()
-                            .iter()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .collect(),
-                        category: challenge.category().as_str().to_string(),
-                        level: challenge.context().permission_level.to_u8(),
-                        risk: match challenge.risk() {
-                            qaqh_tools::workspace::PermissionRisk::Low => "low",
-                            qaqh_tools::workspace::PermissionRisk::Medium => "medium",
-                            qaqh_tools::workspace::PermissionRisk::High => "high",
-                        }
-                        .to_string(),
-                        consequence: challenge.consequence().to_string(),
-                        justification: challenge.justification(),
-                    },
+                let mut details = PermissionRequestView {
+                    tool_name: challenge.tool_name().to_string(),
+                    action_summary: challenge.action_summary(),
+                    reason: challenge.reason().to_string(),
+                    paths: challenge
+                        .resources()
+                        .iter()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect(),
+                    category: challenge.category().as_str().to_string(),
+                    level: challenge.context().permission_level.to_u8(),
+                    risk: match challenge.risk() {
+                        qaqh_tools::workspace::PermissionRisk::Low => "low",
+                        qaqh_tools::workspace::PermissionRisk::Medium => "medium",
+                        qaqh_tools::workspace::PermissionRisk::High => "high",
+                    }
+                    .to_string(),
+                    consequence: challenge.consequence().to_string(),
+                    justification: challenge.justification(),
+                };
+                if write_stdin_unconfined {
+                    details.level = details.level.max(3);
+                    details.risk = "high".to_string();
+                    details.reason = format!(
+                        "write_stdin targets an escalated (unsandboxed) execution session;                          escalated approval is required. {}",
+                        details.reason
+                    );
+                    details.consequence = "The target interactive session runs outside the OS sandbox; stdin written to it is handled with host privileges."
+                        .to_string();
                 }
+                ToolAdmission::ApprovalRequired { details }
             }
             qaqh_tools::workspace::Admission::Denied(reason) => ToolAdmission::Denied(reason),
         }
@@ -693,3 +718,6 @@ mod mcp_approval_tests;
 
 #[cfg(test)]
 mod session_grant_tests;
+
+#[cfg(test)]
+mod pkg_a_stdin_tests;

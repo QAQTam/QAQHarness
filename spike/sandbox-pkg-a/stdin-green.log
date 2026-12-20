@@ -1,0 +1,82 @@
+[lock] acquired by lead|D:\qaqh-wt-pkg-a|cargo test --locked --offline -j1 -p qaqh-engine --lib write_stdin_to_ -- --nocapture --test-threads=1|2026-12-20T22:37:21+08:00
+   Compiling qaqh-engine v27.0.0-rc.1 (D:\qaqh-wt-pkg-a\core\crates\qaqh-engine)
+warning: unused import: `std::sync::Arc`
+ --> crates\qaqh-engine\src\spill_gate_tests.rs:3:5
+  |
+3 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `ExecSessionManager`, `ExecSessionPoll`, and `ExecSessionStart`
+ --> crates\qaqh-engine\src\spill_gate_tests.rs:9:5
+  |
+9 |     ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart, ExecSessionView,
+  |     ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^                        ^^^^^^^^^^^^^^^^
+
+warning: unused import: `ToolCallOutcome`
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:11:37
+   |
+11 | use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
+   |                                     ^^^^^^^^^^^^^^^
+
+warning: unused imports: `ExecSpillGate`, `MODEL_FACE_BUDGET_BYTES`, and `SpillVerdict`
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:13:25
+   |
+13 | use crate::spill_gate::{ExecSpillGate, MODEL_FACE_BUDGET_BYTES, SpillVerdict};
+   |                         ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^
+
+warning: constant `FRAME_BYTES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:15:7
+   |
+15 | const FRAME_BYTES: usize = 64 * 1024;
+   |       ^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `FLOOD_BATCHES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:17:7
+   |
+17 | const FLOOD_BATCHES: usize = 32;
+   |       ^^^^^^^^^^^^^
+
+warning: constant `FLOOD_BATCH_BYTES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:18:7
+   |
+18 | const FLOOD_BATCH_BYTES: usize = 64 * 1024;
+   |       ^^^^^^^^^^^^^^^^^
+
+warning: constant `FLOOD_BYTES` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:19:7
+   |
+19 | const FLOOD_BYTES: usize = FLOOD_BATCHES * FLOOD_BATCH_BYTES;
+   |       ^^^^^^^^^^^
+
+warning: struct `RecordingPublisher` is never constructed
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:21:8
+   |
+21 | struct RecordingPublisher {
+   |        ^^^^^^^^^^^^^^^^^^
+
+warning: associated function `new` is never used
+  --> crates\qaqh-engine\src\spill_gate_tests.rs:29:8
+   |
+28 | impl RecordingPublisher {
+   | ----------------------- associated function in this implementation
+29 |     fn new(log_path: std::path::PathBuf) -> Self {
+   |        ^^^
+
+warning: `qaqh-engine` (lib test) generated 10 warnings (run `cargo fix --lib -p qaqh-engine --tests` to apply 4 suggestions)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 14.33s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+
+running 2 tests
+test tool_job::pkg_a_stdin_tests::write_stdin_to_escalated_session_requires_escalated_approval ... 
+thread 'tool_job::pkg_a_stdin_tests::write_stdin_to_escalated_session_requires_escalated_approval' (10992) panicked at crates\qaqh-engine\src\tool_job\pkg_a_stdin_tests.rs:122:13:
+consequence must state the sandbox boundary: The target interactive session runs outside the OS                         sandbox; stdin written to it is handled with host privileges.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe write_stdin_to_ --nocapture --test-threads=1` (exit code: 0xe06d7363)
+[lock] command exit=-529697949, elapsed=15s

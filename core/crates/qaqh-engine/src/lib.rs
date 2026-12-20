@@ -100,6 +100,13 @@ mod exec_disabled {
         pub fn owner_session_id(&self, _id: &qaqh_tool_core::ExecSessionId) -> Option<String> {
             None
         }
+        pub fn session_unconfined(
+            &self,
+            _owner_session_id: &str,
+            _id: &qaqh_tool_core::ExecSessionId,
+        ) -> Option<bool> {
+            None
+        }
         pub fn stop(
             &self,
             _owner_session_id: &str,
