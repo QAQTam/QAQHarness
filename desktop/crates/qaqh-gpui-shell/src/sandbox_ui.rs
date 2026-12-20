@@ -1,8 +1,10 @@
 //! 设置页「全局策略 → 沙箱环境自检」状态与卡片渲染。
 //!
 //! - 复用 `qaqh-core` 既有的 `qaqh_sandbox::preflight` 内核探针；
-//! - 进入全局策略页自动查询 `ConfigRequest::SandboxPreflightStatus`，
-//!   运行中每 250ms 轮询一次直至终态（带上限防止无限轮询）。
+//! - 进入全局策略页发送非强制的 `ConfigRequest::StartSandboxPreflight`：
+//!   空闲时启动首轮自检，运行中或已有终态时复用当前快照；
+//! - 运行中每 250ms 轮询一次直至终态（带上限防止无限轮询）；终态后只要页面仍打开，
+//!   每 2s 轻量查询一次，运行期证明失效后的 `Failed` 也会反映到界面，离开页面即停止续约。
 
 use std::time::Duration;
 
@@ -23,6 +25,7 @@ use crate::daemon::DaemonStore;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_POLLS: u32 = 80;
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct SandboxPreflightState {
@@ -32,38 +35,36 @@ pub struct SandboxPreflightState {
     pub last_copied_step: Option<String>,
     poll_epoch: u64,
     poll_count: u32,
+    refresh_ticket: u64,
 }
 
 impl SandboxPreflightState {
-    pub fn request_status(&mut self, tx: &UnboundedSender<BridgeRequest>) {
+    fn request_start(&mut self, tx: &UnboundedSender<BridgeRequest>, force: bool) {
         self.loading = true;
         self.error = None;
         self.poll_count = 0;
         self.poll_epoch = self.poll_epoch.wrapping_add(1);
         if tx
-            .unbounded_send(BridgeRequest::Config(ConfigRequest::SandboxPreflightStatus))
-            .is_err()
-        {
-            self.loading = false;
-            self.error = Some("连接已断开，无法获取沙箱自检状态".into());
-        }
-    }
-
-    pub fn start(&mut self, tx: &UnboundedSender<BridgeRequest>, force: bool) {
-        self.loading = true;
-        self.error = None;
-        self.last_copied_step = None;
-        self.poll_count = 0;
-        self.poll_epoch = self.poll_epoch.wrapping_add(1);
-        if tx
-            .unbounded_send(BridgeRequest::Config(ConfigRequest::StartSandboxPreflight {
-                force,
-            }))
+            .unbounded_send(BridgeRequest::Config(
+                ConfigRequest::StartSandboxPreflight { force },
+            ))
             .is_err()
         {
             self.loading = false;
             self.error = Some("连接已断开，无法启动沙箱自检".into());
         }
+    }
+
+    /// 进入全局策略页时调用：`force=false` 在 `Idle` 启动首轮自检，
+    /// 在 `Running` 或已有终态时只返回当前快照，不会覆盖用户已看到的报告。
+    pub fn open(&mut self, tx: &UnboundedSender<BridgeRequest>) {
+        self.last_copied_step = None;
+        self.request_start(tx, false);
+    }
+
+    pub fn start(&mut self, tx: &UnboundedSender<BridgeRequest>, force: bool) {
+        self.last_copied_step = None;
+        self.request_start(tx, force);
     }
 
     pub fn apply_report(
@@ -73,30 +74,55 @@ impl SandboxPreflightState {
         cx: &mut Context<DaemonStore>,
     ) {
         let running = report.state == SandboxPreflightStateView::Running;
+        let delay = refresh_delay(report.state, self.poll_count);
+        if running {
+            if delay.is_some() {
+                self.poll_count += 1;
+            }
+        } else {
+            self.poll_count = 0;
+        }
         self.report = Some(report);
         self.loading = false;
         self.error = None;
-        if running && self.poll_count < MAX_POLLS {
-            self.poll_count += 1;
-            let epoch = self.poll_epoch;
-            cx.spawn(async move |daemon, cx| {
-                cx.background_executor().timer(POLL_INTERVAL).await;
-                let _ = daemon.update(cx, |daemon, _| {
-                    if daemon.sandbox.poll_epoch == epoch
-                        && daemon.sandbox.report.as_ref().is_some_and(|r| {
-                            r.state == SandboxPreflightStateView::Running
-                        })
-                    {
-                        let _ = tx.unbounded_send(BridgeRequest::Config(
-                            ConfigRequest::SandboxPreflightStatus,
-                        ));
-                    }
-                });
-            })
-            .detach();
-        } else if !running {
-            self.poll_count = 0;
+        if let Some(delay) = delay {
+            self.schedule_refresh(delay, running, tx, cx);
         }
+    }
+
+    fn schedule_refresh(
+        &mut self,
+        delay: Duration,
+        running_only: bool,
+        tx: UnboundedSender<BridgeRequest>,
+        cx: &mut Context<DaemonStore>,
+    ) {
+        self.refresh_ticket = self.refresh_ticket.wrapping_add(1);
+        let refresh_ticket = self.refresh_ticket;
+        let epoch = self.poll_epoch;
+        cx.spawn(async move |daemon, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = daemon.update(cx, |daemon, _| {
+                if !daemon.sandbox_preflight_visible()
+                    || daemon.sandbox.poll_epoch != epoch
+                    || daemon.sandbox.refresh_ticket != refresh_ticket
+                {
+                    return;
+                }
+                if running_only
+                    && !daemon
+                        .sandbox
+                        .report
+                        .as_ref()
+                        .is_some_and(|report| report.state == SandboxPreflightStateView::Running)
+                {
+                    return;
+                }
+                let _ =
+                    tx.unbounded_send(BridgeRequest::Config(ConfigRequest::SandboxPreflightStatus));
+            });
+        })
+        .detach();
     }
 
     pub fn apply_error(&mut self, error: String) -> bool {
@@ -106,6 +132,14 @@ impl SandboxPreflightState {
         self.loading = false;
         self.error = Some(error);
         true
+    }
+}
+
+fn refresh_delay(state: SandboxPreflightStateView, poll_count: u32) -> Option<Duration> {
+    match state {
+        SandboxPreflightStateView::Running if poll_count < MAX_POLLS => Some(POLL_INTERVAL),
+        SandboxPreflightStateView::Running => None,
+        _ => Some(WATCH_INTERVAL),
     }
 }
 
@@ -165,6 +199,20 @@ fn has_warning(report: &SandboxPreflightReportView) -> bool {
         .steps
         .iter()
         .any(|s| s.status == SandboxPreflightStepStatusView::Warning)
+}
+
+fn top_level_remediations(report: &SandboxPreflightReportView) -> Vec<&str> {
+    report
+        .remediations
+        .iter()
+        .map(String::as_str)
+        .filter(|remediation| {
+            !report
+                .steps
+                .iter()
+                .any(|step| step.remediation.as_deref() == Some(*remediation))
+        })
+        .collect()
 }
 
 pub fn render_card(
@@ -329,6 +377,36 @@ pub fn render_card(
                         .child(SharedString::from(err.clone())),
                 ),
         );
+    }
+
+    // 运行期证明失效只写入报告级 remediations，不归属某个已完成步骤；必须单独
+    // 展示，否则页面会显示“检测未通过”但所有步骤仍为通过且没有任何原因。
+    if let Some(report) = &state.report {
+        for remediation in top_level_remediations(report) {
+            body = body.child(
+                div()
+                    .px_4()
+                    .py_2p5()
+                    .border_t_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div().pt(px(2.)).flex_none().child(
+                            Icon::new(IconName::TriangleAlert)
+                                .with_size(Size::XSmall)
+                                .text_color(t.bad),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text)
+                            .child(SharedString::from(remediation.to_owned())),
+                    ),
+            );
+        }
     }
 
     match &state.report {
@@ -622,5 +700,71 @@ mod tests {
                 ("网络隔离：未实测", false)
             );
         }
+    }
+
+    #[test]
+    fn opening_config_page_requests_non_forced_first_preflight() {
+        let mut state = SandboxPreflightState::default();
+        state.error = Some("stale error".into());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        state.open(&tx);
+        assert!(state.loading);
+        assert!(state.error.is_none());
+        match rx.try_recv().expect("preflight request send") {
+            BridgeRequest::Config(ConfigRequest::StartSandboxPreflight { force }) => {
+                assert!(!force, "opening the page must not force a rerun");
+            }
+            _ => panic!("opening the page must request a non-forced preflight start"),
+        }
+    }
+
+    #[test]
+    fn refresh_cadence_switches_from_fast_poll_to_terminal_watch() {
+        assert_eq!(
+            refresh_delay(SandboxPreflightStateView::Running, 0),
+            Some(POLL_INTERVAL)
+        );
+        assert_eq!(
+            refresh_delay(SandboxPreflightStateView::Running, MAX_POLLS - 1),
+            Some(POLL_INTERVAL)
+        );
+        assert_eq!(
+            refresh_delay(SandboxPreflightStateView::Running, MAX_POLLS),
+            None
+        );
+        for state in [
+            SandboxPreflightStateView::Idle,
+            SandboxPreflightStateView::Completed,
+            SandboxPreflightStateView::Failed,
+        ] {
+            assert_eq!(refresh_delay(state, 0), Some(WATCH_INTERVAL));
+        }
+    }
+
+    #[test]
+    fn runtime_invalidation_remediation_is_not_hidden_by_passed_steps() {
+        let mut report = report(
+            SandboxPreflightStateView::Failed,
+            SandboxBackendView::WindowsProcessContainer,
+            false,
+            false,
+        );
+        report.steps.push(SandboxPreflightStepView {
+            id: "mxc_write_isolation".into(),
+            label: "写隔离".into(),
+            status: SandboxPreflightStepStatusView::Passed,
+            detail: "此前已通过".into(),
+            remediation: Some("步骤级修复建议".into()),
+            required: true,
+            duration_ms: Some(1),
+        });
+        report.remediations = vec![
+            "步骤级修复建议".into(),
+            "运行期隔离证明已撤销；请重新运行 preflight。".into(),
+        ];
+        assert_eq!(
+            top_level_remediations(&report),
+            vec!["运行期隔离证明已撤销；请重新运行 preflight。"]
+        );
     }
 }

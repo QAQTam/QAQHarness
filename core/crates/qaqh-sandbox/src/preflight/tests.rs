@@ -118,6 +118,16 @@ fn preflight_runs_all_steps_and_updates_cached_report() {
     assert_proof_matches_report(&report);
 }
 
+#[cfg(windows)]
+#[test]
+fn mxc_platform_failure_remediation_matches_the_approval_boundary() {
+    let remediation = crate::mxc::preflight::MXC_PLATFORM_REMEDIATION;
+    assert!(remediation.contains("不签发隔离证明"));
+    assert!(remediation.contains("不会回退裸跑"));
+    assert!(remediation.contains("显式提升权限"));
+    assert!(!remediation.contains("只能转沙箱外审批"));
+}
+
 #[test]
 fn start_and_status_do_not_deadlock_with_capability_detect() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

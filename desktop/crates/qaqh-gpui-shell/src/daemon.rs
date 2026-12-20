@@ -606,10 +606,15 @@ impl DaemonStore {
             }
             if editor == SettingsEditor::Config {
                 let tx = self.requests.clone();
-                self.sandbox.request_status(&tx);
+                self.sandbox.open(&tx);
             }
         }
         cx.notify();
+    }
+
+    /// 沙箱自检卡片是否正在前台展示；仅此时允许终端后的状态轮询续约。
+    pub(crate) fn sandbox_preflight_visible(&self) -> bool {
+        self.settings_open && self.settings_editor == SettingsEditor::Config
     }
 
     pub fn handle(&mut self, message: BridgeMsg, window: &mut Window, cx: &mut Context<Self>) {

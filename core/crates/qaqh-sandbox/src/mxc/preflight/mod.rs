@@ -39,6 +39,9 @@ use support::{
     system_tool,
 };
 
+pub(crate) const MXC_PLATFORM_REMEDIATION: &str =
+    "ProcessContainer 需要受支持的 Windows 11 26H2（build >= 26300.9550）与 PSEC；不可用时不签发隔离证明，不会因缺少证明而自动放行，也不会回退裸跑；普通批准仍须进入 MXC 沙箱（后端不可用则失败），只有显式提升权限并获逐条批准才在沙箱外运行。";
+
 pub(crate) fn initial_steps() -> Vec<SandboxPreflightStep> {
     let step = |id: &str, label: &str, detail: &str, required: bool| SandboxPreflightStep {
         id: id.to_string(),
@@ -107,7 +110,7 @@ pub(crate) fn run(run_id: &str) {
                 host.process_container_tier,
                 host.reason
             ),
-            "ProcessContainer 需要受支持的 Windows 11 26H2（build >= 26300.9550）与 PSEC；不可用时命令不会进入沙箱，只能转沙箱外审批。",
+            MXC_PLATFORM_REMEDIATION,
         );
         return;
     }

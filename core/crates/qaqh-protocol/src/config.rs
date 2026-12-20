@@ -220,12 +220,13 @@ pub enum ConfigRequest {
         /// 期望的项目 Hooks 摘要（Fail-Closed：批准时必须与磁盘重算摘要一致）。
         expected_digest: String,
     },
-    /// 启动沙箱环境分步自检（若正在运行则直接返回当前快照）。
+    /// 启动沙箱环境分步自检；`force=false` 时在运行中或已有终态时直接返回当前快照，
+    /// `force=true` 时重跑全部探针。
     StartSandboxPreflight {
         /// 是否强制忽略已完成缓存重新运行全部探针。
         force: bool,
     },
-    /// 查询当前沙箱环境自检状态与步骤详情（空闲时自动触发首轮自检）。
+    /// 纯读取当前沙箱环境自检状态与步骤详情，不启动、不修改自检。
     SandboxPreflightStatus,
 }
 

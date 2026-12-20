@@ -84,14 +84,21 @@ ADR-0079 完成 MXC v1.3.0 三路研判：Windows ProcessContainer 在本机实�
 - 执行失败返回 typed、非重试工具错误（`sandbox_unavailable`/`sandbox_policy_rejected`/`sandbox_security_warning`/`sandbox_execution_failed` 等），不伪装 completed(-1)，不回退旧后端或裸跑。`qaqh-protocol::SandboxBackendView`、`qaqh-core` 映射、桌面标签/空态同步为新后端；桌面文案只在 `Completed && bool` 时称“已实测”。
 - 新增 `scripts/sandbox-b12-guard.sh` 并接入 CI 的 `sandbox-tools-baseline` job：检查旧路径/旧标识符=0、MXC 精确 pin 与 Windows-only 依赖、`mxc_sdk` 仅出现在 `mxc/policy.rs`、无禁用放宽开关/fail-open `unwrap_or(true)`。CI 顶层 env 固定 `MXC_TELEMETRY_COMPONENT_PATH=""`。
 
+### 前端检测闭环补齐（2026-12-21）
+
+- 修正 `mxc_platform` 预检失败的修复提示：不再声称“只能转沙箱外审批”，改为如实说明不签发隔离证明、不会回退裸跑，普通批准仍须进入 MXC 沙箱，只有显式提升权限并获逐条批准才在沙箱外运行。
+- 桌面端进入「全局策略」页时显式发送 `StartSandboxPreflight { force: false }`：`Idle` 自动启动首轮，运行中或已有终态时复用当前快照，不再依赖用户先点“重新检测”；`SandboxPreflightStatus` 本身保持纯读取，不恢复查询副作用。
+- 运行中保留 250ms 轮询与 80 次上限；进入终态后，只要该页面仍在前台，每 2s 轻量查询一次，并为待发查询加页面可见性、请求代次与单飞校验，离开页面即停止续约。运行期后端错误把服务端报告降级为 `Failed` 后，已打开的页面会自动显示失败。
+- 桌面端补充渲染报告级 `remediations` 中未被步骤级建议覆盖的条目；运行期证明失效时不再出现“检测未通过、所有步骤仍显示通过且没有原因”的误导界面。
+
 ### 实施偏差与残余（不得视为已满足）
 
 1. **证明缺失不自动转为“沙箱外批准”**：原始草案写的是“证明缺失/失效 → 不进入沙箱、转逐条提权审批”。落地采用更保守且不退化的语义：证明只 gates 自动放行；无证明时普通审批仍在 `SandboxSpec.enabled` 的 MXC 沙箱内执行。只有模型显式 `with_escalated_permissions=true` 并获逐条审批才用 `disabled()` 在沙箱外执行。后端/策略在实际启动时失败会返回 typed 错误，不自动改走裸跑；本阶段未实现“运行时失败自动再弹一轮沙箱外审批”。
 2. **证明未做 per-spec 形状哈希**：证明绑定当前进程、后端（`WindowsProcessContainer`）、SDK 版本与同一策略生成器；每次真实请求仍重新生成并校验完整策略。未对“任意 spec 字段变化”计算哈希并失配证明；该项作为后续契约增强保留。`SkipPermissions` 既有直接放行语义未改动（仍属用户显式选择的全局模式）。
-3. **未自动启动 preflight**：生产只有配置 RPC 触发 `preflight::start/run_blocking`；进程重启后在用户/界面触发自检前无证明，因此只会转人工审批（命令仍在沙箱内执行），不会自动放行。启动自检的产品触发点仍待定。
+3. **daemon 启动时仍不自动 preflight**：证明只由显式配置 RPC 触发（生产链路为 `preflight::start`）；桌面端进入「全局策略」页会自动发送非强制首检（运行中/终态复用快照），但 daemon 冷启动后若用户从未打开该页或调用 RPC，仍无证明，只会转人工审批（命令仍在沙箱内执行），不会自动放行。daemon 启动时的自动首检仍未实现。
 4. **审批 UI/协议未扩展字段**：未新增 `PermissionRequestView.outside_sandbox` 等机器可读字段，未实现独立“本次开网”勾选项（属 ADR-0074 包 A 遗留的协议/UI 半边）。现有审批视图只显示既有 reason/consequence/风险文本。
 5. **CI 范围**：GitHub-hosted `windows-latest` 上 MXC ProcessContainer 是否可用未验证，故本阶段只新增静态守卫与遥测环境；真实 MXC 集成测试（`qaqh-sandbox --test mxc_windows`、`qaqh-tools` MXC 测试）目前有 Windows 11 26H2 实机证据，未设为 GitHub-hosted 阻塞门禁。Windows `qaqh-tools --lib` 基线红灯已消（见验证），是否恢复为 CI 阻塞门禁仍需在具备 MXC 的 runner 上验证。
-6. **桌面未编译/未跑单测**：`desktop/crates/qaqh-gpui-shell/src/sandbox_ui.rs` 的文案与 `SandboxBackendView` 匹配已做静态更新，但 GPUI 冷构建未在 8 GiB 宿主执行；真机 GUI/握手未验。
+6. **桌面未做真机 GUI 验收**：`qaqh-gpui-shell` 的 `--lib --tests` 检查通过，`sandbox_ui::tests` 7 passed；但真机 GUI 启动、握手与视觉验收仍未执行。
 7. **MXC 能力边界与未验项**：仅保证可写根直接子项；不接受任意嵌套保护。PTY 不支持。未验：长驻/高并发泄漏与进程树完整排空确认、重解析点/junction/硬链接/8.3/ADS 的实测逃逸、提权 token、UI 剪贴板/注入/真实桌面、DNS/公网真实外联、release 遥测实网、ProjFS×MXC（已知 #1994；本路线已删 ProjFS）。GitHub Actions Ubuntu/macOS 未在本轮新跑。
 8. **Linux/macOS 冻结**：Linux 代码/CI 基线未扩展；macOS 未动。Linux 的包 C 展开留待 release 之后另排期。
 
@@ -104,4 +111,12 @@ ADR-0079 完成 MXC v1.3.0 三路研判：Windows ProcessContainer 在本机实�
 - `qaqh-engine --lib tool_job::`：36 passed（仍按既有登记跳过 `settlement_failure_tests` 的既有红项）。
 - `qaqh-core --lib v3_bridge::config_account::sandbox::tests::map_report_preserves_fields_and_statuses`：1 passed。
 - `bash scripts/sandbox-b12-guard.sh`：OK。
-- 已知未跑：全 workspace 测试、`settlement_failure_tests`、desktop 编译/单测、跨平台 runner；不得把本记录解读为全仓全绿。
+- 已知未跑：全 workspace 测试、`settlement_failure_tests`、真机 GUI、跨平台 runner；不得把本记录解读为全仓全绿。
+
+### 前端检测闭环验证补充（2026-12-21）
+
+- 旧 MXC 平台修复提示的反证测试先实际失败（`assert!(...contains("不签发隔离证明"))`，exit 101）；替换文案后专项测试通过。
+- `qaqh-sandbox --lib -- --test-threads=1`：38 passed / 0 failed（含新增的提示语回归测试）。
+- `desktop && cargo check -p qaqh-gpui-shell --lib --tests -j1 --locked`：通过，无 warning。
+- `desktop && cargo test -p qaqh-gpui-shell --lib sandbox_ui::tests -j1 --locked`：7 passed / 0 failed（新增非强制首检请求、终态 2s 刷新节奏、运行期证明失效原因渲染回归测试）。
+- 本补充未新增或修改线缆字段，也未改变自检请求/响应结构；未做真机 GUI 运行与 daemon 冷启动自动首检。
