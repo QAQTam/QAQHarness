@@ -1,0 +1,24 @@
+[lock] acquired by pkg-a-session|D:\qaqh-wt-pkg-a-session|bash -c set -o pipefail; cargo test --locked --offline -j1 -p qaqh-tools --lib "permission::" -- --test-threads=1 2>&1 | tail -12; echo "===EXIT permission:: ${PIPESTATUS[0]}==="; cargo test --locked --offline -j1 -p qaqh-tools --lib "workspace::authorization::tests" -- --test-threads=1 2>&1 | tail -8; echo "===EXIT authorization ${PIPESTATUS[0]}==="|2026-12-20T22:24:45+08:00
+test permission::permission_w3_w7_tests::exec_permission_action_summary_uses_command_and_is_bounded ... ok
+test permission::permission_w3_w7_tests::extract_resolves_relative_targets_against_explicit_base ... ok
+test permission::permission_w3_w7_tests::patch_target_paths_parses_codex_headers ... ok
+test permission::permission_w3_w7_tests::read_outside_workspace_auto_approves_at_every_tier ... ok
+test permission::permission_w3_w7_tests::root_only_trust_entry_is_not_resolved_to_current_drive_root ... ok
+test permission::permission_w3_w7_tests::shell_cwd_and_patch_targets_enter_authorization_resources ... ok
+test permission::workspace::tests::qaqh_dir_falls_back_when_dot ... ok
+test permission::workspace::tests::qaqh_dir_falls_back_when_empty ... ok
+test permission::workspace::tests::qaqh_dir_returns_workspace_subdir_when_set ... ok
+
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 428 filtered out; finished in 0.31s
+
+===EXIT permission:: 0===
+test workspace::authorization::tests::sandbox_denies_exec_and_net ... ok
+test workspace::authorization::tests::sandbox_denies_self_administration_files_even_when_workspace_is_unset ... ok
+test workspace::authorization::tests::sandbox_denies_skill_file_writes ... ok
+test workspace::authorization::tests::sandbox_run_tier_auto_runs_exec_but_keeps_deny_net_and_session_gates ... ok
+test workspace::authorization::tests::trusted_folder_store_isolated_per_service_instance ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 468 filtered out; finished in 0.51s
+
+===EXIT authorization 0===
+[lock] command exit=0, elapsed=82s

@@ -1,0 +1,17 @@
+[lock] acquired by pkg-a-session|D:\qaqh-wt-pkg-a-session|bash -c cargo check --locked --offline -j1 -p qaqh-tools -p qaqh-engine 2>&1; echo CHECK_EXIT=$?|2026-12-20T22:26:10+08:00
+    Checking qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-config)
+    Checking qaqh-protocol v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-protocol)
+    Checking qaqh-tool-core v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-tool-core)
+    Checking qaqh-skills v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-skills)
+    Checking qaqh-auth v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-auth)
+    Checking qaqh-sandbox v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-sandbox)
+    Checking qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-tools)
+    Checking qaqh-llm v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-llm)
+    Checking qaqh-mcp v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-mcp)
+    Checking qaqh-session v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-session)
+    Checking qaqh-gitx v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-gitx)
+    Checking qaqh-subagent v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-subagent)
+    Checking qaqh-engine v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-engine)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 1m 02s
+CHECK_EXIT=0
+[lock] command exit=0, elapsed=63s
