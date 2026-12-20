@@ -626,7 +626,8 @@ mod tests {
             .await
             .expect_err("missing url must fail");
         assert_eq!(failure.stage, ErrorStage::ArgsDecode);
-        assert_eq!(failure.code.as_str(), "resource_missing");
+        assert_eq!(failure.code.as_str(), "field_violation");
+        assert!(matches!(failure.detail, ErrorDetail::FieldViolation { .. }));
     }
 
     #[tokio::test]

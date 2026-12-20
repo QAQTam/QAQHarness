@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # ADR-0080: MXC Required telemetry must stay unroutable in every build/run.
+  MXC_TELEMETRY_COMPONENT_PATH: ""
+
 jobs:
   hard-standard:
     name: HS-01 静态铁闸与核心基线 (${{ matrix.os }})
@@ -141,6 +145,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+
+      - name: Sandbox B12 static guard (Windows MXC)
+        run: bash ../scripts/sandbox-b12-guard.sh
 
       - name: qaqh-sandbox unit tests
         run: cargo test --locked -j2 -p qaqh-sandbox --lib -- --test-threads=1

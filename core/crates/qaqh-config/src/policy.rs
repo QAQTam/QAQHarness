@@ -154,9 +154,9 @@ pub enum SandboxBackend {
 
     ProcessHardening,
 
-    WindowsToken,
-
-    WindowsRedirect,
+    /// Windows MXC ProcessContainer (the only Windows sandbox backend, ADR-0080).
+    /// `Auto` resolves to this on Windows.
+    WindowsProcessContainer,
 
     None,
 }

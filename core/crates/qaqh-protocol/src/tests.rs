@@ -72,7 +72,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 13, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 14, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -872,22 +872,60 @@ fn shell_marketplace_config_domains_round_trip() {
         run_id: "preflight_1_1".into(),
         state: SandboxPreflightStateView::Completed,
         platform: "Windows".into(),
-        effective_backend: SandboxBackendView::WindowsToken,
+        effective_backend: SandboxBackendView::WindowsProcessContainer,
         filesystem_write_enforced: true,
         network_isolation_enforced: false,
         elevated: false,
         progress_percent: 100,
         current_step_id: None,
-        steps: vec![SandboxPreflightStepView {
-            id: "dacl_write_isolation".into(),
-            label: "工作区内核 DACL 写隔离探针".into(),
-            status: SandboxPreflightStepStatusView::Passed,
-            detail: "ok".into(),
-            remediation: Some("DISM ...".into()),
-            required: true,
-            duration_ms: Some(12),
-        }],
-        remediations: vec!["DISM ...".into()],
+        steps: vec![
+            SandboxPreflightStepView {
+                id: "mxc_platform".into(),
+                label: "MXC ProcessContainer 平台与后端预检（advisory）".into(),
+                status: SandboxPreflightStepStatusView::Passed,
+                detail: "MXC 平台前置通过（advisory，不是证明）".into(),
+                remediation: None,
+                required: true,
+                duration_ms: Some(3),
+            },
+            SandboxPreflightStepView {
+                id: "mxc_policy_shape".into(),
+                label: "MXC 生产同形策略生成与静态前置 probe".into(),
+                status: SandboxPreflightStepStatusView::Passed,
+                detail: "生产同形策略已生成并经静态 probe 前置；probe 仅作准入，不是证明".into(),
+                remediation: None,
+                required: true,
+                duration_ms: Some(5),
+            },
+            SandboxPreflightStepView {
+                id: "mxc_write_isolation".into(),
+                label: "MXC 行为探针：授权写入正对照与越界/受保护路径写入拒绝".into(),
+                status: SandboxPreflightStepStatusView::Passed,
+                detail: "授权目录写成功；越界写、受保护路径写被拒且宿主未变".into(),
+                remediation: None,
+                required: true,
+                duration_ms: Some(20),
+            },
+            SandboxPreflightStepView {
+                id: "mxc_read_isolation".into(),
+                label: "MXC 行为探针：授权读取正对照与越权 canary 读取拒绝".into(),
+                status: SandboxPreflightStepStatusView::Passed,
+                detail: "授权文件可读；未授权用户目录 canary 不可读".into(),
+                remediation: None,
+                required: true,
+                duration_ms: Some(15),
+            },
+            SandboxPreflightStepView {
+                id: "mxc_network_isolation".into(),
+                label: "MXC 行为探针：默认拒绝宿主 loopback 网络".into(),
+                status: SandboxPreflightStepStatusView::Warning,
+                detail: "网络维度 NotVerified（未实测）".into(),
+                remediation: Some("无法建立有效的 loopback 负向测试；网络隔离保持“未实测”。修复环境后请重新自检。".into()),
+                required: true,
+                duration_ms: Some(10),
+            },
+        ],
+        remediations: vec!["无法建立有效的 loopback 负向测试；网络隔离保持“未实测”。修复环境后请重新自检。".into()],
         started_at_ms: 1_700_000_000_000,
         finished_at_ms: Some(1_700_000_000_050),
     }));
@@ -950,6 +988,25 @@ fn shell_marketplace_config_domains_round_trip() {
         reason: "exit 1".into(),
     });
     round_trip(ConfigResponse::Reloaded);
+}
+
+#[test]
+fn sandbox_backend_view_uses_pascal_case_mxc_vocabulary() {
+    use serde::Deserialize;
+    use serde::de::value::{Error as ValueError, StrDeserializer};
+
+    let backend = SandboxBackendView::deserialize(StrDeserializer::<ValueError>::new(
+        "WindowsProcessContainer",
+    ))
+    .expect("PascalCase MXC variant must deserialize");
+    assert_eq!(backend, SandboxBackendView::WindowsProcessContainer);
+
+    for removed in ["WindowsToken", "WindowsRedirect"] {
+        assert!(
+            SandboxBackendView::deserialize(StrDeserializer::<ValueError>::new(removed)).is_err(),
+            "removed Windows backend `{removed}` must fail closed"
+        );
+    }
 }
 
 #[test]

@@ -260,8 +260,7 @@ fn admission_order_and_unclassified_proof_end_to_end() {
         assert!(
             matches!(
                 proof.backend(),
-                qaqh_sandbox::SandboxBackend::WindowsToken
-                    | qaqh_sandbox::SandboxBackend::WindowsRedirect
+                qaqh_sandbox::SandboxBackend::WindowsProcessContainer
             ),
             "unexpected proof backend: {:?}",
             proof.backend()

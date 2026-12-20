@@ -218,13 +218,25 @@ impl ExecCommandTool {
         } else {
             context.sandbox_spec().clone()
         };
-        let launch =
-            qaqh_sandbox::prepare_pty_launch(&argv, cwd.as_deref(), &effective_sandbox)
-                .map_err(|message| {
-                    ToolExecutionError::from(ToolError::new(ToolErrorKind::Execution, message))
-                })?;
+        // ADR-0080: on Windows an enabled sandbox spec is served by the MXC
+        // piped session in the manager; it has no PTY launch plan. The legacy
+        // `prepare_pty_launch` is only consulted for disabled/escalated or
+        // non-Windows sessions and its error is returned as-is (no auto-retry).
+        let windows_mxc_pipes = cfg!(windows) && effective_sandbox.enabled;
+        let mut payload_path = None;
+        let host_argv = if windows_mxc_pipes {
+            argv.clone()
+        } else {
+            let launch =
+                qaqh_sandbox::prepare_pty_launch(&argv, cwd.as_deref(), &effective_sandbox)
+                    .map_err(|message| {
+                        ToolExecutionError::from(ToolError::new(ToolErrorKind::Execution, message))
+                    })?;
+            payload_path = launch.payload_path;
+            launch.argv
+        };
         let mut env = crate::process::exec::direct::minimal_child_env();
-        if args.tty && !env.iter().any(|(key, _)| key == "TERM") {
+        if args.tty && !windows_mxc_pipes && !env.iter().any(|(key, _)| key == "TERM") {
             env.push(("TERM".into(), "xterm-256color".into()));
         }
 
@@ -241,7 +253,7 @@ impl ExecCommandTool {
             context,
             ExecCommandRequest {
                 command: args.cmd,
-                argv: launch.argv,
+                argv: host_argv,
                 cwd,
                 env,
                 tty: args.tty,
@@ -252,7 +264,7 @@ impl ExecCommandTool {
             },
         );
         if result.is_err() {
-            if let Some(path) = launch.payload_path {
+            if let Some(path) = payload_path {
                 let _ = std::fs::remove_file(path);
             }
         }

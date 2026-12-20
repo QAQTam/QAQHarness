@@ -303,7 +303,8 @@ pub struct HooksOverviewView {
     pub project_trust: Option<ProjectHooksTrustView>,
 }
 
-/// 沙箱后端类型视图（对应 `qaqh_config::policy::SandboxBackend`）。
+/// 沙箱后端类型视图（对应 `qaqh_config::policy::SandboxBackend`；Windows 唯一后端为
+/// MXC ProcessContainer，见 ADR-0080）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SandboxBackendView {
     /// 自动探测平台最佳沙箱后端。
@@ -314,10 +315,8 @@ pub enum SandboxBackendView {
     LinuxLandlockSeccomp,
     /// 仅基础进程加固。
     ProcessHardening,
-    /// Windows 受限令牌 + Capability SID DACL 隔离。
-    WindowsToken,
-    /// Windows ProjFS 虚拟重定向 + 受限令牌隔离。
-    WindowsRedirect,
+    /// Windows MXC ProcessContainer（Windows 唯一沙箱后端，ADR-0080）。
+    WindowsProcessContainer,
     /// 无内核沙箱隔离。
     None,
 }
@@ -355,7 +354,7 @@ pub enum SandboxPreflightStepStatusView {
 /// 沙箱自检单步结果视图。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPreflightStepView {
-    /// 步骤稳定标识（如 `restricted_token`、`dacl_write_isolation`）。
+    /// 步骤稳定标识（如 `mxc_platform`、`mxc_write_isolation`、`mxc_network_isolation`）。
     pub id: String,
     /// 面向用户的中文步骤标题。
     pub label: String,

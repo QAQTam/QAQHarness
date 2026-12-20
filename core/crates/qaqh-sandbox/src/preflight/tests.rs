@@ -1,12 +1,15 @@
 //! `preflight` 状态机与 B1 证明生命周期的单元测试（A-4 / P0-8）。
 //!
 //! 全部用例共用同一把 `TEST_LOCK`：preflight 状态是进程级全局，
-//! 任何触碰它的测试都必须串行执行。
+//! 任何触碰它的测试都必须串行执行。Windows 上的真实 MXC 行为探针会启动
+//! ProcessContainer，因此超时按实机耗时留足（60s）。
 
 use std::sync::Mutex;
 use std::time::Instant;
 
 use super::*;
+#[cfg(windows)]
+use crate::enforcement::ProbeVerdict;
 use crate::{SandboxBackend, SandboxCapabilities};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -31,28 +34,34 @@ fn wait_terminal_status(timeout_secs: u64) -> SandboxPreflightReport {
     }
 }
 
+fn windows_success(report: &SandboxPreflightReport) -> bool {
+    cfg!(windows)
+        && report.state == SandboxPreflightState::Completed
+        && report.filesystem_write_enforced
+        && report.effective_backend == SandboxBackend::WindowsProcessContainer
+}
+
 fn assert_proof_matches_report(report: &SandboxPreflightReport) {
     let proof = enforcement_proof();
-    let expect = report.state == SandboxPreflightState::Completed
-        && report.filesystem_write_enforced
-        && matches!(
-            report.effective_backend,
-            SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect
-        );
-    if expect {
-        let proof = proof.expect("a successful probed preflight must issue a proof");
-        assert_eq!(proof.backend(), report.effective_backend);
+    if windows_success(report) {
+        let proof = proof.expect("a successful MXC behavioral preflight must issue a proof");
+        assert_eq!(proof.backend(), SandboxBackend::WindowsProcessContainer);
         assert_eq!(proof.run_id(), report.run_id);
         assert!(proof.is_current());
-        assert!(proof.holds_for(report.effective_backend));
+        assert!(proof.holds_for(SandboxBackend::WindowsProcessContainer));
         assert!(!proof.holds_for(SandboxBackend::LinuxBubblewrap));
+        assert!(proof.write_enforced());
+        assert!(proof.read_enforced());
+        assert_eq!(proof.network_enforced(), report.network_isolation_enforced);
+        assert!(proof.issued_at_ms() > 0);
         let caps = SandboxCapabilities::detect();
         assert!(caps.filesystem_write_isolation);
+        assert_eq!(caps.network_isolation, report.network_isolation_enforced);
         assert!(caps.write_isolation_proven(&proof));
     } else {
         assert!(
             proof.is_none(),
-            "no proof may be issued unless a live write probe passed"
+            "no proof may be issued unless the live MXC behavioral probe passed"
         );
     }
 }
@@ -71,18 +80,34 @@ fn preflight_runs_all_steps_and_updates_cached_report() {
     #[cfg(windows)]
     {
         assert_eq!(report.steps.len(), 5);
-        assert_eq!(report.steps[0].id, "token_elevation");
-        assert_eq!(report.steps[1].id, "restricted_token");
-        assert_eq!(report.steps[2].id, "dacl_write_isolation");
-        assert_eq!(report.steps[3].id, "deny_carveout");
-        assert_eq!(report.steps[4].id, "projfs_redirect");
-        if !report.elevated {
-            assert!(report.filesystem_write_enforced);
-            assert!(matches!(
-                report.effective_backend,
-                SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect
-            ));
+        assert_eq!(report.steps[0].id, "mxc_platform");
+        assert_eq!(report.steps[1].id, "mxc_policy_shape");
+        assert_eq!(report.steps[2].id, "mxc_write_isolation");
+        assert_eq!(report.steps[3].id, "mxc_read_isolation");
+        assert_eq!(report.steps[4].id, "mxc_network_isolation");
+        assert_eq!(
+            report.state,
+            SandboxPreflightState::Completed,
+            "MXC behavioral preflight must pass on the supported host; steps: {:?}",
+            report.steps
+        );
+        for step in &report.steps {
+            assert_eq!(
+                step.status,
+                SandboxPreflightStepStatus::Passed,
+                "step {} did not pass: {} / {:?}",
+                step.id,
+                step.detail,
+                step.remediation
+            );
         }
+        assert!(report.filesystem_write_enforced);
+        assert!(report.network_isolation_enforced);
+        assert_eq!(report.effective_backend, SandboxBackend::WindowsProcessContainer);
+        let proof = enforcement_proof().expect("real probe issued proof");
+        assert!(proof.write_enforced());
+        assert!(proof.read_enforced());
+        assert!(proof.network_enforced());
     }
     let cached = status();
     assert_eq!(cached.run_id, report.run_id);
@@ -98,7 +123,7 @@ fn start_and_status_do_not_deadlock_with_capability_detect() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let initial = start(false);
     assert_ne!(initial.state, SandboxPreflightState::Idle);
-    let final_report = wait_terminal_status(15);
+    let final_report = wait_terminal_status(60);
     assert_eq!(final_report.progress_percent, 100);
     assert_eq!(
         cached_write_isolation_verified(),
@@ -112,7 +137,7 @@ fn start_and_status_do_not_deadlock_with_capability_detect() {
             | SandboxPreflightState::Completed
             | SandboxPreflightState::Failed
     ));
-    let rerun_final = wait_terminal_status(15);
+    let rerun_final = wait_terminal_status(60);
     assert_eq!(rerun_final.progress_percent, 100);
     assert_proof_matches_report(&rerun_final);
 }
@@ -122,12 +147,7 @@ fn spawn_failure_fails_closed_and_is_retryable() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // 先跑一轮真实预检，确认 spawn 失败会撤销此前可能已签发的证明。
     let before = run_blocking();
-    let before_probed = before.state == SandboxPreflightState::Completed
-        && before.filesystem_write_enforced
-        && matches!(
-            before.effective_backend,
-            SandboxBackend::WindowsToken | SandboxBackend::WindowsRedirect
-        );
+    let before_probed = windows_success(&before);
     let old_proof = enforcement_proof();
     assert_eq!(old_proof.is_some(), before_probed);
 
@@ -165,7 +185,7 @@ fn spawn_failure_fails_closed_and_is_retryable() {
     // 失败状态不是终局：force 重试必须能启动新一轮并到达终态。
     let retried = start(true);
     assert_ne!(retried.state, SandboxPreflightState::Idle);
-    let final_report = wait_terminal_status(15);
+    let final_report = wait_terminal_status(60);
     assert_eq!(final_report.progress_percent, 100);
     assert_eq!(
         cached_write_isolation_verified(),
@@ -174,29 +194,43 @@ fn spawn_failure_fails_closed_and_is_retryable() {
     assert_proof_matches_report(&final_report);
 }
 
+#[cfg(windows)]
 #[test]
-fn proof_lifecycle_is_bound_to_real_probe_outcomes() {
+fn proof_lifecycle_is_bound_to_mxc_probe_verdicts() {
+    use super::guard::{finish_mxc_run, finish_run};
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-    // 1) Completed + 写隔离实测通过 + 真实探针后端 → 签发，且只覆盖该后端。
+    // 1) Completed + 写/读验证 + 真实 MXC 后端 → 签发；network=false 如实记录。
     let ok = super::guard::start_with(true, |run_id| {
-        finish_run(
+        finish_mxc_run(
             run_id,
-            SandboxPreflightState::Completed,
-            SandboxBackend::WindowsToken,
-            true,
-            false,
+            SandboxBackend::WindowsProcessContainer,
+            ProbeVerdict {
+                write_verified: true,
+                read_verified: true,
+                network_verified: false,
+            },
         );
         Ok(())
     });
     assert_eq!(ok.state, SandboxPreflightState::Completed);
-    let proof = enforcement_proof().expect("a successful probed run must issue a proof");
-    assert_eq!(proof.backend(), SandboxBackend::WindowsToken);
+    assert!(ok.filesystem_write_enforced);
+    assert!(!ok.network_isolation_enforced);
+    let proof = enforcement_proof().expect("verified write/read issues a proof");
+    assert_eq!(proof.backend(), SandboxBackend::WindowsProcessContainer);
     assert_eq!(proof.run_id(), ok.run_id);
     assert!(proof.is_current());
-    assert!(proof.holds_for(SandboxBackend::WindowsToken));
-    assert!(!proof.holds_for(SandboxBackend::WindowsRedirect));
+    assert!(proof.holds_for(SandboxBackend::WindowsProcessContainer));
+    assert!(!proof.holds_for(SandboxBackend::LinuxBubblewrap));
+    assert!(proof.write_enforced());
+    assert!(proof.read_enforced());
+    assert!(!proof.network_enforced(), "network NotVerified must stay false");
+    assert!(proof.issued_at_ms() > 0);
     assert_eq!(cached_write_isolation_verified(), Some(true));
+    let caps = SandboxCapabilities::detect();
+    assert!(caps.filesystem_write_isolation);
+    assert!(!caps.network_isolation);
+    assert!(caps.write_isolation_proven(&proof));
 
     // 2) 新一轮一开始，旧证明（含克隆）即失效，且运行中能力保持 fail-closed。
     let during = super::guard::start_with(true, |run_id| {
@@ -207,36 +241,94 @@ fn proof_lifecycle_is_bound_to_real_probe_outcomes() {
         assert_eq!(cached_write_isolation_verified(), None);
         assert!(!SandboxCapabilities::detect().filesystem_write_isolation);
         assert!(!proof.is_current());
-        assert!(!proof.holds_for(SandboxBackend::WindowsToken));
-        finish_run(
+        assert!(!proof.holds_for(SandboxBackend::WindowsProcessContainer));
+        finish_mxc_run(
             run_id,
-            SandboxPreflightState::Failed,
-            SandboxBackend::None,
-            false,
-            false,
+            SandboxBackend::WindowsProcessContainer,
+            ProbeVerdict {
+                write_verified: false,
+                read_verified: false,
+                network_verified: false,
+            },
         );
         Ok(())
     });
     assert_eq!(during.state, SandboxPreflightState::Failed);
     assert!(enforcement_proof().is_none());
     assert!(!proof.is_current());
-    assert!(!proof.holds_for(SandboxBackend::WindowsToken));
+    assert!(!proof.holds_for(SandboxBackend::WindowsProcessContainer));
 
-    // 3) Completed 但写隔离未强制 → 不签发。
-    let unenforced = super::guard::start_with(true, |run_id| {
-        finish_run(
+    // 3) 写维度未验证 → 不签发。
+    let unverified_write = super::guard::start_with(true, |run_id| {
+        finish_mxc_run(
             run_id,
-            SandboxPreflightState::Completed,
-            SandboxBackend::WindowsToken,
-            false,
-            false,
+            SandboxBackend::WindowsProcessContainer,
+            ProbeVerdict {
+                write_verified: false,
+                read_verified: true,
+                network_verified: true,
+            },
         );
         Ok(())
     });
-    assert_eq!(unenforced.state, SandboxPreflightState::Completed);
+    assert_eq!(unverified_write.state, SandboxPreflightState::Failed);
     assert!(enforcement_proof().is_none());
 
-    // 4) 缓存为真也不等于证明：Linux 后端目前只做能力探测，不签发。
+    // 4) 读维度未验证 → 不签发。
+    let unverified_read = super::guard::start_with(true, |run_id| {
+        finish_mxc_run(
+            run_id,
+            SandboxBackend::WindowsProcessContainer,
+            ProbeVerdict {
+                write_verified: true,
+                read_verified: false,
+                network_verified: true,
+            },
+        );
+        Ok(())
+    });
+    assert_eq!(unverified_read.state, SandboxPreflightState::Failed);
+    assert!(enforcement_proof().is_none());
+
+    // 5) 非 MXC 后端即使带着“已验证”结论也不能签发。
+    let wrong_backend = super::guard::start_with(true, |run_id| {
+        finish_mxc_run(
+            run_id,
+            SandboxBackend::LinuxBubblewrap,
+            ProbeVerdict {
+                write_verified: true,
+                read_verified: true,
+                network_verified: true,
+            },
+        );
+        Ok(())
+    });
+    assert_eq!(wrong_backend.state, SandboxPreflightState::Failed);
+    assert!(enforcement_proof().is_none());
+
+    // 6) 旧 finish_run 注入 Completed 不得绕过 MXC 行为探针签发证明。
+    let legacy = super::guard::start_with(true, |run_id| {
+        finish_run(
+            run_id,
+            SandboxPreflightState::Completed,
+            SandboxBackend::WindowsProcessContainer,
+            true,
+            true,
+        );
+        Ok(())
+    });
+    assert_eq!(legacy.state, SandboxPreflightState::Completed);
+    assert!(
+        enforcement_proof().is_none(),
+        "legacy finish_run must never issue a proof"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn proof_lifecycle_is_bound_to_real_probe_outcomes() {
+    use super::guard::finish_run;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let linux = super::guard::start_with(true, |run_id| {
         finish_run(
             run_id,
@@ -248,83 +340,95 @@ fn proof_lifecycle_is_bound_to_real_probe_outcomes() {
         Ok(())
     });
     assert_eq!(linux.state, SandboxPreflightState::Completed);
-    assert_eq!(cached_write_isolation_verified(), Some(true));
     assert!(
         enforcement_proof().is_none(),
-        "capability cache must never substitute for a proof"
+        "Linux capability probe must never issue a proof"
     );
 }
 
-/// B2 消费方式（A1）：证明只覆盖“本次 exec 通过 `spec` 实际会生效的后端”；
-/// `spec.enabled == false`、后端解析失败或解析为裸跑时一律不覆盖。
 #[test]
 fn proof_covers_only_the_effective_exec_backend() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let ok = super::guard::start_with(true, |run_id| {
-        finish_run(
-            run_id,
-            SandboxPreflightState::Completed,
-            SandboxBackend::WindowsToken,
-            true,
-            false,
-        );
-        Ok(())
-    });
-    assert_eq!(ok.state, SandboxPreflightState::Completed);
-    let proof = enforcement_proof().expect("injected completed probed run issues a proof");
-    assert_eq!(proof.backend(), SandboxBackend::WindowsToken);
-
-    // 未启用：哪怕“bundle 里写着 backend”，也绝不算在沙箱内执行。
     let disabled = crate::SandboxSpec::disabled();
-    assert!(!proof.covers_exec(&disabled));
     assert_eq!(
         crate::enforcement::effective_exec_backend(&disabled),
         None
     );
-
     let workspace = std::env::temp_dir();
-    let mut token_spec = crate::SandboxSpec::workspace_write(workspace);
-    token_spec.backend = SandboxBackend::WindowsToken;
+    let mut spec = crate::SandboxSpec::workspace_write(workspace);
+    spec.backend = SandboxBackend::Auto;
 
     #[cfg(windows)]
     {
-        // 显式 WindowsToken：解析结果与证明后端一致 → 覆盖。
+        use super::guard::finish_mxc_run;
+        use super::guard::finish_run;
+        let ok = super::guard::start_with(true, |run_id| {
+            finish_mxc_run(
+                run_id,
+                SandboxBackend::WindowsProcessContainer,
+                ProbeVerdict {
+                    write_verified: true,
+                    read_verified: true,
+                    network_verified: true,
+                },
+            );
+            Ok(())
+        });
+        assert_eq!(ok.state, SandboxPreflightState::Completed);
+        let proof = enforcement_proof().expect("injected completed probed run issues a proof");
+        assert_eq!(proof.backend(), SandboxBackend::WindowsProcessContainer);
+
+        // Auto 在 Windows 解析为 MXC ProcessContainer → 覆盖。
         assert_eq!(
-            crate::enforcement::effective_exec_backend(&token_spec),
-            Some(SandboxBackend::WindowsToken)
+            crate::enforcement::effective_exec_backend(&spec),
+            Some(SandboxBackend::WindowsProcessContainer)
         );
-        assert!(proof.covers_exec(&token_spec));
+        assert!(proof.covers_exec(&spec));
 
-        // 后端不一致 → 不覆盖。
-        let mut redirect_spec = token_spec.clone();
-        redirect_spec.backend = SandboxBackend::WindowsRedirect;
-        assert!(!proof.covers_exec(&redirect_spec));
+        // 显式 WindowsProcessContainer → 覆盖。
+        let mut explicit = spec.clone();
+        explicit.backend = SandboxBackend::WindowsProcessContainer;
+        assert_eq!(
+            crate::enforcement::effective_exec_backend(&explicit),
+            Some(SandboxBackend::WindowsProcessContainer)
+        );
+        assert!(proof.covers_exec(&explicit));
 
-        // 解析不到隔离后端（None）→ 不覆盖。
-        let mut bare_spec = token_spec.clone();
-        bare_spec.backend = SandboxBackend::None;
-        assert_eq!(crate::enforcement::effective_exec_backend(&bare_spec), None);
-        assert!(!proof.covers_exec(&bare_spec));
+        // 非 Windows 后端 / 裸后端 → 不覆盖、不解析为有效后端。
+        for backend in [
+            SandboxBackend::LinuxBubblewrap,
+            SandboxBackend::LinuxLandlockSeccomp,
+            SandboxBackend::ProcessHardening,
+            SandboxBackend::None,
+        ] {
+            let mut wrong = spec.clone();
+            wrong.backend = backend;
+            assert_eq!(crate::enforcement::effective_exec_backend(&wrong), None);
+            assert!(!proof.covers_exec(&wrong));
+        }
+
+        // 未启用：哪怕“bundle 里写着 backend”，也绝不算在沙箱内执行。
+        assert!(!proof.covers_exec(&disabled));
+
+        // 新一轮 preflight 开始后，旧证明（含此前的克隆）对任何 spec 都不再覆盖。
+        let _ = super::guard::start_with(true, |run_id| {
+            assert!(!proof.is_current());
+            assert!(!proof.covers_exec(&spec));
+            finish_run(
+                run_id,
+                SandboxPreflightState::Failed,
+                SandboxBackend::None,
+                false,
+                false,
+            );
+            Ok(())
+        });
+        assert!(enforcement_proof().is_none());
     }
 
     #[cfg(not(windows))]
     {
-        // 非 Windows 上注入的 WindowsToken 证明不会覆盖实际解析出的其他后端。
-        assert!(!proof.covers_exec(&token_spec));
+        assert!(enforcement_proof().is_none());
+        let _ = &mut spec;
     }
-
-    // 新一轮 preflight 开始后，旧证明（含此前的克隆）对任何 spec 都不再覆盖。
-    let _ = super::guard::start_with(true, |run_id| {
-        assert!(!proof.is_current());
-        assert!(!proof.covers_exec(&token_spec));
-        finish_run(
-            run_id,
-            SandboxPreflightState::Failed,
-            SandboxBackend::None,
-            false,
-            false,
-        );
-        Ok(())
-    });
-    assert!(enforcement_proof().is_none());
 }

@@ -1,6 +1,6 @@
 # ADR-0080 Windows 执行层采用 MXC ProcessContainer，Linux/macOS 冻结
 
-- **状态**: 已采纳（未实施）· 2026-12-20（所有者指示第二阶段 Windows 优先；实施本 ADR 后改为 `已实施`）
+- **状态**: 已实施（核心；偏差、未验与残余见 §实施记录）· 2026-12-21
 - **决策日期**: 2026-12-20
 - **决策人**: 仓库所有者（本轮对话明确指示：Windows 优先落地；Linux/macOS 冻结至 release 后再安排 Linux）
 - **来源**: ADR-0079（S1–S6 研判）、审计 r2 §10 / §11、三份 MXC 研判报告
@@ -70,3 +70,38 @@ ADR-0079 完成 MXC v1.3.0 三路研判：Windows ProcessContainer 在本机实�
 - 实机 POC：[poc-report.md](../../spike/mxc/poc-report.md)
 - 审计：[sandbox-security-audit.md](../../sandbox-security-audit.md) r2 §9–§11
 - 测试交接：[sandbox-test-handoff.md](../../sandbox-test-handoff.md)
+
+## 实施记录（2026-12-21）
+
+核心落地提交：`71a34cb2`（qaqh-sandbox MXC 策略/证明/执行与旧 `win/**` 删除）、`75a7cfd3`（协议/UI 投影）、`a010f2bc`（qaqh-tools 执行层迁移）、`034679f9`（协议 `protocol_rev 13→14`），均已合入集成分支；本 ADR 随集成分支合入 `main`。`main` 未 push。
+
+### 已落地并实测
+
+- Windows `SandboxBackend` 只保留 `WindowsProcessContainer`（`Auto` 解析到它），`mxc-sdk = "=1.3.0"`、`default-features = false` 仅为 Windows target 依赖。物理删除 `qaqh-sandbox/src/win/**`、`sbx_map.rs`、`qaqh-tools/.../sbx_bypass.rs`、`redirect_guard.rs` 及旧 Windows 集成测试。生产源码中旧 `WindowsToken`/`WindowsRedirect`/TokenPlane/RedirectPlane/ProjFS 标识符为 0（协议负向测试保留旧字符串）。
+- 新 `path_policy`（严格拒绝相对/`.`/`..`/ADS/8.3/DOS 设备/`\\.\`/`\\?\GLOBALROOT` 等）、`protected_paths`（单一清单，顶层 `.git`/`.qaqh` 只读，DB/信任/会话文件与凭据目录拒绝，缺失占位）与 `mxc::policy`（唯一命名 `mxc_sdk` 的生产模块）。每次显式 `Containment::ProcessContainer(Default)`；默认网络 egress/ingress/host-loopback 全拒，`NetworkPolicy::Allow` 仅放开 egress；`UiPolicy.disable=false`、clipboard/input-injection 关闭；环境显式且不继承用户默认块；禁止 dev/permissive/audit/Allow-capture/PTY/Inherit。
+- 证明只由当前进程内、与生产同形的真实 MXC 行为探针签发（写/读正负对照 + 默认 loopback 负对照）；私有字段、无公开构造/Default/Deserialize，新增只读写/读/网络维度查询。未自检、失败、新一轮开始或真实运行错误/安全 warning 后证明失效；`status()` 改为纯读取，不再在 `Idle` 偷偷 start。`qaqh-tools::exec_admission` 的自动放行仍只消费 `enforcement_proof()` + `is_current` + `covers_exec`。
+- Windows 一次执行走 `mxc::run_blocking`，交互式 `exec_session` 走 `mxc::spawn` 管道会话（stdin/stdout/stderr、try_wait/kill/wait、有界 Drop、scratch 清理）；`stdin_supported` 与 `tty` 解耦，MXC 会话的 `tty` 如实为 false。没有 PTY/resize，`\u{3}`/interrupt 为 kill。`tty=true` 的 Windows 沙箱一次执行返回 `sandbox_tty_unsupported`，绝不裸起 ConPTY；非沙箱/显式提权 PTY 保持原路径。
+- 执行失败返回 typed、非重试工具错误（`sandbox_unavailable`/`sandbox_policy_rejected`/`sandbox_security_warning`/`sandbox_execution_failed` 等），不伪装 completed(-1)，不回退旧后端或裸跑。`qaqh-protocol::SandboxBackendView`、`qaqh-core` 映射、桌面标签/空态同步为新后端；桌面文案只在 `Completed && bool` 时称“已实测”。
+- 新增 `scripts/sandbox-b12-guard.sh` 并接入 CI 的 `sandbox-tools-baseline` job：检查旧路径/旧标识符=0、MXC 精确 pin 与 Windows-only 依赖、`mxc_sdk` 仅出现在 `mxc/policy.rs`、无禁用放宽开关/fail-open `unwrap_or(true)`。CI 顶层 env 固定 `MXC_TELEMETRY_COMPONENT_PATH=""`。
+
+### 实施偏差与残余（不得视为已满足）
+
+1. **证明缺失不自动转为“沙箱外批准”**：原始草案写的是“证明缺失/失效 → 不进入沙箱、转逐条提权审批”。落地采用更保守且不退化的语义：证明只 gates 自动放行；无证明时普通审批仍在 `SandboxSpec.enabled` 的 MXC 沙箱内执行。只有模型显式 `with_escalated_permissions=true` 并获逐条审批才用 `disabled()` 在沙箱外执行。后端/策略在实际启动时失败会返回 typed 错误，不自动改走裸跑；本阶段未实现“运行时失败自动再弹一轮沙箱外审批”。
+2. **证明未做 per-spec 形状哈希**：证明绑定当前进程、后端（`WindowsProcessContainer`）、SDK 版本与同一策略生成器；每次真实请求仍重新生成并校验完整策略。未对“任意 spec 字段变化”计算哈希并失配证明；该项作为后续契约增强保留。`SkipPermissions` 既有直接放行语义未改动（仍属用户显式选择的全局模式）。
+3. **未自动启动 preflight**：生产只有配置 RPC 触发 `preflight::start/run_blocking`；进程重启后在用户/界面触发自检前无证明，因此只会转人工审批（命令仍在沙箱内执行），不会自动放行。启动自检的产品触发点仍待定。
+4. **审批 UI/协议未扩展字段**：未新增 `PermissionRequestView.outside_sandbox` 等机器可读字段，未实现独立“本次开网”勾选项（属 ADR-0074 包 A 遗留的协议/UI 半边）。现有审批视图只显示既有 reason/consequence/风险文本。
+5. **CI 范围**：GitHub-hosted `windows-latest` 上 MXC ProcessContainer 是否可用未验证，故本阶段只新增静态守卫与遥测环境；真实 MXC 集成测试（`qaqh-sandbox --test mxc_windows`、`qaqh-tools` MXC 测试）目前有 Windows 11 26H2 实机证据，未设为 GitHub-hosted 阻塞门禁。Windows `qaqh-tools --lib` 基线红灯已消（见验证），是否恢复为 CI 阻塞门禁仍需在具备 MXC 的 runner 上验证。
+6. **桌面未编译/未跑单测**：`desktop/crates/qaqh-gpui-shell/src/sandbox_ui.rs` 的文案与 `SandboxBackendView` 匹配已做静态更新，但 GPUI 冷构建未在 8 GiB 宿主执行；真机 GUI/握手未验。
+7. **MXC 能力边界与未验项**：仅保证可写根直接子项；不接受任意嵌套保护。PTY 不支持。未验：长驻/高并发泄漏与进程树完整排空确认、重解析点/junction/硬链接/8.3/ADS 的实测逃逸、提权 token、UI 剪贴板/注入/真实桌面、DNS/公网真实外联、release 遥测实网、ProjFS×MXC（已知 #1994；本路线已删 ProjFS）。GitHub Actions Ubuntu/macOS 未在本轮新跑。
+8. **Linux/macOS 冻结**：Linux 代码/CI 基线未扩展；macOS 未动。Linux 的包 C 展开留待 release 之后另排期。
+
+### 验证摘要（Windows 11 Pro 26H2 build 26300.10253，`-j1`、非 release、`MXC_TELEMETRY_COMPONENT_PATH=""`）
+
+- `cargo check -p qaqh-sandbox -p qaqh-config -p qaqh-tools -p qaqh-engine -p qaqh-core -p qaqh-protocol`：通过。
+- `qaqh-sandbox`：`--lib` 37 passed；`--test mxc_windows` 7 passed（真实 MXC）；`--test enforcement_proof` 1 passed。
+- `qaqh-protocol`：40 unit + 6 integration passed；`PROTOCOL_REV=14`。
+- `qaqh-tools`：`--lib` 501 passed / 0 failed / 0 ignored（含真实 MXC 下 pwsh 嵌套管道测试由旧基线红转绿；`web_fetch` 旧期望 `resource_missing` 与当前严格解码的 `field_violation` 对齐后转绿）；`sandbox_pkg_a_admission` 集成 1 passed。
+- `qaqh-engine --lib tool_job::`：36 passed（仍按既有登记跳过 `settlement_failure_tests` 的既有红项）。
+- `qaqh-core --lib v3_bridge::config_account::sandbox::tests::map_report_preserves_fields_and_statuses`：1 passed。
+- `bash scripts/sandbox-b12-guard.sh`：OK。
+- 已知未跑：全 workspace 测试、`settlement_failure_tests`、desktop 编译/单测、跨平台 runner；不得把本记录解读为全仓全绿。

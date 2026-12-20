@@ -92,30 +92,36 @@ impl SandboxCapabilities {
         }
         #[cfg(target_os = "windows")]
         {
-
-            let projfs = crate::win::projfs::available();
-            let write_enforced =
-                crate::preflight::cached_write_isolation_verified().unwrap_or(false);
-            let backend = if projfs && crate::sbx_map::redirect_promoted() {
-                SandboxBackend::WindowsRedirect
-            } else {
-                SandboxBackend::WindowsToken
+            // B1/B10: booleans are derived ONLY from the live enforcement proof
+            // issued by the in-process MXC behavioral probe. Static MXC
+            // platform/probe facts never fill these fields.
+            let proof = crate::enforcement::current();
+            let (write, network, detail) = match &proof {
+                Some(proof) => (
+                    proof.write_enforced() && proof.read_enforced(),
+                    proof.network_enforced(),
+                    format!(
+                        "MXC ProcessContainer (mxc-sdk 1.3.0): write/read verified={}, network verified={} (live behavioral proof in this process)",
+                        proof.write_enforced() && proof.read_enforced(),
+                        proof.network_enforced()
+                    ),
+                ),
+                None => (
+                    false,
+                    false,
+                    "MXC ProcessContainer (mxc-sdk 1.3.0): no live behavioral proof in this process yet (fail-closed until preflight passes)".to_owned(),
+                ),
             };
             return Self {
                 platform: Platform::Windows,
-                backend,
+                backend: SandboxBackend::WindowsProcessContainer,
                 landlock: false,
                 seccomp: false,
                 bubblewrap: false,
-                filesystem_write_isolation: write_enforced,
-                network_isolation: false,
+                filesystem_write_isolation: write,
+                network_isolation: network,
                 process_hardening: true,
-                detail: format!(
-                    "sbx TokenPlane (restricted token + cap-SID DACL) filesystem writes \
-                     preflight-verified={write_enforced} (false until this process passes \
-                     preflight); network NOT enforced on token plane; ProjFS redirect \
-                     available={projfs}"
-                ),
+                detail,
             };
         }
         #[cfg(target_os = "android")]

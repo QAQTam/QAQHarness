@@ -1,10 +1,12 @@
 
 use std::io::Write;
-use std::sync::{Arc, atomic::AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::process::tool_api::ToolExecutionError;
 use crate::process::{ExecOutputStream, ExecProgressSender};
 
 #[cfg(windows)]
@@ -23,7 +25,7 @@ pub(crate) fn direct_exec(
     max_output_chars: u32,
     timeout_secs: u64,
     background_after_secs: Option<u64>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
     progress_tx: Option<ExecProgressSender>,
     tool_call_id: &str,
 ) -> ExecOutput {
@@ -40,6 +42,7 @@ pub(crate) fn direct_exec(
         None,
         "",
     )
+    .unwrap_or_else(|error| panic!("non-sandbox direct_exec must not fail: {error:?}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,12 +53,12 @@ pub(crate) fn direct_exec_sandboxed(
     max_output_chars: u32,
     timeout_secs: u64,
     background_after_secs: Option<u64>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
     progress_tx: Option<ExecProgressSender>,
     tool_call_id: &str,
     sandbox: &qaqh_sandbox::SandboxSpec,
     command_text: &str,
-) -> ExecOutput {
+) -> Result<ExecOutput, ToolExecutionError> {
     direct_exec_inner(
         argv,
         env,
@@ -79,12 +82,12 @@ fn direct_exec_inner(
     max_output_chars: u32,
     timeout_secs: u64,
     background_after_secs: Option<u64>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
     progress_tx: Option<ExecProgressSender>,
     tool_call_id: &str,
     sandbox: Option<&qaqh_sandbox::SandboxSpec>,
     #[cfg_attr(not(windows), allow(unused_variables))] command_text: &str,
-) -> ExecOutput {
+) -> Result<ExecOutput, ToolExecutionError> {
     let start_time = std::time::Instant::now();
     let display_name = if argv.len() > 1 {
         format!("{} ...", argv[0])
@@ -94,51 +97,44 @@ fn direct_exec_inner(
 
     #[cfg(windows)]
     if let Some(spec) = sandbox {
-        match qaqh_sandbox::sbx_map::resolve_windows_backend(spec) {
-            Ok(Some(_)) => {
-                return super::sbx_bypass::sbx_exec(
-                    argv,
-                    env,
-                    cwd,
-                    max_output_chars,
-                    timeout_secs,
-                    background_after_secs,
-                    cancel,
-                    progress_tx,
-                    tool_call_id,
-                    &display_name,
-                    spec,
-                    command_text,
-                );
-            }
-            Ok(None) => {}
-            Err(error) => {
-                return ExecOutput {
-                    status: "completed".to_string(),
-                    command: display_name,
-                    exit_code: Some(-1),
-                    output: format!("SANDBOX PREPARE FAILED: {error}"),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    timed_out: false,
-                    cancelled: false,
-                    process_id: None,
-                    output_omitted_bytes: 0,
-                    protocol_dropped_bytes: 0,
-                };
-            }
+        if spec.enabled {
+            // ADR-0080: every enabled Windows sandbox spec runs inside MXC
+            // ProcessContainer. There is no bare fallback and no
+            // "completed(-1)" pseudo-result for preparation failures.
+            return super::mxc_exec::run_one_shot(
+                argv,
+                env,
+                cwd,
+                max_output_chars,
+                timeout_secs,
+                background_after_secs,
+                cancel,
+                progress_tx,
+                tool_call_id,
+                &display_name,
+                spec,
+                command_text,
+            );
         }
     }
     let mut cmd = std::process::Command::new(&argv[0]);
     if argv.len() > 1 {
         cmd.args(&argv[1..]);
     }
+    #[cfg(windows)]
+    let sandbox_launch = qaqh_sandbox::SandboxLaunch {
+        // Reachable only for `!spec.enabled` / no spec: Windows MXC handles
+        // enabled specs above and never wraps a host `Command`.
+        backend: qaqh_sandbox::SandboxBackend::None,
+        request: None,
+        sbx_policy_json: None,
+    };
+    #[cfg(not(windows))]
     let sandbox_launch = match sandbox {
         Some(spec) => match qaqh_sandbox::wrap_command(&mut cmd, argv, cwd, spec) {
             Ok(launch) => launch,
             Err(error) => {
-                return ExecOutput {
+                return Ok(ExecOutput {
                     status: "completed".to_string(),
                     command: display_name,
                     exit_code: Some(-1),
@@ -151,7 +147,7 @@ fn direct_exec_inner(
                     process_id: None,
                     output_omitted_bytes: 0,
                     protocol_dropped_bytes: 0,
-                };
+                });
             }
         },
         None => qaqh_sandbox::SandboxLaunch {
@@ -198,7 +194,7 @@ fn direct_exec_inner(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            return ExecOutput {
+            return Ok(ExecOutput {
                 status: "completed".to_string(),
                 command: display_name,
                 exit_code: Some(-1),
@@ -211,7 +207,7 @@ fn direct_exec_inner(
                 process_id: None,
                 output_omitted_bytes: 0,
                 protocol_dropped_bytes: 0,
-            };
+            });
         }
     };
 
@@ -223,7 +219,7 @@ fn direct_exec_inner(
         if let Err(error) = write_result {
             let _ = child.kill();
             let _ = child.wait();
-            return ExecOutput {
+            return Ok(ExecOutput {
                 status: "completed".to_string(),
                 command: display_name,
                 exit_code: Some(-1),
@@ -236,7 +232,7 @@ fn direct_exec_inner(
                 process_id: None,
                 output_omitted_bytes: 0,
                 protocol_dropped_bytes: 0,
-            };
+            });
         }
     }
 
@@ -334,7 +330,10 @@ fn direct_exec_inner(
                 break;
             }
             None => {
-                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+                if cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+                {
 
                     crate::process::process_registry::ProcessRegistry::kill(proc_id);
                     cancelled = true;
@@ -358,7 +357,7 @@ fn direct_exec_inner(
     if timed_out {
         let info = crate::process::process_registry::ProcessRegistry::get_info(proc_id)
             .unwrap_or_else(|| serde_json::json!({}));
-        return ExecOutput {
+        return Ok(ExecOutput {
             status: "backgrounded".to_string(),
             command: display_name,
             exit_code: None,
@@ -378,7 +377,7 @@ fn direct_exec_inner(
             process_id: Some(proc_id),
             output_omitted_bytes: 0,
             protocol_dropped_bytes: 0,
-        };
+        });
     }
 
     if cancelled {
@@ -455,7 +454,7 @@ fn direct_exec_inner(
         (cleaned, false)
     };
 
-    ExecOutput {
+    Ok(ExecOutput {
         status: if cancelled {
             "cancelled".to_string()
         } else {
@@ -472,7 +471,7 @@ fn direct_exec_inner(
         process_id: Some(proc_id),
         output_omitted_bytes: 0,
         protocol_dropped_bytes: 0,
-    }
+    })
 }
 
 pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
