@@ -1,0 +1,137 @@
+[lock] acquired by pkg-a-session|D:\qaqh-wt-pkg-a-session|cargo check --locked --offline -j1 -p qaqh-engine --no-default-features|2026-12-20T22:27:22+08:00
+    Checking serde v1.0.229
+    Checking bytes v1.12.1
+    Checking tokio v1.54.1
+    Checking http v1.5.0
+    Checking futures-util v0.3.34
+    Checking http-body v1.1.0
+    Checking tokio-util v0.7.20
+    Checking indexmap v2.14.2
+    Checking h2 v0.4.20
+    Checking hyper v1.12.0
+    Checking hyper-util v0.1.21
+    Checking tower v0.5.3
+    Checking async-compression v0.4.52
+    Checking tokio-rustls v0.26.6
+    Checking http-body-util v0.1.5
+    Checking serde_urlencoded v0.7.1
+    Checking tower-http v0.6.11
+    Checking hyper-rustls v0.27.10
+    Checking tempfile v3.27.0
+    Checking reqwest v0.13.5
+    Checking windows v0.62.2
+    Checking qaqh-config v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-config)
+    Checking postcard v1.2.0
+    Checking schemars v1.2.3
+    Checking qaqh-protocol v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-protocol)
+    Checking qaqh-tool-core v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-tool-core)
+    Checking futures-executor v0.3.34
+    Checking futures v0.3.34
+    Checking qaqh-auth v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-auth)
+    Checking qaqh-skills v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-skills)
+   Compiling qaqh-engine v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-engine)
+    Checking qaqh-llm v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-llm)
+    Checking qaqh-tools v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-tools)
+warning: unused import: `crate::workspace::a2ui::tool::A2uiTool`
+  --> crates\qaqh-tools\src\workspace\v2.rs:20:5
+   |
+20 | use crate::workspace::a2ui::tool::A2uiTool;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\qaqh-tools\src\workspace\v2.rs:530:13
+    |
+530 |     let mut tools = vec![
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `Covered` is never constructed
+  --> crates\qaqh-tools\src\permission\exec_admission.rs:54:5
+   |
+51 | enum ProofCoverage {
+   |      ------------- variant in this enum
+...
+54 |     Covered,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `qaqh-tools` (lib) generated 3 warnings (run `cargo fix --lib -p qaqh-tools` to apply 2 suggestions)
+    Checking qaqh-session v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-session)
+    Checking qaqh-subagent v27.0.0-rc.1 (D:\qaqh-wt-pkg-a-session\core\crates\qaqh-subagent)
+warning: unused imports: `OS_INFO` and `TOOLS_INFO`
+ --> crates\qaqh-engine\src\session_agent\prompt.rs:5:28
+  |
+5 | use crate::agent::prompt::{OS_INFO, TOOLS_INFO};
+  |                            ^^^^^^^  ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates\qaqh-engine\src\tool_hosts.rs:43:17
+   |
+43 |         let mut tools: Vec<qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool> = Vec::new();
+   |             ----^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `slot` is never used
+  --> crates\qaqh-engine\src\session_agent\prompt.rs:49:8
+   |
+20 | impl PromptTier {
+   | --------------- method in this implementation
+...
+49 |     fn slot(self) -> &'static str {
+   |        ^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `SHELL_DEFAULT_COLS` is never used
+ --> crates\qaqh-engine\src\shell\mod.rs:5:11
+  |
+5 | pub const SHELL_DEFAULT_COLS: u16 = 100;
+  |           ^^^^^^^^^^^^^^^^^^
+
+warning: constant `SHELL_DEFAULT_ROWS` is never used
+ --> crates\qaqh-engine\src\shell\mod.rs:6:11
+  |
+6 | pub const SHELL_DEFAULT_ROWS: u16 = 24;
+  |           ^^^^^^^^^^^^^^^^^^
+
+warning: constant `SHELL_REPLAY_CAP` is never used
+ --> crates\qaqh-engine\src\shell\mod.rs:8:11
+  |
+8 | pub const SHELL_REPLAY_CAP: usize = 256 * 1024;
+  |           ^^^^^^^^^^^^^^^^
+
+warning: fields `subagent`, `task`, and `goal` are never read
+  --> crates\qaqh-engine\src\tool_hosts.rs:14:9
+   |
+13 | pub(crate) struct SessionToolHosts {
+   |                   ---------------- fields in this struct
+14 |     pub subagent: Arc<dyn qaqh_subagent::SubagentHost>,
+   |         ^^^^^^^^
+15 |     pub task: Arc<dyn qaqh_subagent::TaskBoardHost>,
+   |         ^^^^
+16 |     pub goal: Arc<dyn qaqh_subagent::goal::GoalHost>,
+   |         ^^^^
+
+warning: field `exec_sessions` is never read
+   --> crates\qaqh-engine\src\tool_job.rs:128:16
+    |
+121 | pub struct WorkspaceToolPort {
+    |            ----------------- field in this struct
+...
+128 |     pub(crate) exec_sessions: Arc<ExecSessionManager>,
+    |                ^^^^^^^^^^^^^
+
+warning: `qaqh-engine` (lib) generated 8 warnings (run `cargo fix --lib -p qaqh-engine` to apply 2 suggestions)
+    Finished `dev` profile [unoptimized + partial debuginfo] target(s) in 1m 50s
+[lock] command exit=0, elapsed=111s

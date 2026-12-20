@@ -1,0 +1,184 @@
+[lock] acquired by pkg-a-session|D:\qaqh-wt-pkg-a-session|bash ../.scratch/run-red.sh|2026-12-20T22:20:38+08:00
+==================== escalated_grant_for_one_prefix_does_not_approve_another_prefix_or_non_escalated ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.29s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::escalated_grant_for_one_prefix_does_not_approve_another_prefix_or_non_escalated ... 
+thread 'tool_job::session_grant_tests::escalated_grant_for_one_prefix_does_not_approve_another_prefix_or_non_escalated' (4776) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:199:5:
+A-5: a different escalated prefix must still require approval
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::escalated_grant_for_one_prefix_does_not_approve_another_prefix_or_non_escalated --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== exec_prefix_grant_matches_only_same_prefix_plain_extensions_and_same_shell ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.19s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::exec_prefix_grant_matches_only_same_prefix_plain_extensions_and_same_shell ... 
+thread 'tool_job::session_grant_tests::exec_prefix_grant_matches_only_same_prefix_plain_extensions_and_same_shell' (15468) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:235:5:
+A-5: another prefix must still require approval
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::exec_prefix_grant_matches_only_same_prefix_plain_extensions_and_same_shell --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== sensitive_or_high_risk_commands_never_ride_on_an_exec_prefix_grant ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.18s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::sensitive_or_high_risk_commands_never_ride_on_an_exec_prefix_grant ... 
+thread 'tool_job::session_grant_tests::sensitive_or_high_risk_commands_never_ride_on_an_exec_prefix_grant' (14576) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:279:5:
+A1 sensitive-path hit must require a fresh approval even under a matching prefix
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::sensitive_or_high_risk_commands_never_ride_on_an_exec_prefix_grant --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== write_session_grant_covers_only_the_approved_concrete_path ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.19s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::write_session_grant_covers_only_the_approved_concrete_path ... 
+thread 'tool_job::session_grant_tests::write_session_grant_covers_only_the_approved_concrete_path' (11936) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:321:5:
+A-5: writing another unrelated external directory must still require approval
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::write_session_grant_covers_only_the_approved_concrete_path --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== net_is_never_session_approved ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.22s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::net_is_never_session_approved ... 
+thread 'tool_job::session_grant_tests::net_is_never_session_approved' (2412) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:360:5:
+B7: without an explicit network option, Net must stay Once-only (fail-closed)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::net_is_never_session_approved --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== mcp_call_session_approval_remains_scoped_to_one_server ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.18s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::mcp_call_session_approval_remains_scoped_to_one_server ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out; finished in 0.10s
+---- exit=0
+==================== session_approval_never_trusts_or_persists_self_managed_paths ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.19s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::session_approval_never_trusts_or_persists_self_managed_paths ... 
+thread 'tool_job::session_grant_tests::session_approval_never_trusts_or_persists_self_managed_paths' (13396) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:556:5:
+A-5: self-managed paths must never enter trusted_dirs: {"\\\\?\\C:\\Users\\QAQTam\\AppData\\Local\\Temp\\.tmp6OhPrl\\data-root\\workspace\\sessions\\SES-PROBE", "\\\\?\\C:\\Users\\QAQTam\\AppData\\Local\\Temp\\.tmp6OhPrl\\data-root"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::session_approval_never_trusts_or_persists_self_managed_paths --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== persistent_approval_never_trusts_or_persists_self_managed_paths ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.23s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::persistent_approval_never_trusts_or_persists_self_managed_paths ... 
+thread 'tool_job::session_grant_tests::persistent_approval_never_trusts_or_persists_self_managed_paths' (15392) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:603:5:
+A-5: self-managed paths must never enter trusted_dirs: {"\\\\?\\C:\\Users\\QAQTam\\AppData\\Local\\Temp\\.tmpGksqy1\\data-root", "C:\\Users\\QAQTam\\AppData\\Local\\Temp\\.tmpGksqy1\\ws", "\\\\?\\C:\\Users\\QAQTam\\AppData\\Local\\Temp\\.tmpGksqy1\\data-root\\workspace\\sessions\\SES-PROBE"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::persistent_approval_never_trusts_or_persists_self_managed_paths --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== direct_child_of_self_managed_parent_is_not_trusted_through_its_parent ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.18s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::direct_child_of_self_managed_parent_is_not_trusted_through_its_parent ... 
+thread 'tool_job::session_grant_tests::direct_child_of_self_managed_parent_is_not_trusted_through_its_parent' (14872) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:642:5:
+a parent directory that contains protected subpaths must not be trusted: {"\\\\?\\C:\\Users\\QAQTam\\AppData\\Local\\Temp\\.tmp6P7xwU\\data-root"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::direct_child_of_self_managed_parent_is_not_trusted_through_its_parent --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== approval_paths_in_skill_directories_never_enter_trust_or_persist ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.19s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::approval_paths_in_skill_directories_never_enter_trust_or_persist ... 
+thread 'tool_job::session_grant_tests::approval_paths_in_skill_directories_never_enter_trust_or_persist' (16640) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:678:9:
+A-5: skill instruction paths must never enter trusted_dirs: {"\\\\?\\C:\\Users\\QAQTam\\.claude\\skills\\qaqh-session-grant-probe"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::approval_paths_in_skill_directories_never_enter_trust_or_persist --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== ordinary_external_path_keeps_folder_trust_and_persistent_store_semantics ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.18s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::ordinary_external_path_keeps_folder_trust_and_persistent_store_semantics ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out; finished in 0.08s
+---- exit=0
+==================== session_write_approval_still_requires_approval_for_unrelated_external_dir ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.33s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::session_write_approval_still_requires_approval_for_unrelated_external_dir ... 
+thread 'tool_job::session_grant_tests::session_write_approval_still_requires_approval_for_unrelated_external_dir' (17400) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:800:5:
+A-5: another unrelated external directory must still require approval
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::session_write_approval_still_requires_approval_for_unrelated_external_dir --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== once_approved_non_escalated_exec_keeps_network_deny_and_sandbox_enabled ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.68s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::once_approved_non_escalated_exec_keeps_network_deny_and_sandbox_enabled ... 
+thread 'tool_job::session_grant_tests::once_approved_non_escalated_exec_keeps_network_deny_and_sandbox_enabled' (15304) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:944:5:
+assertion `left == right` failed: A-5: approving a non-escalated command must not open network for that call
+  left: Allow
+ right: Deny
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::once_approved_non_escalated_exec_keeps_network_deny_and_sandbox_enabled --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+==================== session_approved_non_escalated_exec_keeps_network_deny ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.43s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::session_approved_non_escalated_exec_keeps_network_deny ... 
+thread 'tool_job::session_grant_tests::session_approved_non_escalated_exec_keeps_network_deny' (6340) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:973:5:
+assertion `left == right` failed: A-5: a session approval for a non-escalated command must not open network
+  left: Allow
+ right: Deny
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+thread 'tool_job::session_grant_tests::session_approved_non_escalated_exec_keeps_network_deny' (6340) has overflowed its stack
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::session_approved_non_escalated_exec_keeps_network_deny --nocapture --test-threads=1` (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)
+---- exit=-1073741819
+==================== escalated_once_approval_still_uses_disabled_sandbox_for_that_call_only ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.59s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::escalated_once_approval_still_uses_disabled_sandbox_for_that_call_only ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out; finished in 0.13s
+---- exit=0
+==================== escalated_session_approval_is_scoped_to_its_prefix_and_uses_disabled_spec_only_then ====================
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1.31s
+     Running unittests src\lib.rs (D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe)
+running 1 test
+test tool_job::session_grant_tests::escalated_session_approval_is_scoped_to_its_prefix_and_uses_disabled_spec_only_then ... 
+thread 'tool_job::session_grant_tests::escalated_session_approval_is_scoped_to_its_prefix_and_uses_disabled_spec_only_then' (13680) panicked at crates\qaqh-engine\src\tool_job\session_grant_tests.rs:1031:5:
+A-5: another escalated prefix must not execute under the session grant
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p qaqh-engine --lib`
+Caused by:
+  process didn't exit successfully: `D:/QAQHarness/core/target\debug\build\qaqh-engine/3055628da74c6d2b\out\qaqh_engine-3055628da74c6d2b.exe tool_job::session_grant_tests::escalated_session_approval_is_scoped_to_its_prefix_and_uses_disabled_spec_only_then --nocapture --test-threads=1` (exit code: 0xe06d7363)
+---- exit=-529697949
+[lock] command exit=0, elapsed=27s

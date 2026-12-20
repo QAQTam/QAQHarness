@@ -450,37 +450,38 @@ impl SessionLoop {
             PermissionGrantScope::Session | PermissionGrantScope::Persistent
         ) {
             self.port.grant_session_approval(details, input);
-            let workspace_root = qaqh_tools::workspace::resolve_target_path(self.current_cwd());
-            for path_str in &details.paths {
-                let resolved =
-                    qaqh_tools::workspace::resolve_target_path(std::path::PathBuf::from(path_str));
-                if !resolved.starts_with(&workspace_root) {
-                    let dir_to_trust = if resolved.is_dir() {
-                        resolved
-                    } else {
-                        resolved
-                            .parent()
-                            .map(std::path::Path::to_path_buf)
-                            .unwrap_or(resolved)
-                    };
-                    self.port.trust_dir(dir_to_trust.clone());
-                    if effective_scope == PermissionGrantScope::Persistent
-                        && let Some(store) = self.port.trusted_store.get().cloned().flatten()
-                    {
-                        let trusted = dir_to_trust.clone();
-                        tokio::task::spawn_blocking(move || store.trust(&trusted))
-                            .await
-                            .expect("trust_folder blocking task must not panic")
-                            .unwrap_or_else(|error| {
-                                log::warn!("[permission] persistent trust write failed: {error}")
-                            });
-                    }
-                }
+        }
+        // B7 / P0-9：审批信任根先经 B4 过滤（自管理 / skill 路径及其祖先目录永不进入
+        // trusted_dirs、writable_roots 或持久化信任库）。规划是纯函数：
+        // `crate::tool_job::plan_approval_trust`（见 tool_job/approval_trust.rs）。
+        let cwd = self.current_cwd();
+        let workspace_root = qaqh_tools::workspace::resolve_target_path(cwd.clone());
+        let trust_plan = crate::tool_job::plan_approval_trust(
+            &details.paths,
+            &workspace_root,
+            &cwd,
+            effective_scope,
+            answer.trust_folder,
+        );
+        for dir in &trust_plan.session_dirs {
+            self.port.trust_dir(dir.clone());
+        }
+        if let Some(store) = self.port.trusted_store.get().cloned().flatten() {
+            for dir in &trust_plan.persistent_dirs {
+                let trusted = dir.clone();
+                let store = std::sync::Arc::clone(&store);
+                tokio::task::spawn_blocking(move || store.trust(&trusted))
+                    .await
+                    .expect("trust_folder blocking task must not panic")
+                    .unwrap_or_else(|error| {
+                        log::warn!("[permission] persistent trust write failed: {error}")
+                    });
             }
         }
+        if let Some(cwd_dir) = &trust_plan.cwd_dir {
+            self.port.trust_dir(cwd_dir.clone());
+        }
         if answer.trust_folder || effective_scope == PermissionGrantScope::Persistent {
-            let cwd = self.current_cwd();
-            self.port.trust_dir(cwd);
             if let Some(hooks) = self.hooks_ref() {
                 hooks.trust_project();
             }
@@ -675,4 +676,3 @@ impl SessionLoop {
         }
     }
 }
-
