@@ -45,3 +45,8 @@
   3. `workspace::v2::tests::web_fetch_declares_network_host_and_fails_closed_on_bad_args` —— 既有实现/测试漂移（非沙箱）：缺 `url` 时实现返回 `field_violation`，测试期望 `resource_missing`。未修、未判定哪边是预期；不属本次审计范围，交后续小修。
 - 另：`workspace::a2ui::tests::bundled_qaqh_a2ui_skill_example_compiles_cleanly` 在 Windows CRLF 检出下失败（SKILL.md 被 `text=auto` 检出为 CRLF，测试按 LF 查 ```` ```json\n ````）。**已在 PR-0 修复**（`9a48539a`：先归一化 `\r\n`→`\n` 再解析围栏，断言不变）；红→绿已实测。
 - Linux `linux_sandbox` 集成与 `qaqh-tools --lib` on ubuntu：本机无 Linux 环境，交 ubuntu-latest CI 首跑确认。
+
+## 第二阶段 Windows MXC 复验（2026-12-21，ADR-0080）
+
+- Windows 11 Pro 26H2 build 26300.10253 上，`qaqh-tools --lib` 在 MXC 后端下 **501 passed / 0 failed / 0 ignored**（`--test-threads=1`，约 66s）；`qaqh-sandbox --lib` **37 passed**，`qaqh-sandbox --test mxc_windows` **7 passed**（真实 MXC），`enforcement_proof` **1 passed**。原先的 `pwsh_captured_utf8_child_output_survives_oem_host` 失败随受令牌/ProjFS 后端删除而转绿；`web_fetch` 用例中缺 `url` 的旧期望 `resource_missing` 与当前严格参数解码的 `field_violation` 对齐（同测试同时断言 `ErrorDetail::FieldViolation`），不再是红灯。
+- 已在 `sandbox-tools-baseline` job 增加 `scripts/sandbox-b12-guard.sh`（B12 静态守卫）与全 workflow `MXC_TELEMETRY_COMPONENT_PATH=""`。**尚未恢复 Windows `qaqh-tools --lib` 阻塞门禁**：GitHub-hosted `windows-latest` 是否具备 MXC ProcessContainer 所需 Windows 11 24H2+/PSEC 能力尚未验证；真实 MXC 测试目前以本机 Windows 11 26H2 证据为准，待具备 MXC 的 runner 验证后再按本 ADR 决策 4 接入。不得把 Linux CI 通过表述为 Windows MXC CI 已验证。

@@ -108,7 +108,7 @@
 | [0077](0077-acl-ledger-recycle-policy.md) | **ACL ledger 回收策略：接线而非删除**：`revoke_ace` / `restore_dacl_from_sddl` 与 ledger 读路径接成生产路径；ledger 原子写入且设上限、写入失败即授权失败；会话结束与启动自愈按 ledger 回收 ACE；已知红灯测试必须修真绿 | 已被 ADR-0080 取代（未实施，不执行）· 2026-12-20 |
 | [0078](0078-sandbox-tools-ci-baseline.md) | **沙箱与工具 CI 基线闸门**：新增 `sandbox-tools-baseline` job（ubuntu-latest + windows-latest），跑 `qaqh-sandbox` / `qaqh-tools` 单元测试；ubuntu 安装 bubblewrap 后追加 `linux_sandbox` 集成；失败即阻断，禁止 `continue-on-error` / `#[ignore]` 掩盖；Windows L3 由包 B/D 后续接入 | 已采纳（未实施）· 2026-12-20（PR-0） |
 | [0079](0079-mxc-windows-execution-layer-conditional-proposal.md) | **MXC 作为 Windows 执行层：有条件的采纳提议（S1–S6 研判）**：v1.3.0 ProcessContainer 本机实测可跑、核心隔离生效；但 #1822 嵌套 ro/deny 可被改名祖先绕过、无强制执行回执、无 overlay、UI 默认与工具冲突、release 遥测等；建议优先 MXC、暂不启动自研 AppContainer，待所有者裁决与补证；Linux 保持自研 | 已采纳（未实施）· 2026-12-20（三路研判完成；由 ADR-0080 落地） |
-| [0080](0080-windows-mxc-execution-layer-and-linux-freeze.md) | **Windows 执行层采用 MXC ProcessContainer，Linux/macOS 冻结**：Windows 唯一后端为 `mxc-sdk =1.3.0`（仅 ProcessContainer、进程内 Rust SDK、管道会话）；接受顶层 `.git`/`.qaqh` 只读与顶层文件拒绝、失去 ProjFS 回滚、`UiPolicy.disable=false`、遥测空路径；旧 Windows 后端同一窗口删除；Linux/macOS 本阶段冻结 | 已采纳（未实施）· 2026-12-20（所有者指示第二阶段 Windows 优先） |
+| [0080](0080-windows-mxc-execution-layer-and-linux-freeze.md) | **Windows 执行层采用 MXC ProcessContainer，Linux/macOS 冻结**：Windows 唯一后端为 `mxc-sdk =1.3.0`（仅 ProcessContainer、进程内 Rust SDK、管道会话）；接受顶层 `.git`/`.qaqh` 只读与顶层文件拒绝、失去 ProjFS 回滚、`UiPolicy.disable=false`、遥测空路径；旧 Windows 后端同一窗口删除；Linux/macOS 本阶段冻结 | 已实施（核心；偏差/未验见 §实施记录）· 2026-12-21（所有者指示第二阶段 Windows 优先；Windows MXC 已落地，GitHub runner/审批 UI 等残余未验） |
 
 ## 阅读顺序
 

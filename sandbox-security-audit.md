@@ -392,3 +392,9 @@ P0-5 的 `policy.rs` / `redirect.rs` 部分、P0-6 的 `:676-772`、P0-8 的 `pr
 - 第一阶段 PR-0、包 A 与三路 MXC 研判已合入 `main` 并清理全部旧 worktree（`main` 未 push）。随后所有者指示：**第二阶段优先确保 Windows 落地；Linux/macOS 冻结，Linux 待 release 后另排期。**
 - 据此新增 [ADR-0080](../docs/adr/0080-windows-mxc-execution-layer-and-linux-freeze.md)（状态：`已采纳（未实施）`）：Windows 唯一执行层为 MXC ProcessContainer（`mxc-sdk =1.3.0`，进程内 Rust SDK、管道会话）；ADR-0076 / ADR-0077 被取代，ADR-0079 保留为研判证据。接受 ADR-0079 的 B4 顶层形态、无 ProjFS 回滚、`UiPolicy.disable=false` 与遥测空路径等取舍；Linux/macOS 本阶段仅冻结，不做扩展。
 - 本阶段完成判据、MXC 证明自检义务与旧 Windows 后端删除清单见 ADR-0080；实施完成前不得声称 Windows 沙箱已按 MXC 落地。
+
+### 11.9 第二阶段 Windows MXC 落地（2026-12-21）
+
+- ADR-0080 的核心实现已落地并合入集成分支：Windows 唯一后端切到 MXC ProcessContainer，真实行为探针签发 `EnforcementProof`，旧 `win/**`/ProjFS/Token 后端与 `qaqh-tools` 旧执行实现物理删除，协议/桌面后端词表与文案同步，`protocol_rev` 13→14，新增 `scripts/sandbox-b12-guard.sh`。
+- 验证：`qaqh-sandbox` lib 37 + MXC 实机集成 7 + proof 1；`qaqh-tools` lib 501 passed / 0 ignored（旧 pwsh 红转绿，web_fetch 期望与严格解码对齐）；`qaqh-engine` `tool_job::` 36（跳过既有 settlement 红）；`qaqh-core` sandbox 映射 1；`qaqh-protocol` 40+6。未跑全 workspace、desktop 编译、既有 settlement 红、真实 GUI/长驻边界。
+- 偏差与未验详见 ADR-0080 §实施记录（特别是：无证明不自动转沙箱外审批；未做 per-spec 证明哈希；未自动启动 preflight；审批 UI 字段/一次性开网未扩展；GitHub-hosted Windows runner 的 MXC 能力未验证，真实 MXC 测试暂未设为 CI 阻塞门禁）。Linux/macOS 仍冻结，Linux 包 C 待 release 后另排期。
