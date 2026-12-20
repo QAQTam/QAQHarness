@@ -22,6 +22,7 @@ pub mod sandbox_ui;
 pub mod settings_ui;
 pub mod shell_panel;
 pub mod sidebar;
+pub mod splash_ui;
 mod store_cache;
 pub mod titlebar;
 pub mod tools_grid_ui;

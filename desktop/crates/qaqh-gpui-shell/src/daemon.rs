@@ -212,6 +212,8 @@ pub struct DaemonStore {
     pub hooks: crate::hooks_state::HooksWorkbench,
     /// 沙箱环境分步自检状态(渲染在 sandbox_ui)。
     pub sandbox: crate::sandbox_ui::SandboxPreflightState,
+    /// 窗口内开屏覆层状态(渲染在 splash_ui,就绪退场后卸载)。
+    pub splash: crate::splash_ui::SplashState,
     pub requests: UnboundedSender<BridgeRequest>,
 }
 
@@ -358,6 +360,7 @@ impl DaemonStore {
             mcp: crate::mcp_state::McpWorkbench::default(),
             hooks: crate::hooks_state::HooksWorkbench::default(),
             sandbox: crate::sandbox_ui::SandboxPreflightState::default(),
+            splash: crate::splash_ui::SplashState::default(),
             requests,
         }
     }
@@ -623,6 +626,7 @@ impl DaemonStore {
                     qaqh_gpui_wire::bridge::ConnectionState::Ready { .. }
                 );
                 self.connection = state;
+                self.splash.on_connection(&self.connection);
                 if ready {
                     self.shell_error = None;
                     self.refresh_accounts();
@@ -821,6 +825,7 @@ impl DaemonStore {
                 crate::desktop::roster_notifications(&self.sessions, &rows, cx);
                 self.sessions = rows;
                 self.summaries = value;
+                self.splash.mark_sessions_ready();
                 for store in &self.stores {
                     let id = store.read(cx).session_id.clone();
                     if let Some(row) = self.sessions.iter().find(|row| row.id == id) {
@@ -857,6 +862,7 @@ impl DaemonStore {
             }
             BridgeMsg::Workspaces(entries) => {
                 self.workspaces = entries;
+                self.splash.mark_workspaces_ready();
                 cx.notify();
             }
             BridgeMsg::Transcript(page) => self.on_transcript(*page, cx),

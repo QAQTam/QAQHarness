@@ -829,6 +829,7 @@ impl Render for DaemonStore {
                     t,
                 )
             }))
+            .children(crate::splash_ui::render(self, window, cx, &t))
     }
 }
 
