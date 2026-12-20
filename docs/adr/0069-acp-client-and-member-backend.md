@@ -112,3 +112,13 @@
 - 启动栏 `pages.rs` 仅对 `model_popover` / `effort_popover` / `tools_popover` 做了条件隐藏；
   会话内 `composer.rs` 按 `store.backend` 分流，但「外部 Agent 托管」胶囊在会话底栏的最终视觉未做截图验收。
 - `pets/Cargo.lock` 与 `core/.cargo/config.toml` 原本在工作区已有未提交改动（非本轮），本轮未触碰还原。
+
+### 追加修订（2026-12-18）：Windows 实机缺陷修复
+
+- **状态**: 已修复（精准单测全绿；真实 GPUI 窗口与 `agy acp` 全链路仍未实测）。
+- 用户在本机验收时发现三处故障，均落在上述「未验范围」内：
+  1. Windows 下 `resolve_command` 只做 `dir.join(command)` 精确匹配，而 `agy` 实际安装为 `%LOCALAPPDATA%\agy\bin\agy.exe`，导致内置预设恒为 `AcpAvailability::NotFound`、引擎选项禁用、页面表现为不可用。修复：按 `PATHEXT` 追加扩展名探测，并把 Windows 用户目录纳入搜索路径，`expand_home` 支持 `%VAR%` 展开。
+  2. `acp_settings_ui::form_view` 在每次渲染时调用 `sync_inputs`；`InputState::set_value` 会覆盖用户刚输入的文字、重置光标并无条件 `notify`，导致 ACP 表单输入框完全无法打字。修复：同步只保留在打开表单的按钮回调中，并加源码门禁反证测试。
+  3. Agent 宿主机出现 `-1073741502 / 0xC0000142 STATUS_DLL_INIT_FAILED`：env 白名单与 login/non-login spawn 路径一致、最小环境手动复现成功、稍后自行恢复，判定为瞬时宿主资源压力，非仓库代码缺陷，不落补丁。
+- **验证范围**：`qaqh-core --features desktop --lib acp_client -- --skip fake_acp_worker_end_to_end_turn_lifecycle` 22/22；`qaqh-gpui-shell --lib -- --skip daemon_sync::tests --skip store_cache::tests` 10/10；`cargo check -p qaqh-core --lib` 与 `-p qaqh-gpui-shell` 通过。
+- **未验范围**：GPUI 窗口内真实点击「重新扫描 → 测试握手 → 创建 ACP 会话」仍未做（本环境 headless 无法 `open_window`）；`fake_acp_worker_end_to_end_turn_lifecycle` 在本机 Windows 栈溢出，属预存平台问题，本轮未处理。

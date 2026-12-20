@@ -349,9 +349,8 @@ fn form_view(
 ) -> AnyElement {
     let creating = daemon.acp_settings.creating;
     let enabled = daemon.acp_settings.enabled;
-    daemon
-        .acp_settings
-        .sync_inputs(window, cx);
+    // 渲染期禁止把草稿回写进输入框：set_value 会覆盖用户刚输入的文字并重置光标，
+    // 且无条件 notify 会驱动重复重绘。同步只在打开表单的按钮回调里做。
 
     let id_input = text_field(daemon, window, cx, FormField::Id, "Agent ID（slug，如 my-acp）", creating, t);
     let name_input = text_field(daemon, window, cx, FormField::Name, "展示名称", true, t);
@@ -576,4 +575,23 @@ pub fn render(
     }
 
     body
+}
+
+#[cfg(test)]
+mod tests {
+    /// 红→绿反证：旧 `form_view` 每次渲染都调用 `sync_inputs`，把用户输入的文字
+    /// 用旧草稿覆盖（且 `InputState::set_value` 无条件 notify），必红；移除后变绿。
+    #[test]
+    fn form_view_never_syncs_inputs_during_render() {
+        let source = include_str!("acp_settings_ui.rs");
+        let body = source
+            .split_once("fn form_view(")
+            .and_then(|(_, rest)| rest.split_once("\npub fn render("))
+            .map(|(body, _)| body)
+            .expect("form_view source");
+        assert!(
+            !body.contains("sync_inputs"),
+            "form_view renders every frame; sync_inputs would overwrite user-typed text"
+        );
+    }
 }

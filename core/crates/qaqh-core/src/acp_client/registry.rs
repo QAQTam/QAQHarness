@@ -84,7 +84,7 @@ pub(crate) fn resolve_command(command: &str, extra_search_paths: &[String]) -> O
     }
     let path = Path::new(command);
     if path.is_absolute() || command.contains('/') || command.contains('\\') {
-        return is_executable_file(path).then(|| path.to_path_buf());
+        return resolve_candidate(path, command);
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(search) = std::env::var_os("PATH") {
@@ -98,8 +98,38 @@ pub(crate) fn resolve_command(command: &str, extra_search_paths: &[String]) -> O
         }
     }
     dirs.into_iter()
-        .map(|dir| dir.join(command))
-        .find(|candidate| is_executable_file(candidate))
+        .find_map(|dir| resolve_candidate(&dir.join(command), command))
+}
+
+/// Windows 的 `Command::new("agy")` 会按 `PATHEXT` 解析到 `agy.exe`；手动探测必须
+/// 复刻同一语义，否则内置预设在 Windows 上永远显示「未检测到」。
+fn resolve_candidate(candidate: &Path, command: &str) -> Option<PathBuf> {
+    if is_executable_file(candidate) {
+        return Some(candidate.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        if Path::new(command).extension().is_none() {
+            let base = candidate.to_string_lossy();
+            for extension in pathext_extensions() {
+                let with_extension = PathBuf::from(format!("{base}{extension}"));
+                if is_executable_file(&with_extension) {
+                    return Some(with_extension);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn pathext_extensions() -> Vec<String> {
+    let pathext = std::env::var_os("PATHEXT")
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".into());
+    std::env::split_paths(&pathext)
+        .map(|extension| extension.to_string_lossy().trim().to_string())
+        .filter(|extension| !extension.is_empty())
+        .collect()
 }
 
 fn well_known_bin_dirs() -> Vec<PathBuf> {
@@ -114,6 +144,22 @@ fn well_known_bin_dirs() -> Vec<PathBuf> {
     {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
     }
+    #[cfg(windows)]
+    {
+        // `agy` 官方安装器落在 `%LOCALAPPDATA%\agy\bin`，HOME 下找不到。
+        for key in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+            if let Some(root) = std::env::var_os(key).filter(|root| !root.is_empty()) {
+                let root = PathBuf::from(root);
+                dirs.push(root.join("agy").join("bin"));
+                dirs.push(root.join("bin"));
+                dirs.push(root.join(".cargo").join("bin"));
+                dirs.push(root.join(".bun").join("bin"));
+            }
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+    }
     dirs.push(PathBuf::from("/usr/local/bin"));
     dirs.push(PathBuf::from("/usr/bin"));
     dirs
@@ -125,6 +171,17 @@ fn expand_home(input: &str) -> PathBuf {
         && let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty())
     {
         return PathBuf::from(home).join(rest);
+    }
+    #[cfg(windows)]
+    {
+        // 配置与 PATH 中常见未展开的 `%LOCALAPPDATA%\agy\bin` 字面量。
+        if let Some(end) = trimmed.strip_prefix('%').and_then(|rest| rest.find('%')) {
+            let key = &trimmed[1..end + 1];
+            if let Some(root) = std::env::var_os(key).filter(|root| !root.is_empty()) {
+                let tail = trimmed[end + 2..].trim_start_matches(|c| c == '\\' || c == '/');
+                return PathBuf::from(root).join(tail);
+            }
+        }
     }
     PathBuf::from(trimmed)
 }
@@ -223,5 +280,35 @@ mod tests {
         let resolved = resolve_command(script.to_string_lossy().as_ref(), &[]);
         assert_eq!(resolved.as_deref(), Some(script.as_path()));
         assert!(resolve_command(dir.path().to_string_lossy().as_ref(), &[]).is_none());
+    }
+
+    /// 红→绿反证：旧实现只做 `dir.join("agy")` 精确匹配，Windows 上只有 `agy.exe`
+    /// 时必红；按 PATHEXT 探测后变绿。
+    #[cfg(windows)]
+    #[test]
+    fn resolves_windows_pathext_executable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("fake-acp.exe");
+        std::fs::write(&exe, b"MZ").expect("write");
+        let extra = vec![dir.path().to_string_lossy().into_owned()];
+        let resolved = resolve_command("fake-acp", &extra).expect("resolved");
+        // PATHEXT 是大写，解析出的文件名可能是 `fake-acp.EXE`；Windows 文件系统大小写不敏感。
+        assert!(resolved.is_file(), "not a file: {resolved:?}");
+        assert!(
+            resolved
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("fake-acp.exe")),
+            "unexpected resolution: {resolved:?}"
+        );
+    }
+
+    /// 红→绿反证：旧 `expand_home` 不认 Windows `%VAR%`，配置里的
+    /// `%LOCALAPPDATA%\agy\bin` 被当成字面量路径，必红。
+    #[cfg(windows)]
+    #[test]
+    fn expands_windows_percent_variable_in_extra_search_paths() {
+        let root = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA");
+        let expanded = expand_home("%LOCALAPPDATA%\\agy\\bin");
+        assert_eq!(expanded, PathBuf::from(root).join("agy").join("bin"));
     }
 }
