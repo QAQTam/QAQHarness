@@ -146,6 +146,9 @@ jobs:
         with:
           workspaces: core
 
+      - name: Sandbox B12 static guard (Windows MXC)
+        run: bash ../scripts/sandbox-b12-guard.sh
+
       - name: qaqh-sandbox unit tests
         run: cargo test --locked -j2 -p qaqh-sandbox --lib -- --test-threads=1
 
