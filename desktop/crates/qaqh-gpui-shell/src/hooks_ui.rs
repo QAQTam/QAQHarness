@@ -526,7 +526,7 @@ fn event_card(
 
     if editing_here {
         if let Some(draft) = &wb.draft {
-            card_div = card_div.child(draft_form(draft, window, cx, t));
+            card_div = card_div.child(draft_form(draft, daemon.requests.clone(), window, cx, t));
         }
     }
 
@@ -644,12 +644,12 @@ fn handler_row(
 
 fn draft_form(
     draft: &HookDraft,
+    tx: futures::channel::mpsc::UnboundedSender<qaqh_gpui_wire::bridge::BridgeRequest>,
     _window: &mut Window,
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> Div {
     let meta = event_meta(draft.event);
-    let tx = cx.entity().read(cx).requests.clone();
     let entity_async = cx.entity();
     let entity_block = cx.entity();
 
