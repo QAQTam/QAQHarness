@@ -185,13 +185,7 @@ impl OwnerPump {
             .output_text
             .as_ref()
             .filter(|text| text.len() > TOOL_OUTPUT_INLINE_MAX_BYTES)
-            .map(|text| {
-                use sha2::Digest as _;
-                (
-                    hex::encode(sha2::Sha256::digest(text.as_bytes())),
-                    text.clone(),
-                )
-            });
+            .map(|text| (qaqh_config::sha256_hex(text.as_bytes()), text.clone()));
         let (output_text, output_content_id) = match &externalized {
             Some((content_id, _)) => (None, Some(content_id.clone())),
             None => (settlement.output_text.clone(), None),

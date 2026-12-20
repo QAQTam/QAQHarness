@@ -14,7 +14,7 @@ qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-transport = { path = "../qaqh-transport" }
 futures-util = "0.3"
 log = "0.4"
-sha2 = "0.11"
+sha2 = { workspace = true }
 thiserror = "2"
 # `macros` 是硬需求（`v3/blob.rs` 的 `tokio::select!`）：此前靠同 workspace 里
 # daemon 侧的 tokio 特性并集偶然兜住，前端单仓编译即报 E0433（v4.14 P8-3 实测）。

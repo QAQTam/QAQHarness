@@ -1,5 +1,4 @@
 
-use sha2::Digest;
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -371,8 +370,7 @@ fn append_csv_to(path: &Path, entry: &AuditEntry) -> std::io::Result<()> {
 
 pub fn hash_args(args: &serde_json::Value) -> String {
     let json_str = serde_json::to_string(args).unwrap_or_default();
-    let hash = sha2::Sha256::digest(json_str.as_bytes());
-    hex::encode(hash)
+    qaqh_config::sha256_hex(json_str.as_bytes())
 }
 
 pub fn args_size(args: &serde_json::Value) -> u64 {

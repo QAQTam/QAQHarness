@@ -30,7 +30,7 @@ pub use persistent::{
     PersistentExecConfig, PersistentGoalsConfig, PersistentMcpConfig, PersistentMcpServerConfig,
     PersistentResourceGuardConfig, PersistentSandboxConfig,
 };
-pub use image_store::sha256_hex;
+pub use image_store::{sha256_bytes, sha256_hex, sha256_parts};
 pub use platform::{QAQH_UA_VERSION, QAQH_USER_AGENT};
 pub use policy::{
     NetworkPolicy, PermissionDecision, PermissionLevel, PermissionRisk, SandboxBackend, SandboxSpec,

@@ -18,7 +18,6 @@ serde_json = "1"
 # ToolError 的诊断 source（base spec §7.1/§7.2，不序列化）。
 anyhow = "1"
 # 冻结面指纹（frozen_surface_hash / policy_hash）。
-sha2 = { workspace = true }
 hex = { workspace = true }
 # v4.12 P6-3：`async_rt`（进程级兜底 runtime + 同步阻塞桥）已物理拆除。
 # 生产面只留 `spawn_blocking`/`JoinSet`（rt）与超时 `sleep`（time）；

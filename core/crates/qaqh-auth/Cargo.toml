@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 qaqh-config = { path = "../qaqh-config" }
 aws-lc-rs = "1"
-sha2 = { workspace = true }
 subtle = "2"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }

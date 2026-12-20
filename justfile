@@ -1,9 +1,12 @@
 # QAQHarness Monorepo 统一构建、验证与打包入口（Linux/macOS bash + Windows pwsh7）
-# - release / build-* 默认不限并发（吃满核数，不拖慢打包）；
-# - 仅测试与门禁（check / test / hs05）默认 -j2（可设 QAQH_JOBS 覆盖），防止 AI Agent 测试期过载。
+# - 已解除固定 -j2 限制：QAQH_JOBS 仅作可选覆盖；未设置时不传 -j，交由 Cargo 按宿主机核数调度；
+# - 每次跑 cargo 前通过 scripts/cargo-guard.{sh,ps1} 确认本机无其他 cargo/rustc 在跑（Fail-Closed 防并发）。
 set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 
-test_jobs := env_var_or_default("QAQH_JOBS", "2")
+test_jobs_raw := env_var_or_default("QAQH_JOBS", "")
+test_jobs_flag := if test_jobs_raw == "" { "" } else { "-j" + test_jobs_raw }
+guard_sh := justfile_directory() + "/scripts/cargo-guard.sh"
+guard_ps1 := justfile_directory() + "/scripts/cargo-guard.ps1"
 core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/core/target")
 desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
 tui_target := env_var_or_default("QAQH_TUI_TARGET_DIR", justfile_directory() + "/tui/target")
@@ -19,23 +22,23 @@ default:
 [unix]
 [working-directory: 'core']
 check-core:
-    CARGO_TARGET_DIR="{{core_target}}" CARGO_BUILD_WARNINGS=deny cargo check --locked -j{{test_jobs}} --workspace --lib --bins
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{core_target}}" CARGO_BUILD_WARNINGS=deny cargo check --locked {{test_jobs_flag}} --workspace --lib --bins
 
 [windows]
 [working-directory: 'core']
 check-core:
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked -j{{test_jobs}} --workspace --lib --bins
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{core_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked {{test_jobs_flag}} --workspace --lib --bins
 
 # 桌面端 workspace 零告警检查（切入 desktop/ 以加载 desktop/.cargo/config.toml）
 [unix]
 [working-directory: 'desktop']
 check-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" CARGO_BUILD_WARNINGS=deny cargo check --locked -j{{test_jobs}} --workspace --lib --bins
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" CARGO_BUILD_WARNINGS=deny cargo check --locked {{test_jobs_flag}} --workspace --lib --bins
 
 [windows]
 [working-directory: 'desktop']
 check-desktop:
-    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked -j{{test_jobs}} --workspace --lib --bins
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --locked {{test_jobs_flag}} --workspace --lib --bins
 
 # 双端全量零告警检查
 check: check-core check-desktop check-tui check-pet
@@ -47,20 +50,20 @@ check: check-core check-desktop check-tui check-pet
 # （后者会把根 workspace 的成员语义套上去）。
 [unix]
 check-tui:
-    CARGO_TARGET_DIR="{{tui_target}}" cargo check --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{tui_target}}" cargo check --manifest-path tui/Cargo.toml --locked {{test_jobs_flag}}
 
 [windows]
 check-tui:
-    $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo check --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo check --manifest-path tui/Cargo.toml --locked {{test_jobs_flag}}
 
 # TUI 单测（鼠标/命中图/路由/渲染 + V3 适配/协议闸）
 [unix]
 test-tui:
-    CARGO_TARGET_DIR="{{tui_target}}" cargo test --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{tui_target}}" cargo test --manifest-path tui/Cargo.toml --locked {{test_jobs_flag}}
 
 [windows]
 test-tui:
-    $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo test --manifest-path tui/Cargo.toml --locked -j{{test_jobs}}
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{tui_target}}"; cargo test --manifest-path tui/Cargo.toml --locked {{test_jobs_flag}}
 
 # 桌宠红线静态门禁：V2 幽灵清零 / ringing.rs 严禁 JSON 值解析 / 禁重型 GUI-GPU 栈。
 [unix]
@@ -75,20 +78,20 @@ verify-pet:
 # 桌宠（独立 workspace）零告警检查 + 无头单测。
 [unix]
 check-pet:
-    CARGO_TARGET_DIR="{{pet_target}}" CARGO_BUILD_WARNINGS=deny cargo check --manifest-path pets/Cargo.toml --all-targets --locked -j{{test_jobs}}
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{pet_target}}" CARGO_BUILD_WARNINGS=deny cargo check --manifest-path pets/Cargo.toml --all-targets --locked {{test_jobs_flag}}
 
 [windows]
 check-pet:
-    $env:CARGO_TARGET_DIR = "{{pet_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --manifest-path pets/Cargo.toml --all-targets --locked -j{{test_jobs}}
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{pet_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --manifest-path pets/Cargo.toml --all-targets --locked {{test_jobs_flag}}
 
 # 桌宠无头单测（状态机 / 命中区 / 拖动 / 渲染透明角 / 后端选择）
 [unix]
 test-pet:
-    CARGO_TARGET_DIR="{{pet_target}}" cargo test --manifest-path pets/Cargo.toml --locked -j{{test_jobs}}
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{pet_target}}" cargo test --manifest-path pets/Cargo.toml --locked {{test_jobs_flag}}
 
 [windows]
 test-pet:
-    $env:CARGO_TARGET_DIR = "{{pet_target}}"; cargo test --manifest-path pets/Cargo.toml --locked -j{{test_jobs}}
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{pet_target}}"; cargo test --manifest-path pets/Cargo.toml --locked {{test_jobs_flag}}
 
 # 桌宠无头渲染冒烟（CI 用：出图 + 打印命中矩形数量，不开窗）
 [unix]
@@ -107,10 +110,10 @@ run-pet:
 # TUI + 真 daemon 的 V3 端到端联调（先编 core 拿到 `qaqh`，再喂给测试）。
 #
 # 单独一个目标而不是塞进 `test-tui`：端到端要起子进程、占一个本地 socket，
-# 在受限宿主机/CI 上应与纯单测分开跑（`-j1`，避免与构建抢内存）。
+# 在受限宿主机/CI 上应与纯单测分开跑（经 cargo-guard 互斥，避免与构建抢内存）。
 [unix]
 test-tui-e2e: (build-core "debug")
-    QAQH_E2E_CORE_BIN="{{core_target}}/debug/qaqh" CARGO_TARGET_DIR="{{tui_target}}" cargo test --manifest-path tui/Cargo.toml -j1 -- e2e
+    bash "{{guard_sh}}" && QAQH_E2E_CORE_BIN="{{core_target}}/debug/qaqh" CARGO_TARGET_DIR="{{tui_target}}" cargo test --manifest-path tui/Cargo.toml {{test_jobs_flag}} -- e2e
 
 # HS-01 核心反腐静态铁闸
 [unix]
@@ -120,40 +123,40 @@ hs01 base="main":
 # HS-05 双端联动门禁（能力闸 + 桌面编译 + 单测 + 跨进程握手）
 [unix]
 hs05:
-    CARGO_TARGET_DIR="{{core_target}}" QAQH_GPUI_TARGET_DIR="{{desktop_target}}" QAQH_BRIDGE_JOBS={{test_jobs}} bash scripts/hard-standard-gpui-bridge.sh
+    CARGO_TARGET_DIR="{{core_target}}" QAQH_GPUI_TARGET_DIR="{{desktop_target}}" QAQH_BRIDGE_JOBS="{{test_jobs_raw}}" bash scripts/hard-standard-gpui-bridge.sh
 
 # 桌面端单测（wire / render / session）
 [unix]
 [working-directory: 'desktop']
 test-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
 [windows]
 [working-directory: 'desktop']
 test-desktop:
-    $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
 
 # 核心单测（qaqh-core）
 [unix]
 [working-directory: 'core']
 test-core:
-    CARGO_TARGET_DIR="{{core_target}}" cargo test --locked -j{{test_jobs}} -p qaqh-core
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{core_target}}" cargo test --locked {{test_jobs_flag}} -p qaqh-core
 
 [windows]
 [working-directory: 'core']
 test-core:
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked -j{{test_jobs}} -p qaqh-core
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{core_target}}"; cargo test --locked {{test_jobs_flag}} -p qaqh-core
 
 # 进程级隔离并行单测（依赖本机 cargo-nextest，天然隔离全局 static 竞态）
 [unix]
 [working-directory: 'desktop']
 nextest-desktop:
-    CARGO_TARGET_DIR="{{desktop_target}}" cargo nextest run --locked -j{{test_jobs}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" cargo nextest run --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui
 
 [unix]
 [working-directory: 'core']
 nextest-core *args:
-    CARGO_TARGET_DIR="{{core_target}}" cargo nextest run --locked -j{{test_jobs}} {{args}}
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{core_target}}" cargo nextest run --locked {{test_jobs_flag}} {{args}}
 
 # ── 构建（前后端独立二进制，默认满核不限速）──────────
 

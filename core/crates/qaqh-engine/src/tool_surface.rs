@@ -148,7 +148,7 @@ impl WorkspaceToolPort {
         if let Some(state) = self.frozen.get() {
             let reason = format!(
                 "tool surface frozen at first turn (hash {}); allowlist change rejected",
-                qaqh_config::image_store::sha256_hex(&state.surface.frozen_surface_hash()),
+                hex::encode(state.surface.frozen_surface_hash()),
             );
             log::warn!("[TOOLS] {reason}");
             *self
@@ -206,8 +206,8 @@ impl WorkspaceToolPort {
             .get()
             .map(|state| {
                 (
-                    Some(qaqh_config::image_store::sha256_hex(&state.surface.frozen_surface_hash())),
-                    Some(qaqh_config::image_store::sha256_hex(&state.surface.policy_hash())),
+                    Some(hex::encode(state.surface.frozen_surface_hash())),
+                    Some(hex::encode(state.surface.policy_hash())),
                 )
             })
             .unwrap_or((None, None));
@@ -281,5 +281,59 @@ mod tests {
             ),
             Some(vec!["edit".into()])
         );
+    }
+
+    #[tokio::test]
+    async fn frozen_surface_and_policy_hashes_are_hex_encoded_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owners = qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+            .expect("open owners db");
+        let owner = owners
+            .create_session(qaqh_session::db::sessions::NewSession {
+                session_id: "SES-HASH".into(),
+                parent_session_id: None,
+                title: "hash-test".into(),
+                title_source: Some("user".into()),
+                cwd: None,
+                model: None,
+                tool_mode: None,
+                model_selection: None,
+                custom_tools: None,
+                frozen_annotation: None,
+                ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
+            })
+            .await
+            .expect("create session");
+        let manager = std::sync::Arc::new(std::sync::Mutex::new(
+            qaqh_tools::workspace::ToolManager::new(),
+        ));
+        let port = crate::tool_job::WorkspaceToolPort::new(
+            "SES-HASH",
+            manager,
+            crate::tool_job::ToolPolicySnapshot::workspace_write(dir.path()),
+            owner.lifecycle(),
+            std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        );
+        let registry = qaqh_tool_core::v2::NativeToolRegistry::build(Vec::new()).expect("registry");
+        port.install_native_registry(registry);
+        let surface = port.tool_surface().expect("freeze surface");
+
+        let expected_surface = hex::encode(surface.frozen_surface_hash());
+        let expected_policy = hex::encode(surface.policy_hash());
+        let double_surface = qaqh_config::sha256_hex(&surface.frozen_surface_hash());
+        let double_policy = qaqh_config::sha256_hex(&surface.policy_hash());
+
+        let seed = port.causal_seed_for_turn("turn-1");
+        assert_eq!(seed.frozen_surface_hash.as_deref(), Some(expected_surface.as_str()));
+        assert_eq!(seed.policy_hash.as_deref(), Some(expected_policy.as_str()));
+        assert_ne!(seed.frozen_surface_hash.as_deref(), Some(double_surface.as_str()));
+        assert_ne!(seed.policy_hash.as_deref(), Some(double_policy.as_str()));
+
+        let _ = port.update_tool_allowlists_for_mode("", Vec::new(), None);
+        let refusal = port.surface_refusal().expect("refusal recorded");
+        assert!(refusal.contains(&expected_surface), "refusal={refusal}");
+        assert!(!refusal.contains(&double_surface), "refusal={refusal}");
     }
 }

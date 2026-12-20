@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use qaqh_protocol::ContentHash;
-use sha2::{Digest, Sha256};
 
 use super::lock;
 
@@ -32,7 +31,7 @@ impl BlobStore {
     }
 
     pub(crate) fn put(&self, bytes: Vec<u8>) -> ContentHash {
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let digest: [u8; 32] = qaqh_config::sha256_bytes(&bytes);
         let hash = ContentHash::from_bytes(digest);
         let len = bytes.len();
         let mut inner = lock(&self.inner);

@@ -64,7 +64,7 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 ## 第五章：宿主机资源保护、并发协同与工具纪律
 
-14. **宿主机资源预检与防爆规程**：开工前必须采集磁盘可用空间、内存占用与 CPU 核数；在资源受限环境（如 8 GiB RAM 宿主机）须优先沟通可能出现的卡顿风险。严禁每改一行跑全仓测试或本机频繁 `--release` 全量编译；所有切片坚持单活跃平级 worktree（`../qaqh-wt-*`）、共享 `CARGO_TARGET_DIR`、精准 `-p` 验证，全量发布构建交 CI 或受控低并发（`-j1`）执行。
+14. **宿主机资源预检与防并发规程**：开工前必须采集磁盘可用空间、内存占用与 CPU 核数（预留基线硬件资源要求不变）；在资源受限环境（如 8 GiB RAM 宿主机）须优先沟通可能出现的卡顿风险。严禁每改一行跑全仓测试或本机频繁 `--release` 全量编译；所有切片坚持单活跃平级 worktree（`../qaqh-wt-*`）、共享 `CARGO_TARGET_DIR`、精准 `-p` 验证，全量发布构建优先交 CI。**解除固定 `-j1` / `-j2` 并发限制**（`QAQH_JOBS` 仅作可选覆盖），**改为每次跑 `cargo` 前先经守卫脚本确认本机无其他 `cargo` / `rustc` 进程在跑**（Windows：`scripts/cargo-guard.ps1`；Linux/macOS：`scripts/cargo-guard.sh`），检测到忙则 Fail-Closed 退出等待，严禁本机并发触发多个 `cargo`。
 15. **并发协作与安全 Git 纪律**：本仓存在并发写入者，动公共文件前先 `git fetch` 核对上游与并发修改，维持 `main ⊇ LTS` 边界（撞车留痕于 ADR 而非静默 rebase 抹迹）；**全仓严禁使用 `git checkout`**，统一采用 `git worktree`、`git switch` 与 `git restore`。
 16. **开工透明化与工具链纪律**：
     - 动工前必须通过任务列表（todo/steps）向用户同步修改流程；
@@ -72,3 +72,17 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
     - 引入新库或升级关键依赖时优先查阅最新官方文档/API，避免使用过时或低效写法；
     - Shell 环境已集成 `uutils` 替代部分 `pwsh7` 实现，调用时可自然使用。
 17. **Agent 实名提交修正案**：各平台 AI Agent 执行 git 提交时，优先通过 `Co-Authored-By` trailer 使用官方标准署名（如 Claude Code：`Co-Authored-By: Claude <noreply@anthropic.com>`；Codex：`Co-Authored-By: Codex <noreply@openai.com>`；Gemini / Antigravity：`Co-Authored-By: Gemini Antigravity <176961590+gemini-code-assist[bot]@users.noreply.github.com>`）；小众或无官方标准署名的 Agent 复用 Claude 或 Codex 署名即可。**唯一豁免**：QAQHarness 本身可直接以用户 git 身份提交，无需附加 AI 署名。
+
+---
+
+## 第六章：桌面端（`desktop/` / `qaqh-gpui`）专属细则
+
+> 原 `desktop/AGENTS.md` 已于 2026-12-21 收编至此，全仓（`core/`、`desktop/`、`tui/`）不再各自立宪。
+
+18. **RingingV3 纯消费端纪律**：`desktop/` 仅通过同仓 `core/crates/{qaqh-client,qaqh-protocol,qaqh-transport,qaqh-config}` 消费强类型协议与连接发现，严禁自建 V2/HTTP 转换层、手抄协议视图或绕过 `qaqh-client` 直连 IPC。
+19. **前端视觉立法（`desktop/docs/DESIGN-LAW.md`）**：`qaqh-gpui` 一切外观/UI 改动必须遵守 [`desktop/docs/DESIGN-LAW.md`](desktop/docs/DESIGN-LAW.md)（词汇表 + 布局预算 + 验收清单），验收按清单逐条执行。硬规则四条：
+    - ① **icon-first**：持久控件（侧栏入口 / 列表动作 / 状态指示 / composer 工具条）一律用内嵌 Lucide（`gpui_kit_assets::IconName`）+ tooltip，新增文字 chip 即违规，文字只许做表单标签 / tooltip 正文 / 二级 meta；
+    - ② **字阶五档封顶**（页标题 / 行标题 / meta / 微注 / 数据），raw id 与 ULID 禁止作为展示标题，只许进 tooltip 或 meta 行；
+    - ③ **密度预算**：侧栏顶部功能区固定 8 行高度、会话行高 ≤28px、首屏无滚动可见 ≥10 行会话、每屏 accent ≤2 处；
+    - ④ **Token 约束**：间距走 4px 网格、圆角只用 kit 三个 `RADIUS` token、颜色只走 `Palette` 语义槽，裸 hex/rgb 一律打回。
+20. **验证口径**：在仓库根目录使用 `just check-desktop`、`just test-desktop`、`just hs05`；能力声明校验在 `desktop/` 下跑 `python3 scripts/check-capabilities.py`。

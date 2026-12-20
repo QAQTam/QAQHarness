@@ -2,7 +2,6 @@ use bytes::Bytes;
 use qaqh_protocol::{ContentHash, SessionId};
 use qaqh_protocol::{BlobChunkFrame, DeliveryClass, ErrorCode, FrameMeta, RpcError};
 use qaqh_transport::{read_frame, write_frame};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::RealBackend;
@@ -154,7 +153,7 @@ pub(crate) async fn receive_upload<R: AsyncRead + Unpin>(
         return false;
     }
     let Ok((bytes, actual)) = tokio::task::spawn_blocking(move || {
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let digest: [u8; 32] = qaqh_config::sha256_bytes(&bytes);
         (bytes, digest)
     })
     .await

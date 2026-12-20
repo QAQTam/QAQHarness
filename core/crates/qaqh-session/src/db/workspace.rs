@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::Digest;
 
 use super::{DbError, sessions};
 
@@ -41,7 +40,7 @@ impl WorkspaceMeta {
 
 fn generate_id(path: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let hash = sha2::Sha256::digest(path.as_bytes());
+    let hash = qaqh_config::sha256_bytes(path.as_bytes());
     let short = hex::encode(&hash[..4]);
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

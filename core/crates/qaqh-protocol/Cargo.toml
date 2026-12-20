@@ -27,7 +27,7 @@ hex = { workspace = true }
 
 [build-dependencies]
 # 协议指纹由 build.rs 从**类型定义源码**自动计算（严禁手改变量）。
-sha2 = "0.11"
+sha2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

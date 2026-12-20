@@ -8,7 +8,6 @@ use qaqh_protocol::{
     SessionEvent, SessionEventFrame, ShellOutputFrame, StreamAttach, StreamKind,
 };
 use qaqh_transport::{FrameBuffer, read_frame, write_frame, write_frame_buffered};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 
@@ -467,7 +466,7 @@ async fn receive_upload<S: AsyncRead + Unpin>(
         return false;
     }
     let Ok((bytes, actual)) = tokio::task::spawn_blocking(move || {
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let digest: [u8; 32] = qaqh_config::sha256_bytes(&bytes);
         (bytes, digest)
     })
     .await

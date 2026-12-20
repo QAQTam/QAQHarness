@@ -8,7 +8,11 @@ BACKEND="${BACKEND%/}"
 GPUI="${GPUI%/}"
 BACKEND_TARGET="${CARGO_TARGET_DIR:-$BACKEND/target}"
 GPUI_TARGET="${QAQH_GPUI_TARGET_DIR:-$GPUI/target}"
-JOBS="${QAQH_BRIDGE_JOBS:-2}"
+JOBS="${QAQH_BRIDGE_JOBS:-}"
+JOBS_ARGS=()
+if [ -n "$JOBS" ]; then
+    JOBS_ARGS=(-j"$JOBS")
+fi
 
 fail() {
     printf '\n[ HS-05 FAIL ] %s\n' "$1" >&2
@@ -27,19 +31,21 @@ step "1/4 V3 能力闸（protocol_rev / 12 域 / 零旧 crate 幽灵引用）"
 QAQH_BACKEND_DIR="$BACKEND" python3 "$GPUI/scripts/check-capabilities.py" \
     || fail "check-capabilities.py 未通过（后端 $BACKEND）"
 
+bash "$REPO_ROOT/scripts/cargo-guard.sh" || fail "检测到本机已有其他 cargo/rustc 在跑，拒绝并发执行 HS-05"
+
 step "2/4 前端 workspace 零错误编译"
-CARGO_TARGET_DIR="$GPUI_TARGET" cargo check --locked -j"$JOBS" \
+CARGO_TARGET_DIR="$GPUI_TARGET" cargo check --locked "${JOBS_ARGS[@]}" \
     --manifest-path "$GPUI/Cargo.toml" --workspace \
     || fail "前端 workspace cargo check 失败"
 
 step "3/4 前端交付语义单测（wire / render / session）"
-CARGO_TARGET_DIR="$GPUI_TARGET" cargo test --locked -j"$JOBS" \
+CARGO_TARGET_DIR="$GPUI_TARGET" cargo test --locked "${JOBS_ARGS[@]}" \
     --manifest-path "$GPUI/Cargo.toml" \
     -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session \
     || fail "前端 wire/render/session 测试失败"
 
 step "4/4 真实跨进程握手联通烟测（独立临时 QAQH_DATA_DIR）"
-CARGO_TARGET_DIR="$BACKEND_TARGET" cargo build --locked -j"$JOBS" \
+CARGO_TARGET_DIR="$BACKEND_TARGET" cargo build --locked "${JOBS_ARGS[@]}" \
     --manifest-path "$BACKEND/Cargo.toml" -p qaqh-core --bin qaqh \
     || fail "后端 daemon 构建失败"
 DAEMON_BIN="$BACKEND_TARGET/debug/qaqh"

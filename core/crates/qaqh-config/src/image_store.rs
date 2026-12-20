@@ -49,9 +49,22 @@ pub fn ext_for_mime(mime_type: &str) -> &'static str {
     }
 }
 
-pub fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(data))
+    Sha256::digest(data).into()
+}
+
+pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().into()
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(sha256_bytes(data))
 }
 
 #[cfg(test)]

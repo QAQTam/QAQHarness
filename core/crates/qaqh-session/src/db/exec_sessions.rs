@@ -217,10 +217,7 @@ pub fn finish_exec_session(
         return Ok(false);
     };
 
-    let generated_content_id = output_text.map(|text| {
-        use sha2::Digest as _;
-        hex::encode(sha2::Sha256::digest(text.as_bytes()))
-    });
+    let generated_content_id = output_text.map(|text| qaqh_config::sha256_hex(text.as_bytes()));
     let content_id = output_content_id.or(generated_content_id.as_deref());
     if let (Some(content_id), Some(text)) = (content_id, output_text) {
         super::contents::put_session_content(

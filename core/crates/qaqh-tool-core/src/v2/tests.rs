@@ -2,8 +2,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sha2::Digest;
-
 use super::artifact::{
     extern_text_if_large, project_audit, project_model, project_v3_view, ContentRef2,
     FoldPolicy, InMemoryBlobStore, ToolArtifact,
@@ -50,7 +48,7 @@ fn big_payload_blobs_and_model_projection_carries_continuation_hint() {
     assert_eq!(*len, 20 * 1024);
 
     assert_eq!(*hash, qaqh_protocol::ContentHash::from_bytes(
-        sha2::Sha256::digest(big.as_bytes()).into()
+        qaqh_config::sha256_bytes(big.as_bytes())
     ));
 
     let artifact = ToolArtifact::FileRead {

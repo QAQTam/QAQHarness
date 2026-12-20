@@ -1,6 +1,5 @@
 
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -404,11 +403,12 @@ fn record_hash(record: &Record) -> Result<String, AuditError> {
     let mut canonical = record.clone();
     canonical.hash.clear();
     let json = serde_json::to_string(&canonical)?;
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(record.prev_hash.as_bytes());
-    hasher.update(b"\n");
-    hasher.update(json.as_bytes());
-    Ok(format!("sha256:{}", hex::encode(hasher.finalize())))
+    let digest = qaqh_config::sha256_parts(&[
+        record.prev_hash.as_bytes(),
+        b"\n",
+        json.as_bytes(),
+    ]);
+    Ok(format!("sha256:{}", hex::encode(digest)))
 }
 
 fn rotate_if_needed(root: &Path, limit: u64) {
@@ -1265,10 +1265,7 @@ fn raw_args_plaintext_never_reach_the_ledger() {
     let root = dir.path();
     let secret_args = serde_json::json!({ "cmd": "echo sk-secret-token-42" });
     let canonical = serde_json::to_string(&secret_args).expect("serialize args");
-    let hash = format!("sha256:{}", {
-        use sha2::Digest;
-        hex::encode(sha2::Sha256::digest(canonical.as_bytes()))
-    });
+    let hash = format!("sha256:{}", qaqh_config::sha256_hex(canonical.as_bytes()));
     append_event(
         root,
         Event {

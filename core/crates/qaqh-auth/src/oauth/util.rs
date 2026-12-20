@@ -1,6 +1,5 @@
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 pub fn random_urlsafe(bytes: usize) -> String {
@@ -45,7 +44,7 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn pkce_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
+    let digest = qaqh_config::sha256_bytes(verifier.as_bytes());
     base64url_encode(&digest)
 }
 
