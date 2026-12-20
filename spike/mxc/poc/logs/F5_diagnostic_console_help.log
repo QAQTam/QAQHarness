@@ -1,0 +1,14 @@
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\mxc-diagnostic-console.exe", "--help"]
+# exit: 0
+# stdout:
+Shared diagnostic console for MXC
+
+Usage: mxc-diagnostic-console.exe [OPTIONS]
+
+Options:
+      --verbose  Show all ETW event properties (default: minified)
+      --collect  Collect logs to files. Captures both verbose and minified output to a timestamped folder in %TEMP%, then zips the folder on exit (Ctrl+C)
+  -h, --help     Print help
+
+# stderr:
+

@@ -1,0 +1,16 @@
+# test: E1_malformed_json   group: E
+# note: 
+# elapsed_s: 0.05 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E1_malformed_json.json"]
+# config: {"version":"1.0.0","containment":"processcontainer","process":{"commandLine":"cmd.exe /c echo RAN"
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+Configuration parse error: Invalid version declaration: EOF while parsing an object at line 1 column 98
+{"error":{"code":"malformed_request","message":"Configuration parse error: Invalid version declaration: EOF while parsing an object at line 1 column 98"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: truncated JSON; exit != 0 expected; nothing executed

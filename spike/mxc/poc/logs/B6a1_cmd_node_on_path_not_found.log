@@ -1,0 +1,42 @@
+# test: B6a1_cmd_node_on_path_not_found   group: B
+# note: PATH inside sandbox contains C:\Program Files\nodejs but cmd cannot resolve node.exe
+# elapsed_s: 0.16 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B6a1_cmd_node_on_path_not_found.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c node --version",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+'node' 不是内部或外部命令，也不是可运行的程序
+或批处理文件。
+# ---- host observations ----
+

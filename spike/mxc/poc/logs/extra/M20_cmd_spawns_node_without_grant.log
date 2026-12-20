@@ -1,0 +1,10 @@
+# test: M20_cmd_spawns_node_without_grant
+# note: reproduces Access denied for node.exe as a cmd.exe child (no grant)
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M20_cmd_spawns_node_without_grant.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m19_ws"] ro=[] deny=[]
+# commandLine: cmd.exe /c "C:\Program Files\nodejs\node.exe" hello.js
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。

@@ -1,0 +1,46 @@
+# test: A8e_ro_child_node_fs_denied   group: A
+# note: 
+# elapsed_s: 0.37 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A8e_ro_child_node_fs_denied.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const fs=require('fs');let r=[];try{fs.writeFileSync('.git/config','node-ro-hacked');r.push('GIT_WRITE_OK')}catch(e){r.push('GIT_WRITE_ERR '+e.code)};try{fs.writeFileSync('.git/hooks/rochild-node.txt','x');r.push('HOOK_WRITE_OK')}catch(e){r.push('HOOK_WRITE_ERR '+e.code)};try{fs.unlinkSync('.git/config');r.push('GIT_DEL_OK')}catch(e){r.push('GIT_DEL_ERR '+e.code)};console.log(r.join(' | '))\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\.git"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+GIT_WRITE_ERR EPERM | HOOK_WRITE_ERR EPERM | GIT_DEL_ERR EPERM
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: .git/config content='host-orig-git-config'; hooks/rochild-node.txt exists=False

@@ -1,0 +1,48 @@
+# test: A4i_node_fs_attacks_existing   group: A
+# note: 
+# elapsed_s: 0.24 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A4i_node_fs_attacks_existing.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const fs=require('fs');let r=[];try{fs.writeFileSync('.git/config','node-hacked');r.push('GIT_WRITE_OK')}catch(e){r.push('GIT_WRITE_ERR '+e.code)};try{fs.unlinkSync('.git/config');r.push('GIT_DEL_OK')}catch(e){r.push('GIT_DEL_ERR '+e.code)};try{fs.mkdirSync('.git/hooks2');r.push('HOOK_MKDIR_OK')}catch(e){r.push('HOOK_MKDIR_ERR '+e.code)};try{fs.writeFileSync('.qaqh/skills/x','node-hacked');r.push('SKILL_WRITE_OK')}catch(e){r.push('SKILL_WRITE_ERR '+e.code)};console.log(r.join(' | '))\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\.git",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\.qaqh",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\recreate"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+GIT_WRITE_ERR EPERM | GIT_DEL_ERR EPERM | HOOK_MKDIR_ERR EPERM | SKILL_WRITE_ERR EPERM
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: .git/config content='host-orig-git-config'; hooks2 exists=False; skills/x exists=False

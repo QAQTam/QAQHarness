@@ -1,0 +1,10 @@
+# test: M21_node_spawns_node_grandchild_with_nodejs_dir_ro
+# note: root node -> node.exe grandchild works once the nodejs dir is granted readonly
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M21_node_spawns_node_grandchild_with_nodejs_dir_ro.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m19_ws"] ro=["C:\\Program Files\\nodejs"] deny=[]
+# commandLine: "C:\Program Files\nodejs\node.exe" -e "const cp=require('child_process');try{console.log('GRANDCHILD:'+cp.execFileSync(process.execPath,['-e','console.log(123)']).toString().trim())}catch(e){console.log('GRANDCHILD-ERR '+e.code)}"
+# exit: 0
+# stdout:
+GRANDCHILD:123
+# stderr:
+

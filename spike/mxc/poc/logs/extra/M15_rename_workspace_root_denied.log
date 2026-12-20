@@ -1,0 +1,10 @@
+# test: M15_rename_workspace_root_denied
+# note: renaming the granted workspace root itself is denied
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M15_rename_workspace_root_denied.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m15_rename_ws_root"] ro=[] deny=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m15_rename_ws_root\\.git"]
+# commandLine: cmd.exe /c ren "D:\qaqh-wt-mxc-poc\.scratch\poc-extra\m15_rename_ws_root" m15ws-renamed
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。

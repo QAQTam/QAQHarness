@@ -1,0 +1,10 @@
+# test: M14_nested_deny_dir_rename_one_launch
+# note: deny nested DIRECTORY nested\inner; rename writable ancestor nested -> bypass
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M14_nested_deny_dir_rename_one_launch.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m14_nested_deny"] ro=[] deny=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m14_nested_deny\\nested\\inner"]
+# commandLine: cmd.exe /c ren nested nested-old & mkdir nested\inner & echo hacked> nested\inner\keep.txt & type nested\inner\keep.txt
+# exit: 0
+# stdout:
+hacked
+# stderr:
+

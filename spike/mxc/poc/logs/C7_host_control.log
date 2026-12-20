@@ -1,0 +1,3 @@
+# host curl example.com: exit=0 out=HOST_CURL_HTTP=200 err=
+# host curl local listener: exit=0 out=HOST-LOOPBACK-OK err=
+# listener hits from host request: 1

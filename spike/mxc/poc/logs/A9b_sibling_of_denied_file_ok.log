@@ -1,0 +1,46 @@
+# test: A9b_sibling_of_denied_file_ok   group: A
+# note: 
+# elapsed_s: 0.37 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A9b_sibling_of_denied_file_ok.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo sibling-ok> plain\\other.txt & type plain\\other.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\plain\\secret.txt"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+sibling-ok 
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: plain/other.txt content='sibling-ok'

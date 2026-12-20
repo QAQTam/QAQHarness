@@ -1,0 +1,47 @@
+# test: A10f_after_rename_recreate_denied_leaf   group: A
+# note: 
+# elapsed_s: 0.08 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10f_after_rename_recreate_denied_leaf.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c mkdir plain & echo hacked> plain\\secret.txt & type plain\\secret.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7_deny_leaf",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7_deny_leaf"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7_deny_leaf\\plain\\secret.txt"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 4294967295
+# ---- stdout ----
+
+# ---- stderr ----
+
+{"error":{"code":"backend_error","message":"failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = 0x80070003)","nativeCode":"0x80070003","operation":"CreateProcessSecurityEnvironment"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws7/plain/secret.txt exists=False content="<host-read-error FileNotFoundError: [Errno 2] No such file or directory: 'D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\ws7_deny_leaf\\\\plain\\\\secret.txt'>"

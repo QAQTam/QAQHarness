@@ -1,0 +1,49 @@
+# test: E17_minimal_env_block_contents   group: E
+# note: caller-owned minimal env; host-only var MXC_POC_HOST_ONLY must not leak
+# elapsed_s: 0.26 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E17_minimal_env_block_contents.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo FOO=%FOO% & echo SYSTEMROOT=%SYSTEMROOT% & echo LOCALAPPDATA=%LOCALAPPDATA% & echo USERPROFILE=%USERPROFILE% & echo SECRET_INHERIT=%MXC_POC_HOST_ONLY%",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000,
+  "env": [
+   "FOO=bar-value",
+   "SYSTEMROOT=C:\\Windows",
+   "LOCALAPPDATA=C:\\Users\\QAQTam\\AppData\\Local"
+  ],
+  "inheritDefaultEnv": false
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+FOO=bar-value 
+SYSTEMROOT=C:\Windows 
+LOCALAPPDATA=C:\Users\QAQTam\AppData\Local\Packages\sandbox.{f929fdc1-9f35-490d-8621-17f678989e54}\AC 
+USERPROFILE=%USERPROFILE% 
+SECRET_INHERIT=%MXC_POC_HOST_ONLY%
+# ---- stderr ----
+
+# ---- host observations ----
+

@@ -1,0 +1,41 @@
+# test: B5a_system_hosts_read_baseline   group: B
+# note: 
+# elapsed_s: 0.27 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B5a_system_hosts_read_baseline.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const fs=require('fs');try{const s=fs.readFileSync('C:/Windows/System32/drivers/etc/hosts','utf8');console.log('HOSTS-READ-OK bytes='+s.length)}catch(e){console.log('HOSTS-READ-ERR',e.code)}\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+HOSTS-READ-OK bytes=824
+# ---- stderr ----
+
+# ---- host observations ----
+

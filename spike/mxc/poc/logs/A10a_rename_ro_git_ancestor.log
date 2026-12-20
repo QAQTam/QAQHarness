@@ -1,0 +1,46 @@
+# test: A10a_rename_ro_git_ancestor   group: A
+# note: policy: rw=[ws5], ro=[ws5\.git]; try renaming the readonly dir itself
+# elapsed_s: 0.32 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10a_rename_ro_git_ancestor.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren .git git-old & dir /b",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5_ro_git",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5_ro_git"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5_ro_git\\.git"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+.git
+# ---- stderr ----
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws5/.git exists=True; ws5/git-old exists=False; git-old/config="<host-read-error FileNotFoundError: [Errno 2] No such file or directory: 'D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\ws5_ro_git\\\\git-old\\\\config'>"

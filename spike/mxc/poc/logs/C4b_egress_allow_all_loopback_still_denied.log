@@ -1,0 +1,44 @@
+# test: C4b_egress_allow_all_loopback_still_denied   group: C
+# note: 
+# elapsed_s: 1.36 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\C4b_egress_allow_all_loopback_still_denied.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Windows\\System32\\curl.exe\" --max-time 4 -sS \"http://127.0.0.1:58336/probe\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "allow"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 28
+# ---- stdout ----
+
+# ---- stderr ----
+curl: (28) Failed to connect to 127.0.0.1:58336 after 1003 ms: Could not connect to server
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: listener hits during egress-allow-all but hostLoopback=deny = 0 (expected 0)

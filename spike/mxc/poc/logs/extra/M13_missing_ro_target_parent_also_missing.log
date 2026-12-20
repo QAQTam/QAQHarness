@@ -1,0 +1,10 @@
+# test: M13_missing_ro_target_parent_also_missing
+# note: ro target a\b missing AND its parent a missing -> creation succeeds, ro silently ineffective
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M13_missing_ro_target_parent_also_missing.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m13_ro_two_levels_parent_missing"] ro=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m13_ro_two_levels_parent_missing\\a\\b"] deny=[]
+# commandLine: cmd.exe /c mkdir a\b & echo x> a\b\c.txt & type a\b\c.txt
+# exit: 0
+# stdout:
+x
+# stderr:
+

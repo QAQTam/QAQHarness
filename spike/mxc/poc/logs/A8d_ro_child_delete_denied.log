@@ -1,0 +1,46 @@
+# test: A8d_ro_child_delete_denied   group: A
+# note: 
+# elapsed_s: 0.32 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A8d_ro_child_delete_denied.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c del /f /q .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\.git"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws\.git\config
+# ---- stderr ----
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: .git/config exists=True content='host-orig-git-config'

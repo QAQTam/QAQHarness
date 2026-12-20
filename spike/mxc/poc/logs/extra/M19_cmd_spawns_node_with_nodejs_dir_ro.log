@@ -1,0 +1,10 @@
+# test: M19_cmd_spawns_node_with_nodejs_dir_ro
+# note: declaring readonlyPaths=[C:\Program Files\nodejs] fixes cmd.exe -> node.exe child launch
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M19_cmd_spawns_node_with_nodejs_dir_ro.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m19_ws"] ro=["C:\\Program Files\\nodejs"] deny=[]
+# commandLine: cmd.exe /c "C:\Program Files\nodejs\node.exe" hello.js
+# exit: 0
+# stdout:
+child-node-ok v26.15.1
+# stderr:
+

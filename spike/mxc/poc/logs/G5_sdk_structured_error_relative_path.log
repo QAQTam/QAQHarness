@@ -1,0 +1,12 @@
+# test: G5_sdk_structured_error_relative_path
+v1.run with relative readwritePaths entry
+{
+ "threw": true,
+ "isMxcError": true,
+ "name": "MxcError",
+ "code": "policy_validation",
+ "message": "filesystem.readwritePaths contains an invalid path \"relative-dir\": expected a fully qualified Windows filesystem path; ProcessContainer does not resolve policy paths against process.cwd",
+ "detailsKeys": [
+  "ffiStatus"
+ ]
+}

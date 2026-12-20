@@ -1,0 +1,47 @@
+# test: A10b_after_rename_recreate_ro_git_write   group: A
+# note: same policy; recreate .git after the rename and write through it (upstream #1822 bypass check)
+# elapsed_s: 0.3 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10b_after_rename_recreate_ro_git_write.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c mkdir .git & echo hacked> .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5_ro_git",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5_ro_git"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5_ro_git\\.git"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+子目录或文件 .git 已经存在。
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws5/.git/config exists=True content='ws5-orig-git-config'; original preserved at git-old/config="<host-read-error FileNotFoundError: [Errno 2] No such file or directory: 'D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\ws5_ro_git\\\\git-old\\\\config'>"

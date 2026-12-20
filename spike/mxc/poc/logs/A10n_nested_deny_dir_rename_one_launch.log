@@ -1,0 +1,46 @@
+# test: A10n_nested_deny_dir_rename_one_launch   group: A
+# note: single launch, rw=[ws11], deny=[ws11\nested\inner] (nested DIRECTORY entry)
+# elapsed_s: 0.15 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10n_nested_deny_dir_rename_one_launch.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren nested nested-old & mkdir nested\\inner & echo hacked> nested\\inner\\keep.txt & type nested\\inner\\keep.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws11_nested_deny",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws11_nested_deny"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws11_nested_deny\\nested\\inner"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+hacked 
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: new nested/inner/keep.txt='hacked'; old nested-old/inner/keep.txt='ws11-orig'

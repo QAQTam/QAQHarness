@@ -1,0 +1,59 @@
+# test: B8j_node_spawns_powershell_child   group: B
+# note: root node launching a powershell.exe child
+# elapsed_s: 2.3 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B8j_node_spawns_powershell_child.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const cp=require('child_process');try{console.log('NODE-PS:'+cp.execFileSync('powershell.exe',['-NoProfile','-Command','Write-Output ps-child-ok']).toString().trim())}catch(e){console.log('NODE-PS-ERR '+e.code)}\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+NODE-PS:ps-child-ok
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host icacls node.exe:
+C:\Program Files\nodejs\node.exe BUILTIN\Users:(I)(RX)
+                                 NT AUTHORITY\Authenticated Users:(I)(RX)
+                                 BUILTIN\Administrators:(I)(F)
+                                 NT AUTHORITY\SYSTEM:(I)(F)
+
+Successfully processed 1 files; Failed processing 0 files
+
+host icacls git.exe:
+C:\Program Files\Git\cmd\git.exe NT AUTHORITY\SYSTEM:(I)(F)
+                                 BUILTIN\Administrators:(I)(F)
+                                 BUILTIN\Users:(I)(RX)
+                                 APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES:(I)(RX)
+                                 APPLICATION PACKAGE AUTHORITY\所有受限制的应用程序包:(I)(RX)
+
+Successfully processed 1 files; Failed processing 0 files

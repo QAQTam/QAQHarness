@@ -1,0 +1,41 @@
+# test: B8i_node_spawns_cmd_child   group: B
+# note: root node launching a cmd.exe child
+# elapsed_s: 0.29 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B8i_node_spawns_cmd_child.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const cp=require('child_process');try{console.log('NODE-CHILD:'+cp.execFileSync('cmd.exe',['/c','echo','from-cmd']).toString().trim())}catch(e){console.log('NODE-CHILD-ERR '+e.code)}\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+NODE-CHILD:from-cmd
+# ---- stderr ----
+
+# ---- host observations ----
+

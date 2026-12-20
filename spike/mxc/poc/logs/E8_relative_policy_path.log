@@ -1,0 +1,47 @@
+# test: E8_relative_policy_path   group: E
+# note: 
+# elapsed_s: 0.02 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E8_relative_policy_path.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo relative-rw-ran",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "relative-dir"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+WARNING: filesystem path 'relative-dir' (in 'readwritePaths') does not exist on the host; the backend may fail at mount time
+SECTION: Request simplified
+Script code length: 31
+Working directory: D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws
+Script timeout: 15000
+Container name: (assigned by the backend)
+{"error":{"code":"policy_validation","message":"filesystem.readwritePaths contains an invalid path \"relative-dir\": expected a fully qualified Windows filesystem path; ProcessContainer does not resolve policy paths against process.cwd"}}
+# ---- host observations ----
+

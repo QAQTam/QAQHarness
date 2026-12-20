@@ -1,0 +1,10 @@
+# test: M2_missing_ro_control_other_write
+# note: control: rw parent still writable for unrelated names
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M2_missing_ro_control_other_write.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists"] ro=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists\\future-ro"] deny=[]
+# commandLine: cmd.exe /c echo ok> other.txt & type other.txt
+# exit: 0
+# stdout:
+ok
+# stderr:
+

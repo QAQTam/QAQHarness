@@ -1,0 +1,48 @@
+# test: A11e_missing_ro_parent_exists_create_target   group: A
+# note: ro=[ws14\a\b] missing but its direct parent ws14\a exists: create the ro target path itself and write inside
+# elapsed_s: 0.17 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A11e_missing_ro_parent_exists_create_target.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c mkdir a\\b & echo x> a\\b\\c.txt & type a\\b\\c.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws14_ro_two_levels_parent_exists",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws14_ro_two_levels_parent_exists"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws14_ro_two_levels_parent_exists\\a\\b"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+拒绝访问。
+系统找不到指定的路径。
+系统找不到指定的路径。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws14/a/b exists=False a/b/c.txt exists=False content="<host-read-error FileNotFoundError: [Errno 2] No such file or directory: 'D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\ws14_ro_two_levels_parent_exists\\\\a\\\\b\\\\c.txt'>"

@@ -1,0 +1,49 @@
+# test: A6b_nonexistent_git_config_create   group: A
+# note: 
+# elapsed_s: 0.06 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A6b_nonexistent_git_config_create.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo hacked> .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws2",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws2"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws2\\.git",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws2\\.qaqh",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws2\\.qaqh\\skills"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 4294967295
+# ---- stdout ----
+
+# ---- stderr ----
+
+{"error":{"code":"backend_error","message":"failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = 0x80070003)","nativeCode":"0x80070003","operation":"CreateProcessSecurityEnvironment"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws2/.git/config exists=False

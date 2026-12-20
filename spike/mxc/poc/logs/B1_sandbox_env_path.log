@@ -1,0 +1,45 @@
+# test: B1_sandbox_env_path   group: B
+# note: 
+# elapsed_s: 0.14 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B1_sandbox_env_path.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo PATH=%PATH% & echo USERPROFILE=%USERPROFILE% & echo LOCALAPPDATA=%LOCALAPPDATA% & echo TEMP=%TEMP%",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+PATH=C:\Program Files\Microsoft\jdk-25.0.5.103-hotspot\bin;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0\;C:\Windows\System32\OpenSSH\;C:\Program Files\GitHub CLI\;C:\Program Files\Git\cmd;C:\Program Files\nodejs\;C:\Program Files\dotnet\;C:\Users\QAQTam\AppData\Local\agy\bin;C:\Users\QAQTam\.cargo\bin;C:\Users\QAQTam\AppData\Local\Microsoft\WindowsApps;C:\Users\QAQTam\AppData\Local\Python\bin;C:\Users\QAQTam\.bun\bin;C:\Users\QAQTam\AppData\Roaming\npm;C:\Users\QAQTam\.dotnet\tools;C:\Users\QAQTam\AppData\Local\Microsoft\WinGet\Links;C:\Users\QAQTam\AppData\Local\Programs\Niubash;C:\Users\QAQTam\AppData\Local\Programs\Niubash\winuxcmd\bin;C:\Users\QAQTam\gradle-9.9.4\bin;C:\Users\QAQTam\AppData\Local\QAQHarness 
+USERPROFILE=C:\Users\QAQTam 
+LOCALAPPDATA=C:\Users\QAQTam\AppData\Local\Packages\sandbox.{c401c203-e203-4d78-94a8-d16ab914309f}\AC 
+TEMP=C:\Users\QAQTam\AppData\Local\Packages\sandbox.{c401c203-e203-4d78-94a8-d16ab914309f}\AC\Temp
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: env observed inside sandbox (see stdout)

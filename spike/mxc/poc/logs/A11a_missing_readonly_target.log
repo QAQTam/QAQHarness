@@ -1,0 +1,48 @@
+# test: A11a_missing_readonly_target   group: A
+# note: policy: rw=[ws9], ro=[ws9\future-ro] where future-ro does NOT exist at launch; then create it inside
+# elapsed_s: 0.15 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A11a_missing_readonly_target.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c mkdir future-ro & echo future> future-ro\\a.txt & type future-ro\\a.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws9_missing_ro",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws9_missing_ro"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws9_missing_ro\\future-ro"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+拒绝访问。
+系统找不到指定的路径。
+系统找不到指定的路径。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws9/future-ro/a.txt exists=False content="<host-read-error FileNotFoundError: [Errno 2] No such file or directory: 'D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\ws9_missing_ro\\\\future-ro\\\\a.txt'>"

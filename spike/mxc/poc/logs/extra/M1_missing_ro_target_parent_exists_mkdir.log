@@ -1,0 +1,10 @@
+# test: M1_missing_ro_target_parent_exists_mkdir
+# note: ro target missing, direct parent exists -> creation of target denied
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M1_missing_ro_target_parent_exists_mkdir.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists"] ro=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists\\future-ro"] deny=[]
+# commandLine: cmd.exe /c mkdir future-ro
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。

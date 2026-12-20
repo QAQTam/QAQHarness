@@ -1,0 +1,11 @@
+# test: D2_root_exit_lingering_grandchild   group: D
+# note: root node calls process.exit(0) after 2500ms while powershell grandchild keeps sleeping; does wxc-exec cleanup reap it?
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\D2_root_exit_lingering_grandchild.json"]
+# commandLine: "C:\Program Files\nodejs\node.exe" tree.js "D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws\pids-exit.json" exit
+# pids written by root: {"root": 5616, "ps": 4636, "mode": "exit", "when": 1797772769540}
+# mid-run @t+3.89s (root still running per poll=0): {"tasklist_alive": {"root": true, "ps": false}, "heartbeat_file": false}
+# wxc-exec exit=0 at t+3.91s
+# stdout: 
+# stderr: 
+# ~0.15s after wxc-exec returned: {"tasklist_alive": {"root": false, "ps": false}, "heartbeat_file": false}
+# ~1.35s after wxc-exec returned: {"tasklist_alive": {"root": false, "ps": false}, "heartbeat_file": false}

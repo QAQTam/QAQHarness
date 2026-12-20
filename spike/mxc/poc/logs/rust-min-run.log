@@ -1,0 +1,14 @@
+platform_support: is_supported=true reason=None available_methods=["processcontainer"]
+available_backends: 1
+  backend=processcontainer tier=Some("base-container") capabilities=[CaptureDenials, FilesystemDeniedPaths, FilesystemEnumeratePaths, IngressHostLoopbackAllow, IdentitylessLoopbackProxy] warnings=[]
+probe: tier=Some("base-container") warnings=[] error=None probes=ProbeFacts { base_container_api_present: true, native_capture_available: true, guarded_capture_available: false, bfscfg_present: false, bfs_compiled_in: false, base_container_supports_deny_paths: true, base_container_supports_enumerate_paths: true, base_container_supports_ingress_host_loopback_allow: true, base_container_supports_identityless_loopback_proxy: true, isolation_session_available: false, hyperlight_available: false, ui_capabilities: UiCapabilitySupport { can_block_clipboard_read: true, can_block_clipboard_write: true, can_block_input_injection: true, can_block_input_method_changes: true, can_block_external_ui_objects: true, can_block_global_ui_namespace: true, can_block_desktop_switching: true, can_block_logoff_or_shutdown: true, can_block_system_parameter_changes: true, can_block_display_settings_changes: true } }
+run outcome=Exited(0) warnings=[]
+stdout=RUST_SDK_OK 
+rust-sdk-ws-readable-ok
+
+stderr=
+exit_code=0
+
+real	0m0.148s
+user	0m0.031s
+sys	0m0.031s

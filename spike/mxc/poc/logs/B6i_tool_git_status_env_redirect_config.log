@@ -1,0 +1,48 @@
+# test: B6i_tool_git_status_env_redirect_config   group: B
+# note: no profile grant; env redirects git global config to NUL
+# elapsed_s: 0.31 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B6i_tool_git_status_env_redirect_config.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c git -C \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\repo\" status --short",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000,
+  "env": [
+   "GIT_CONFIG_GLOBAL=NUL",
+   "GIT_CONFIG_NOSYSTEM=1",
+   "HOME=D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws"
+  ],
+  "inheritDefaultEnv": true
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\repo"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+
+# ---- stderr ----
+
+# ---- host observations ----
+

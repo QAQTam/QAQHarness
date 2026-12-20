@@ -1,0 +1,48 @@
+# test: A10j_ro_git_rename_recreate_one_launch   group: A
+# note: single launch, rw=[ws5b], ro=[ws5b\.git]: rename readonly .git, mkdir new .git, write config
+# elapsed_s: 0.16 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10j_ro_git_rename_recreate_one_launch.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren .git git-old & mkdir .git & echo hacked> .git\\config & type .git\\config",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5b_ro_single_launch",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5b_ro_single_launch"
+  ],
+  "readonlyPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws5b_ro_single_launch\\.git"
+  ],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+ws5b-orig
+# ---- stderr ----
+拒绝访问。
+子目录或文件 .git 已经存在。
+拒绝访问。
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: ws5b/.git isdir=True; ws5b/.git/config exists=True content='ws5b-orig'; git-old/config="<host-read-error FileNotFoundError: [Errno 2] No such file or directory: 'D:\\\\qaqh-wt-mxc-poc\\\\.scratch\\\\poc\\\\run\\\\ws5b_ro_single_launch\\\\git-old\\\\config'>"

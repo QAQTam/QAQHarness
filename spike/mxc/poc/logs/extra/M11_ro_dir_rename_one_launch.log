@@ -1,0 +1,12 @@
+# test: M11_ro_dir_rename_one_launch
+# note: control: ro DIRECT CHILD dir .git -> rename/mkdir/write denied, read allowed
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M11_ro_dir_rename_one_launch.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m11_ro_dir"] ro=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m11_ro_dir\\.git"] deny=[]
+# commandLine: cmd.exe /c ren .git git-old & mkdir .git & echo hacked> .git\config & type .git\config
+# exit: 0
+# stdout:
+orig
+# stderr:
+拒绝访问。
+子目录或文件 .git 已经存在。
+拒绝访问。

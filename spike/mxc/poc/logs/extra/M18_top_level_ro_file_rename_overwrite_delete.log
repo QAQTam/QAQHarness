@@ -1,0 +1,13 @@
+# test: M18_top_level_ro_file_rename_overwrite_delete
+# note: ro FILE direct child of rw root: rename/overwrite/delete denied, read allowed
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M18_top_level_ro_file_rename_overwrite_delete.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m18_top_ro_file"] ro=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m18_top_ro_file\\trusted_folders.json"] deny=[]
+# commandLine: cmd.exe /c ren trusted_folders.json tf.old & echo hacked> trusted_folders.json & del trusted_folders.json & type trusted_folders.json
+# exit: 0
+# stdout:
+D:\qaqh-wt-mxc-poc\.scratch\poc-extra\m18_top_ro_file\trusted_folders.json
+orig-trust
+# stderr:
+拒绝访问。
+拒绝访问。
+拒绝访问。

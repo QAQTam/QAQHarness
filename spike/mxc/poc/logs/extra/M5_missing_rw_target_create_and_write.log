@@ -1,0 +1,10 @@
+# test: M5_missing_rw_target_create_and_write
+# note: rw target newdir missing -> create it and write inside succeeds
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M5_missing_rw_target_create_and_write.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m5_missing_rw_target\\newdir"] ro=[] deny=[]
+# commandLine: cmd.exe /c mkdir newdir & echo x> newdir\a.txt & type newdir\a.txt
+# exit: 0
+# stdout:
+x
+# stderr:
+

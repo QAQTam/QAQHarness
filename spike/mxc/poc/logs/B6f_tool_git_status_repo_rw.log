@@ -1,0 +1,45 @@
+# test: B6f_tool_git_status_repo_rw   group: B
+# note: 
+# elapsed_s: 0.26 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\B6f_tool_git_status_repo_rw.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c git -C \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\repo\" status --short",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\repo"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 128
+# ---- stdout ----
+
+# ---- stderr ----
+warning: unable to access 'C:/Users/QAQTam/.gitconfig': Permission denied
+warning: unable to access 'C:/Users/QAQTam/.gitconfig': Permission denied
+warning: unable to access 'C:/Users/QAQTam/.gitconfig': Permission denied
+fatal: unknown error occurred while reading the configuration files
+# ---- host observations ----
+

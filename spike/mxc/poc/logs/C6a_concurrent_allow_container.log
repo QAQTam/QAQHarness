@@ -1,0 +1,7 @@
+# concurrent allow-all egress container (egress.default=allow, ingress.default=deny, hostLoopback=deny)
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\C6a_concurrent_allow_container.json"]
+# exit: 0
+# stdout:
+NODE_HTTP=200
+# stderr:
+

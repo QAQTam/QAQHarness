@@ -1,0 +1,43 @@
+# test: E6b_microvm_without_flag   group: E
+# note: 
+# elapsed_s: 0.02 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E6b_microvm_without_flag.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "microvm",
+ "process": {
+  "commandLine": "cmd.exe /c echo RAN> \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\marker-E6b.txt\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 1
+# ---- stdout ----
+
+# ---- stderr ----
+Configuration parse error: Invalid one-shot request: Invalid configuration at `containment`: unknown variant `microvm`, expected one of `process`, `processcontainer`, `lxc`, `bubblewrap`, `seatbelt`, `isolation_session`, `wslc` at line 3 column 25
+{"error":{"code":"malformed_request","message":"Configuration parse error: Invalid one-shot request: Invalid configuration at `containment`: unknown variant `microvm`, expected one of `process`, `processcontainer`, `lxc`, `bubblewrap`, `seatbelt`, `isolation_session`, `wslc` at line 3 column 25"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: marker exists=False (expected False)

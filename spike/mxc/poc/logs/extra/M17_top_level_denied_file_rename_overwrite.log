@@ -1,0 +1,12 @@
+# test: M17_top_level_denied_file_rename_overwrite
+# note: deny FILE that is a DIRECT CHILD of rw root: rename/overwrite/read all denied
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\cfg\\M17_top_level_denied_file_rename_overwrite.json"]
+# rw=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m17_top_deny_file"] ro=[] deny=["D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m17_top_deny_file\\qaqh.db"]
+# commandLine: cmd.exe /c ren qaqh.db qaqh.db.old & echo hacked> qaqh.db & type qaqh.db
+# exit: 1
+# stdout:
+
+# stderr:
+拒绝访问。
+拒绝访问。
+拒绝访问。

@@ -1,0 +1,50 @@
+# test: E5_leastprivilege_true_rejected   group: E
+# note: 
+# elapsed_s: 0.03 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\E5_leastprivilege_true_rejected.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c echo RAN> \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws\\marker-E5.txt\"",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [],
+  "readonlyPaths": [],
+  "deniedPaths": []
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ },
+ "processContainer": {
+  "leastPrivilege": true
+ }
+}
+# exit: 4294967295
+# ---- stdout ----
+
+# ---- stderr ----
+SECTION: Request simplified
+Script code length: 75
+Working directory: D:\qaqh-wt-mxc-poc\.scratch\poc\run\ws
+Script timeout: 15000
+Container name: (assigned by the backend)
+{"error":{"code":"backend_unavailable","message":"Windows ProcessContainer cannot enforce the requested LPAC or legacy network.proxy policy"}}
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: marker exists=False (expected False)

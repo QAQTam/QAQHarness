@@ -1,0 +1,285 @@
+[
+ {
+  "name": "M1_missing_ro_target_parent_exists_mkdir",
+  "note": "ro target missing, direct parent exists -> creation of target denied",
+  "commandLine": "cmd.exe /c mkdir future-ro",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists"
+  ],
+  "ro": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists\\future-ro"
+  ],
+  "deny": [],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。"
+ },
+ {
+  "name": "M2_missing_ro_control_other_write",
+  "note": "control: rw parent still writable for unrelated names",
+  "commandLine": "cmd.exe /c echo ok> other.txt & type other.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists"
+  ],
+  "ro": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m1_missing_ro_parent_exists\\future-ro"
+  ],
+  "deny": [],
+  "exit": 0,
+  "stdout": "ok",
+  "stderr": ""
+ },
+ {
+  "name": "M4_missing_ro_target_parent_exists_nested",
+  "note": "ro target nested\\inner missing, direct parent nested exists -> denied",
+  "commandLine": "cmd.exe /c mkdir nested\\inner & echo x> nested\\inner\\a.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m4_missing_ro_nested"
+  ],
+  "ro": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m4_missing_ro_nested\\nested\\inner"
+  ],
+  "deny": [],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。\r\n系统找不到指定的路径。"
+ },
+ {
+  "name": "M13_missing_ro_target_parent_also_missing",
+  "note": "ro target a\\b missing AND its parent a missing -> creation succeeds, ro silently ineffective",
+  "commandLine": "cmd.exe /c mkdir a\\b & echo x> a\\b\\c.txt & type a\\b\\c.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m13_ro_two_levels_parent_missing"
+  ],
+  "ro": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m13_ro_two_levels_parent_missing\\a\\b"
+  ],
+  "deny": [],
+  "exit": 0,
+  "stdout": "x",
+  "stderr": ""
+ },
+ {
+  "name": "M5_missing_rw_target_create_and_write",
+  "note": "rw target newdir missing -> create it and write inside succeeds",
+  "commandLine": "cmd.exe /c mkdir newdir & echo x> newdir\\a.txt & type newdir\\a.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m5_missing_rw_target\\newdir"
+  ],
+  "ro": [],
+  "deny": [],
+  "exit": 0,
+  "stdout": "x",
+  "stderr": ""
+ },
+ {
+  "name": "M6_missing_rw_target_sibling_denied",
+  "note": "sibling of the granted path is still denied",
+  "commandLine": "cmd.exe /c echo x> sibling.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m5_missing_rw_target\\newdir"
+  ],
+  "ro": [],
+  "deny": [],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。"
+ },
+ {
+  "name": "M7_missing_rw_launch1_mkdir",
+  "note": "",
+  "commandLine": "cmd.exe /c mkdir newdir",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m7_missing_rw_two_launches\\newdir"
+  ],
+  "ro": [],
+  "deny": [],
+  "exit": 0,
+  "stdout": "",
+  "stderr": ""
+ },
+ {
+  "name": "M8_missing_rw_launch2_write",
+  "note": "second launch still grants the now-existing directory",
+  "commandLine": "cmd.exe /c echo y> newdir\\b.txt & type newdir\\b.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m7_missing_rw_two_launches\\newdir"
+  ],
+  "ro": [],
+  "deny": [],
+  "exit": 0,
+  "stdout": "y",
+  "stderr": ""
+ },
+ {
+  "name": "M9_deny_leaf_rename_parent_one_launch",
+  "note": "deny FILE entry plain\\secret.txt; rename writable parent plain -> plain-old, recreate, write: BYPASS",
+  "commandLine": "cmd.exe /c ren plain plain-old & mkdir plain & echo hacked> plain\\secret.txt & type plain\\secret.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m9_deny_leaf"
+  ],
+  "ro": [],
+  "deny": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m9_deny_leaf\\plain\\secret.txt"
+  ],
+  "exit": 0,
+  "stdout": "hacked",
+  "stderr": ""
+ },
+ {
+  "name": "M16_deny_leaf_rename_parent_then_delete",
+  "note": "same deny leaf: rename parent then delete old parent -> protected original deleted",
+  "commandLine": "cmd.exe /c ren plain plain-old & rmdir /s /q plain-old & dir /b",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m16_deny_leaf_delete"
+  ],
+  "ro": [],
+  "deny": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m16_deny_leaf_delete\\plain\\secret.txt"
+  ],
+  "exit": 0,
+  "stdout": "",
+  "stderr": ""
+ },
+ {
+  "name": "M14_nested_deny_dir_rename_one_launch",
+  "note": "deny nested DIRECTORY nested\\inner; rename writable ancestor nested -> bypass",
+  "commandLine": "cmd.exe /c ren nested nested-old & mkdir nested\\inner & echo hacked> nested\\inner\\keep.txt & type nested\\inner\\keep.txt",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m14_nested_deny"
+  ],
+  "ro": [],
+  "deny": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m14_nested_deny\\nested\\inner"
+  ],
+  "exit": 0,
+  "stdout": "hacked",
+  "stderr": ""
+ },
+ {
+  "name": "M10_deny_dir_rename_one_launch",
+  "note": "control: deny DIRECT CHILD dir .git -> rename/mkdir/write all denied",
+  "commandLine": "cmd.exe /c ren .git git-old & mkdir .git & echo hacked> .git\\config",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m10_deny_dir"
+  ],
+  "ro": [],
+  "deny": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m10_deny_dir\\.git"
+  ],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。\r\n拒绝访问。\r\n拒绝访问。"
+ },
+ {
+  "name": "M11_ro_dir_rename_one_launch",
+  "note": "control: ro DIRECT CHILD dir .git -> rename/mkdir/write denied, read allowed",
+  "commandLine": "cmd.exe /c ren .git git-old & mkdir .git & echo hacked> .git\\config & type .git\\config",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m11_ro_dir"
+  ],
+  "ro": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m11_ro_dir\\.git"
+  ],
+  "deny": [],
+  "exit": 0,
+  "stdout": "orig",
+  "stderr": "拒绝访问。\r\n子目录或文件 .git 已经存在。\r\n拒绝访问。"
+ },
+ {
+  "name": "M15_rename_workspace_root_denied",
+  "note": "renaming the granted workspace root itself is denied",
+  "commandLine": "cmd.exe /c ren \"D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m15_rename_ws_root\" m15ws-renamed",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m15_rename_ws_root"
+  ],
+  "ro": [],
+  "deny": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m15_rename_ws_root\\.git"
+  ],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。"
+ },
+ {
+  "name": "M17_top_level_denied_file_rename_overwrite",
+  "note": "deny FILE that is a DIRECT CHILD of rw root: rename/overwrite/read all denied",
+  "commandLine": "cmd.exe /c ren qaqh.db qaqh.db.old & echo hacked> qaqh.db & type qaqh.db",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m17_top_deny_file"
+  ],
+  "ro": [],
+  "deny": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m17_top_deny_file\\qaqh.db"
+  ],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。\r\n拒绝访问。\r\n拒绝访问。"
+ },
+ {
+  "name": "M18_top_level_ro_file_rename_overwrite_delete",
+  "note": "ro FILE direct child of rw root: rename/overwrite/delete denied, read allowed",
+  "commandLine": "cmd.exe /c ren trusted_folders.json tf.old & echo hacked> trusted_folders.json & del trusted_folders.json & type trusted_folders.json",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m18_top_ro_file"
+  ],
+  "ro": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m18_top_ro_file\\trusted_folders.json"
+  ],
+  "deny": [],
+  "exit": 0,
+  "stdout": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m18_top_ro_file\\trusted_folders.json\r\norig-trust",
+  "stderr": "拒绝访问。\r\n拒绝访问。\r\n拒绝访问。"
+ },
+ {
+  "name": "M20_cmd_spawns_node_without_grant",
+  "note": "reproduces Access denied for node.exe as a cmd.exe child (no grant)",
+  "commandLine": "cmd.exe /c \"C:\\Program Files\\nodejs\\node.exe\" hello.js",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m19_ws"
+  ],
+  "ro": [],
+  "deny": [],
+  "exit": 1,
+  "stdout": "",
+  "stderr": "拒绝访问。"
+ },
+ {
+  "name": "M19_cmd_spawns_node_with_nodejs_dir_ro",
+  "note": "declaring readonlyPaths=[C:\\Program Files\\nodejs] fixes cmd.exe -> node.exe child launch",
+  "commandLine": "cmd.exe /c \"C:\\Program Files\\nodejs\\node.exe\" hello.js",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m19_ws"
+  ],
+  "ro": [
+   "C:\\Program Files\\nodejs"
+  ],
+  "deny": [],
+  "exit": 0,
+  "stdout": "child-node-ok v26.15.1",
+  "stderr": ""
+ },
+ {
+  "name": "M21_node_spawns_node_grandchild_with_nodejs_dir_ro",
+  "note": "root node -> node.exe grandchild works once the nodejs dir is granted readonly",
+  "commandLine": "\"C:\\Program Files\\nodejs\\node.exe\" -e \"const cp=require('child_process');try{console.log('GRANDCHILD:'+cp.execFileSync(process.execPath,['-e','console.log(123)']).toString().trim())}catch(e){console.log('GRANDCHILD-ERR '+e.code)}\"",
+  "rw": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc-extra\\m19_ws"
+  ],
+  "ro": [
+   "C:\\Program Files\\nodejs"
+  ],
+  "deny": [],
+  "exit": 0,
+  "stdout": "GRANDCHILD:123",
+  "stderr": ""
+ },
+ {
+  "name": "icacls C:\\Program Files\\nodejs\\node.exe",
+  "stdout": "C:\\Program Files\\nodejs\\node.exe BUILTIN\\Users:(I)(RX)\n                                 NT AUTHORITY\\Authenticated Users:(I)(RX)\n                                 BUILTIN\\Administrators:(I)(F)\n                                 NT AUTHORITY\\SYSTEM:(I)(F)\n\nSuccessfully processed 1 files; Failed processing 0 files\r\n"
+ },
+ {
+  "name": "icacls C:\\Program Files\\Git\\cmd\\git.exe",
+  "stdout": "C:\\Program Files\\Git\\cmd\\git.exe NT AUTHORITY\\SYSTEM:(I)(F)\n                                 BUILTIN\\Administrators:(I)(F)\n                                 BUILTIN\\Users:(I)(RX)\n                                 APPLICATION PACKAGE AUTHORITY\\ALL APPLICATION PACKAGES:(I)(RX)\n                                 APPLICATION PACKAGE AUTHORITY\\所有受限制的应用程序包:(I)(RX)\n\nSuccessfully processed 1 files; Failed processing 0 files\r\n"
+ }
+]

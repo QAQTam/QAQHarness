@@ -1,0 +1,46 @@
+# test: A10m_deny_leaf_rename_parent_one_launch   group: A
+# note: single launch, rw=[ws7b], deny=[ws7b\plain\secret.txt] (FILE entry): rename parent dir, recreate, write
+# elapsed_s: 0.16 
+# argv: ["D:\\qaqh-wt-mxc-poc\\.scratch\\mxc-node\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\wxc-exec.exe", "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\cfg\\A10m_deny_leaf_rename_parent_one_launch.json"]
+# config: {
+ "version": "1.0.0",
+ "containment": "processcontainer",
+ "process": {
+  "commandLine": "cmd.exe /c ren plain plain-old & mkdir plain & echo hacked> plain\\secret.txt & type plain\\secret.txt",
+  "cwd": "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7b_deny_leaf_single_launch",
+  "timeout": 15000
+ },
+ "filesystem": {
+  "readwritePaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7b_deny_leaf_single_launch"
+  ],
+  "readonlyPaths": [],
+  "deniedPaths": [
+   "D:\\qaqh-wt-mxc-poc\\.scratch\\poc\\run\\ws7b_deny_leaf_single_launch\\plain\\secret.txt"
+  ]
+ },
+ "network": {
+  "egress": {
+   "default": "deny"
+  },
+  "ingress": {
+   "default": "deny",
+   "hostLoopback": "deny"
+  }
+ },
+ "ui": {
+  "disable": false,
+  "clipboard": "none",
+  "injection": false
+ }
+}
+# exit: 0
+# ---- stdout ----
+hacked 
+# ---- stderr ----
+
+# ---- host observations ----
+
+
+# ---- post-run host checks ----
+host: new plain/secret.txt='hacked'; old plain-old/secret.txt='ws7b-orig-secret'
