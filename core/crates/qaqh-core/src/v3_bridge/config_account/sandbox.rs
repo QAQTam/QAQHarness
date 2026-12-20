@@ -59,8 +59,7 @@ fn map_report(report: qaqh_sandbox::preflight::SandboxPreflightReport) -> Sandbo
         SandboxBackend::LinuxBubblewrap => SandboxBackendView::LinuxBubblewrap,
         SandboxBackend::LinuxLandlockSeccomp => SandboxBackendView::LinuxLandlockSeccomp,
         SandboxBackend::ProcessHardening => SandboxBackendView::ProcessHardening,
-        SandboxBackend::WindowsToken => SandboxBackendView::WindowsToken,
-        SandboxBackend::WindowsRedirect => SandboxBackendView::WindowsRedirect,
+        SandboxBackend::WindowsProcessContainer => SandboxBackendView::WindowsProcessContainer,
         SandboxBackend::None => SandboxBackendView::None,
     };
 
@@ -115,38 +114,117 @@ mod tests {
 
     #[test]
     fn map_report_preserves_fields_and_statuses() {
-        let raw = qaqh_sandbox::preflight::SandboxPreflightReport {
-            run_id: "preflight_test".into(),
-            state: qaqh_sandbox::preflight::SandboxPreflightState::Completed,
+        use qaqh_sandbox::preflight::{
+            SandboxPreflightReport, SandboxPreflightState, SandboxPreflightStep,
+            SandboxPreflightStepStatus,
+        };
+
+        let network_remediation =
+            "无法建立有效的 loopback 负向测试；网络隔离保持“未实测”。修复环境后请重新自检。";
+        let raw = SandboxPreflightReport {
+            run_id: "preflight_mxc_test".into(),
+            state: SandboxPreflightState::Completed,
             platform: "Windows".into(),
-            effective_backend: qaqh_sandbox::SandboxBackend::WindowsRedirect,
+            effective_backend: qaqh_sandbox::SandboxBackend::WindowsProcessContainer,
             filesystem_write_enforced: true,
             network_isolation_enforced: false,
             elevated: false,
             progress_percent: 100,
             current_step_id: None,
-            steps: vec![qaqh_sandbox::preflight::SandboxPreflightStep {
-                id: "projfs_redirect".into(),
-                label: "ProjFS".into(),
-                status: qaqh_sandbox::preflight::SandboxPreflightStepStatus::Warning,
-                detail: "disabled".into(),
-                remediation: Some("DISM ...".into()),
-                required: false,
-                duration_ms: Some(4),
-            }],
-            remediations: vec!["DISM ...".into()],
+            steps: vec![
+                SandboxPreflightStep {
+                    id: "mxc_platform".into(),
+                    label: "MXC ProcessContainer 平台与后端预检（advisory）".into(),
+                    status: SandboxPreflightStepStatus::Passed,
+                    detail: "MXC 平台前置通过（advisory，不是证明）".into(),
+                    remediation: None,
+                    required: true,
+                    duration_ms: Some(3),
+                },
+                SandboxPreflightStep {
+                    id: "mxc_policy_shape".into(),
+                    label: "MXC 生产同形策略生成与静态前置 probe".into(),
+                    status: SandboxPreflightStepStatus::Passed,
+                    detail: "生产同形策略已生成并经静态 probe 前置；probe 仅作准入，不是证明".into(),
+                    remediation: None,
+                    required: true,
+                    duration_ms: Some(5),
+                },
+                SandboxPreflightStep {
+                    id: "mxc_write_isolation".into(),
+                    label: "MXC 行为探针：授权写入正对照与越界/受保护路径写入拒绝".into(),
+                    status: SandboxPreflightStepStatus::Passed,
+                    detail: "授权目录写成功；越界写、受保护路径写被拒且宿主未变".into(),
+                    remediation: None,
+                    required: true,
+                    duration_ms: Some(20),
+                },
+                SandboxPreflightStep {
+                    id: "mxc_read_isolation".into(),
+                    label: "MXC 行为探针：授权读取正对照与越权 canary 读取拒绝".into(),
+                    status: SandboxPreflightStepStatus::Passed,
+                    detail: "授权文件可读；未授权用户目录 canary 不可读".into(),
+                    remediation: None,
+                    required: true,
+                    duration_ms: Some(15),
+                },
+                SandboxPreflightStep {
+                    id: "mxc_network_isolation".into(),
+                    label: "MXC 行为探针：默认拒绝宿主 loopback 网络".into(),
+                    status: SandboxPreflightStepStatus::Warning,
+                    detail: "网络维度 NotVerified（未实测）".into(),
+                    remediation: Some(network_remediation.into()),
+                    required: true,
+                    duration_ms: Some(10),
+                },
+            ],
+            remediations: vec![network_remediation.into()],
             started_at_ms: 10,
             finished_at_ms: Some(14),
         };
 
         let view = map_report(raw);
+        assert_eq!(view.run_id, "preflight_mxc_test");
         assert_eq!(view.state, SandboxPreflightStateView::Completed);
-        assert_eq!(view.effective_backend, SandboxBackendView::WindowsRedirect);
+        assert_eq!(view.platform, "Windows");
+        assert_eq!(
+            view.effective_backend,
+            SandboxBackendView::WindowsProcessContainer
+        );
         assert!(view.filesystem_write_enforced);
         assert!(!view.network_isolation_enforced);
+        assert!(!view.elevated);
         assert_eq!(view.progress_percent, 100);
-        assert_eq!(view.steps.len(), 1);
-        assert_eq!(view.steps[0].status, SandboxPreflightStepStatusView::Warning);
-        assert_eq!(view.steps[0].remediation.as_deref(), Some("DISM ..."));
+        assert_eq!(view.current_step_id, None);
+        assert_eq!(
+            view.steps
+                .iter()
+                .map(|step| step.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "mxc_platform",
+                "mxc_policy_shape",
+                "mxc_write_isolation",
+                "mxc_read_isolation",
+                "mxc_network_isolation",
+            ]
+        );
+        assert_eq!(
+            view.steps[0].status,
+            SandboxPreflightStepStatusView::Passed
+        );
+        assert_eq!(
+            view.steps[4].status,
+            SandboxPreflightStepStatusView::Warning
+        );
+        assert_eq!(
+            view.steps[4].remediation.as_deref(),
+            Some(network_remediation)
+        );
+        assert!(view.steps[4].required);
+        assert_eq!(view.steps[4].duration_ms, Some(10));
+        assert_eq!(view.remediations, vec![network_remediation.to_string()]);
+        assert_eq!(view.started_at_ms, 10);
+        assert_eq!(view.finished_at_ms, Some(14));
     }
 }
