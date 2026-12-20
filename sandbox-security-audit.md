@@ -386,3 +386,9 @@ P0-5 的 `policy.rs` / `redirect.rs` 部分、P0-6 的 `:676-772`、P0-8 的 `pr
 3. **既有测试/实现漂移（非沙箱）**：`qaqh-tools --lib` 的 `workspace::v2::tests::web_fetch_declares_network_host_and_fails_closed_on_bad_args` 期望缺 `url` 报 `resource_missing`，实得 `field_violation`；未修、未定预期归属，交后续小修。
 4. **A2UI 资源 CRLF 泄漏（测试健壮性，已修）**：`bundled_qaqh_a2ui_skill_example_compiles_cleanly` 在 Windows `text=auto` CRLF 检出的 worktree 下按 LF 查围栏必失败；PR-0 `9a48539a` 归一化后变绿，断言不变。
 5. **CI 基线口径**：`qaqh-tools --lib` 在 Windows 有以上 3 项既有红灯（其余 462 项全绿）；PR-0 的 `sandbox-tools-baseline` 先在 Windows 只纳入 `qaqh-sandbox --lib`（38/38 绿），`qaqh-tools --lib` 与 Linux 沙箱集成只在 ubuntu 端纳入；Windows `qaqh-tools --lib` 待 `pr0-tools-red` 消红后恢复（见 ADR-0078 基线记录）。
+
+### 11.8 所有者裁决（2026-12-20，第二阶段启动）
+
+- 第一阶段 PR-0、包 A 与三路 MXC 研判已合入 `main` 并清理全部旧 worktree（`main` 未 push）。随后所有者指示：**第二阶段优先确保 Windows 落地；Linux/macOS 冻结，Linux 待 release 后另排期。**
+- 据此新增 [ADR-0080](../docs/adr/0080-windows-mxc-execution-layer-and-linux-freeze.md)（状态：`已采纳（未实施）`）：Windows 唯一执行层为 MXC ProcessContainer（`mxc-sdk =1.3.0`，进程内 Rust SDK、管道会话）；ADR-0076 / ADR-0077 被取代，ADR-0079 保留为研判证据。接受 ADR-0079 的 B4 顶层形态、无 ProjFS 回滚、`UiPolicy.disable=false` 与遥测空路径等取舍；Linux/macOS 本阶段仅冻结，不做扩展。
+- 本阶段完成判据、MXC 证明自检义务与旧 Windows 后端删除清单见 ADR-0080；实施完成前不得声称 Windows 沙箱已按 MXC 落地。
