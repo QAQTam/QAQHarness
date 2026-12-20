@@ -49,6 +49,7 @@ impl ExecRisk {
         }
     }
 
+    #[cfg(test)]
     pub fn kind(&self) -> RiskKind {
         self.kind
     }
