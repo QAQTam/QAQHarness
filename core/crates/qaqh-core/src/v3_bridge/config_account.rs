@@ -15,6 +15,7 @@ use crate::v3_server::facade::CallContext;
 
 mod account_map;
 mod hooks;
+mod sandbox;
 mod support;
 
 use support::{identity_scope, now_ms, redact};
@@ -39,6 +40,7 @@ pub(crate) async fn handle_config(
             | ConfigRequest::UpsertAcpAgent { .. }
             | ConfigRequest::DeleteAcpAgent { .. }
             | ConfigRequest::SetProjectHooksTrust { .. }
+            | ConfigRequest::StartSandboxPreflight { .. }
     ) {
         context.identity.require_owner("Config::Write/Reload")?;
     }
@@ -213,6 +215,8 @@ pub(crate) async fn handle_config(
             backend.publish_daemon_event(DaemonEvent::ConfigChanged);
             Ok(response)
         }
+        ConfigRequest::StartSandboxPreflight { force } => sandbox::start_preflight(force).await,
+        ConfigRequest::SandboxPreflightStatus => sandbox::preflight_status().await,
         ConfigRequest::UpsertProvider {
             provider,
             expected_revision,

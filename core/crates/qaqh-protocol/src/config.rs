@@ -220,6 +220,13 @@ pub enum ConfigRequest {
         /// 期望的项目 Hooks 摘要（Fail-Closed：批准时必须与磁盘重算摘要一致）。
         expected_digest: String,
     },
+    /// 启动沙箱环境分步自检（若正在运行则直接返回当前快照）。
+    StartSandboxPreflight {
+        /// 是否强制忽略已完成缓存重新运行全部探针。
+        force: bool,
+    },
+    /// 查询当前沙箱环境自检状态与步骤详情（空闲时自动触发首轮自检）。
+    SandboxPreflightStatus,
 }
 
 /// Hook 来源类型。
@@ -296,6 +303,105 @@ pub struct HooksOverviewView {
     pub project_trust: Option<ProjectHooksTrustView>,
 }
 
+/// 沙箱后端类型视图（对应 `qaqh_config::policy::SandboxBackend`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SandboxBackendView {
+    /// 自动探测平台最佳沙箱后端。
+    Auto,
+    /// Linux Bubblewrap 命名空间隔离。
+    LinuxBubblewrap,
+    /// Linux Landlock LSM + seccomp-bpf 隔离。
+    LinuxLandlockSeccomp,
+    /// 仅基础进程加固。
+    ProcessHardening,
+    /// Windows 受限令牌 + Capability SID DACL 隔离。
+    WindowsToken,
+    /// Windows ProjFS 虚拟重定向 + 受限令牌隔离。
+    WindowsRedirect,
+    /// 无内核沙箱隔离。
+    None,
+}
+
+/// 沙箱自检整体运行状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SandboxPreflightStateView {
+    /// 尚未运行。
+    Idle,
+    /// 正在分步执行探针。
+    Running,
+    /// 全部必选步骤完成。
+    Completed,
+    /// 必选步骤失败。
+    Failed,
+}
+
+/// 沙箱自检单步状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SandboxPreflightStepStatusView {
+    /// 等待执行。
+    Pending,
+    /// 正在执行。
+    Running,
+    /// 通过。
+    Passed,
+    /// 告警（可运行但能力受限或处于降级模式）。
+    Warning,
+    /// 失败。
+    Failed,
+    /// 已跳过。
+    Skipped,
+}
+
+/// 沙箱自检单步结果视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPreflightStepView {
+    /// 步骤稳定标识（如 `restricted_token`、`dacl_write_isolation`）。
+    pub id: String,
+    /// 面向用户的中文步骤标题。
+    pub label: String,
+    /// 当前步骤状态。
+    pub status: SandboxPreflightStepStatusView,
+    /// 实测说明文本。
+    pub detail: String,
+    /// 可选修复建议（告警或失败时给出）。
+    pub remediation: Option<String>,
+    /// 是否为必选探针。
+    pub required: bool,
+    /// 步骤耗时（毫秒）。
+    pub duration_ms: Option<u64>,
+}
+
+/// 沙箱环境分步自检报告视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPreflightReportView {
+    /// 本次运行标识。
+    pub run_id: String,
+    /// 整体状态。
+    pub state: SandboxPreflightStateView,
+    /// 平台名称（如 `Windows`、`linux`）。
+    pub platform: String,
+    /// 当前实际生效的沙箱后端。
+    pub effective_backend: SandboxBackendView,
+    /// 是否已实测强制文件系统写隔离。
+    pub filesystem_write_enforced: bool,
+    /// 是否强制网络隔离。
+    pub network_isolation_enforced: bool,
+    /// daemon 当前是否处于提权（管理员）状态。
+    pub elevated: bool,
+    /// 总体进度百分比（0–100）。
+    pub progress_percent: u8,
+    /// 当前正在执行的步骤 ID。
+    pub current_step_id: Option<String>,
+    /// 全部分步结果。
+    pub steps: Vec<SandboxPreflightStepView>,
+    /// 去重后的修复建议汇总。
+    pub remediations: Vec<String>,
+    /// 开始时间戳（Unix 毫秒）。
+    pub started_at_ms: i64,
+    /// 结束时间戳（Unix 毫秒）。
+    pub finished_at_ms: Option<i64>,
+}
+
 /// 配置域回执。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigResponse {
@@ -326,6 +432,8 @@ pub enum ConfigResponse {
     AcpProbe(AcpProbeResultView),
     /// 三来源 Hooks 发现与信任状态总览。
     HooksOverview(HooksOverviewView),
+    /// 沙箱环境分步自检状态与报告。
+    SandboxPreflight(SandboxPreflightReportView),
     /// 已写入。
     Stored,
     /// 已重载。

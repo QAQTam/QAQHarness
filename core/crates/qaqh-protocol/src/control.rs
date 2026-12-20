@@ -217,7 +217,8 @@ impl ConfigRequest {
             | Self::ListProviderPresets
             | Self::ListAcpAgents
             | Self::ProbeAcpAgent { .. }
-            | Self::InspectHooks { .. } => false,
+            | Self::InspectHooks { .. }
+            | Self::SandboxPreflightStatus => false,
             Self::Set { .. }
             | Self::Reload
             | Self::PatchFull { .. }
@@ -230,7 +231,8 @@ impl ConfigRequest {
             | Self::ScanAcpAgents
             | Self::UpsertAcpAgent { .. }
             | Self::DeleteAcpAgent { .. }
-            | Self::SetProjectHooksTrust { .. } => true,
+            | Self::SetProjectHooksTrust { .. }
+            | Self::StartSandboxPreflight { .. } => true,
         }
     }
 }

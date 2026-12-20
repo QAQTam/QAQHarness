@@ -210,6 +210,8 @@ pub struct DaemonStore {
     pub mcp: crate::mcp_state::McpWorkbench,
     /// Hooks 配置、三来源审计与信任审批状态(渲染在 hooks_ui)。
     pub hooks: crate::hooks_state::HooksWorkbench,
+    /// 沙箱环境分步自检状态(渲染在 sandbox_ui)。
+    pub sandbox: crate::sandbox_ui::SandboxPreflightState,
     pub requests: UnboundedSender<BridgeRequest>,
 }
 
@@ -355,6 +357,7 @@ impl DaemonStore {
             session_subs: Vec::new(),
             mcp: crate::mcp_state::McpWorkbench::default(),
             hooks: crate::hooks_state::HooksWorkbench::default(),
+            sandbox: crate::sandbox_ui::SandboxPreflightState::default(),
             requests,
         }
     }
@@ -597,6 +600,10 @@ impl DaemonStore {
             ) {
                 self.refresh_accounts();
                 self.refresh_account_balances();
+            }
+            if editor == SettingsEditor::Config {
+                let tx = self.requests.clone();
+                self.sandbox.request_status(&tx);
             }
         }
         cx.notify();
@@ -1297,6 +1304,11 @@ impl DaemonStore {
                 self.hooks.saving = false;
                 cx.notify();
             }
+            Ok(ConfigResponse::SandboxPreflight(report)) => {
+                let tx = self.requests.clone();
+                self.sandbox.apply_report(report, tx, cx);
+                cx.notify();
+            }
             Ok(ConfigResponse::Stored | ConfigResponse::Reloaded) => {
                 self.refresh_config();
                 if self.hooks.saving || self.tools_tab == ToolsTab::Hooks {
@@ -1327,6 +1339,7 @@ impl DaemonStore {
                     self.hooks.saving = false;
                     self.hooks.error = Some(error.clone());
                 }
+                self.sandbox.apply_error(error.clone());
                 self.last_operation = Some(format!("配置操作失败：{error}"));
                 cx.notify();
             }

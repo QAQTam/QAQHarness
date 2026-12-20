@@ -72,7 +72,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 12, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 13, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -865,6 +865,31 @@ fn shell_marketplace_config_domains_round_trip() {
             decided_at: None,
             store_corrupt: false,
         }),
+    }));
+    round_trip(ConfigRequest::StartSandboxPreflight { force: true });
+    round_trip(ConfigRequest::SandboxPreflightStatus);
+    round_trip(ConfigResponse::SandboxPreflight(SandboxPreflightReportView {
+        run_id: "preflight_1_1".into(),
+        state: SandboxPreflightStateView::Completed,
+        platform: "Windows".into(),
+        effective_backend: SandboxBackendView::WindowsToken,
+        filesystem_write_enforced: true,
+        network_isolation_enforced: false,
+        elevated: false,
+        progress_percent: 100,
+        current_step_id: None,
+        steps: vec![SandboxPreflightStepView {
+            id: "dacl_write_isolation".into(),
+            label: "工作区内核 DACL 写隔离探针".into(),
+            status: SandboxPreflightStepStatusView::Passed,
+            detail: "ok".into(),
+            remediation: Some("DISM ...".into()),
+            required: true,
+            duration_ms: Some(12),
+        }],
+        remediations: vec!["DISM ...".into()],
+        started_at_ms: 1_700_000_000_000,
+        finished_at_ms: Some(1_700_000_000_050),
     }));
     round_trip(ConfigResponse::AcpProbe(AcpProbeResultView {
         agent_id: "agy".into(),

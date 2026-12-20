@@ -1826,6 +1826,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
         .flex_col()
         .gap_5()
         .child(run_policy)
+        .child(crate::sandbox_ui::render_card(daemon, cx, t))
         .child(goal_section)
         .child(section_card("工具集成", integration_rows, t))
 }

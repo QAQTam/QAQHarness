@@ -1,0 +1,518 @@
+//! 设置页「全局策略 → 沙箱环境自检」状态与卡片渲染。
+//!
+//! - 复用 `qaqh-core` 既有的 `qaqh_sandbox::preflight` 内核探针；
+//! - 进入全局策略页自动查询 `ConfigRequest::SandboxPreflightStatus`，
+//!   运行中每 250ms 轮询一次直至终态（带上限防止无限轮询）。
+
+use std::time::Duration;
+
+use futures::channel::mpsc::UnboundedSender;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::prelude::*;
+use gpui_kit::{ClipboardItem, Context, Div, FontWeight, SharedString, div, px, relative};
+use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, card, pill, soft};
+use qaqh_gpui_kit::theme::Palette;
+use qaqh_gpui_wire::bridge::BridgeRequest;
+use qaqh_protocol::{
+    ConfigRequest, SandboxBackendView, SandboxPreflightReportView, SandboxPreflightStateView,
+    SandboxPreflightStepStatusView, SandboxPreflightStepView,
+};
+
+use crate::daemon::DaemonStore;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_POLLS: u32 = 80;
+
+#[derive(Default)]
+pub struct SandboxPreflightState {
+    pub report: Option<SandboxPreflightReportView>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub last_copied_step: Option<String>,
+    poll_epoch: u64,
+    poll_count: u32,
+}
+
+impl SandboxPreflightState {
+    pub fn request_status(&mut self, tx: &UnboundedSender<BridgeRequest>) {
+        self.loading = true;
+        self.error = None;
+        self.poll_count = 0;
+        self.poll_epoch = self.poll_epoch.wrapping_add(1);
+        if tx
+            .unbounded_send(BridgeRequest::Config(ConfigRequest::SandboxPreflightStatus))
+            .is_err()
+        {
+            self.loading = false;
+            self.error = Some("连接已断开，无法获取沙箱自检状态".into());
+        }
+    }
+
+    pub fn start(&mut self, tx: &UnboundedSender<BridgeRequest>, force: bool) {
+        self.loading = true;
+        self.error = None;
+        self.last_copied_step = None;
+        self.poll_count = 0;
+        self.poll_epoch = self.poll_epoch.wrapping_add(1);
+        if tx
+            .unbounded_send(BridgeRequest::Config(ConfigRequest::StartSandboxPreflight {
+                force,
+            }))
+            .is_err()
+        {
+            self.loading = false;
+            self.error = Some("连接已断开，无法启动沙箱自检".into());
+        }
+    }
+
+    pub fn apply_report(
+        &mut self,
+        report: SandboxPreflightReportView,
+        tx: UnboundedSender<BridgeRequest>,
+        cx: &mut Context<DaemonStore>,
+    ) {
+        let running = report.state == SandboxPreflightStateView::Running;
+        self.report = Some(report);
+        self.loading = false;
+        self.error = None;
+        if running && self.poll_count < MAX_POLLS {
+            self.poll_count += 1;
+            let epoch = self.poll_epoch;
+            cx.spawn(async move |daemon, cx| {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let _ = daemon.update(cx, |daemon, _| {
+                    if daemon.sandbox.poll_epoch == epoch
+                        && daemon.sandbox.report.as_ref().is_some_and(|r| {
+                            r.state == SandboxPreflightStateView::Running
+                        })
+                    {
+                        let _ = tx.unbounded_send(BridgeRequest::Config(
+                            ConfigRequest::SandboxPreflightStatus,
+                        ));
+                    }
+                });
+            })
+            .detach();
+        } else if !running {
+            self.poll_count = 0;
+        }
+    }
+
+    pub fn apply_error(&mut self, error: String) -> bool {
+        if !self.loading {
+            return false;
+        }
+        self.loading = false;
+        self.error = Some(error);
+        true
+    }
+}
+
+pub fn backend_label(backend: SandboxBackendView) -> &'static str {
+    match backend {
+        SandboxBackendView::Auto => "自动选择",
+        SandboxBackendView::LinuxBubblewrap => "Bubblewrap 命名空间",
+        SandboxBackendView::LinuxLandlockSeccomp => "Landlock + Seccomp",
+        SandboxBackendView::ProcessHardening => "基础进程加固",
+        SandboxBackendView::WindowsToken => "TokenPlane（受限令牌 + DACL）",
+        SandboxBackendView::WindowsRedirect => "RedirectPlane（ProjFS + 受限令牌）",
+        SandboxBackendView::None => "无内核隔离",
+    }
+}
+
+/// 若修复建议中包含常见可复制命令（如 `DISM /Online ...`），提取命令本体供一键复制。
+pub fn extract_remediation_command(text: &str) -> Option<&str> {
+    for marker in ["DISM ", "dism ", "sudo ", "sysctl "] {
+        if let Some(pos) = text.find(marker) {
+            let cmd = text[pos..].trim();
+            if !cmd.is_empty() {
+                return Some(cmd);
+            }
+        }
+    }
+    None
+}
+
+fn has_warning(report: &SandboxPreflightReportView) -> bool {
+    report
+        .steps
+        .iter()
+        .any(|s| s.status == SandboxPreflightStepStatusView::Warning)
+}
+
+pub fn render_card(
+    daemon: &DaemonStore,
+    cx: &mut Context<DaemonStore>,
+    t: &Palette,
+) -> Div {
+    let state = &daemon.sandbox;
+    let tx = daemon.requests.clone();
+
+    let (status_label, status_color) = match &state.report {
+        None if state.loading => ("检测中…".to_string(), t.accent),
+        None => ("待检测".to_string(), t.dim),
+        Some(r) => match r.state {
+            SandboxPreflightStateView::Idle => ("待检测".to_string(), t.dim),
+            SandboxPreflightStateView::Running => (format!("检测中 {}%", r.progress_percent), t.accent),
+            SandboxPreflightStateView::Completed if has_warning(r) => ("已就绪（含提示）".to_string(), t.warn),
+            SandboxPreflightStateView::Completed => ("已就绪".to_string(), t.ok),
+            SandboxPreflightStateView::Failed => ("检测未通过".to_string(), t.bad),
+        },
+    };
+
+    let subtitle = match &state.report {
+        Some(r) => format!("{} · {}", backend_label(r.effective_backend), r.platform),
+        None => "检测受限令牌、DACL 写隔离、敏感目录保护与平台沙箱能力".to_string(),
+    };
+
+    let is_running = state.loading
+        || state
+            .report
+            .as_ref()
+            .is_some_and(|r| r.state == SandboxPreflightStateView::Running);
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .child(
+                    div()
+                        .size(px(32.))
+                        .flex_none()
+                        .rounded(px(RADIUS_CONTROL))
+                        .bg(soft(status_color, 0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Shield)
+                                .with_size(Size::Small)
+                                .text_color(status_color),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text)
+                                .child("沙箱环境自检"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.dim)
+                                .truncate()
+                                .child(SharedString::from(subtitle)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_none()
+                .child(pill(&status_label, status_color, t))
+                .child(button(
+                    cx,
+                    BtnKind::Soft,
+                    "sandbox-preflight-rerun",
+                    if is_running { "检测中…" } else { "重新检测" },
+                    t,
+                    cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
+                        daemon.sandbox.start(&tx, true);
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    let mut body = card(t).overflow_hidden().flex().flex_col().child(header);
+
+    // 进度条（运行中或完成后显示 3px 细条）
+    if let Some(report) = &state.report {
+        let pct = (f32::from(report.progress_percent.min(100)) / 100.0).clamp(0.0, 1.0);
+        body = body.child(
+            div()
+                .w_full()
+                .h(px(3.))
+                .bg(soft(t.border_subtle, 0.8))
+                .child(div().h_full().w(relative(pct)).bg(status_color)),
+        );
+
+        // 能力摘要胶囊行
+        let mut caps_row = div()
+            .px_4()
+            .py_2p5()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .child(pill(
+                if report.filesystem_write_enforced {
+                    "写隔离：已实测"
+                } else {
+                    "写隔离：未生效"
+                },
+                if report.filesystem_write_enforced {
+                    t.ok
+                } else {
+                    t.bad
+                },
+                t,
+            ))
+            .child(pill(
+                if report.network_isolation_enforced {
+                    "网络隔离：已启用"
+                } else {
+                    "网络隔离：未启用"
+                },
+                if report.network_isolation_enforced {
+                    t.ok
+                } else {
+                    t.dim
+                },
+                t,
+            ));
+        if report.elevated {
+            caps_row = caps_row.child(pill("管理员提权运行", t.warn, t));
+        }
+        body = body.child(caps_row);
+    }
+
+    if let Some(err) = &state.error {
+        body = body.child(
+            div()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::CircleX)
+                        .with_size(Size::XSmall)
+                        .text_color(t.bad),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.bad)
+                        .child(SharedString::from(err.clone())),
+                ),
+        );
+    }
+
+    match &state.report {
+        Some(report) => {
+            for (idx, step) in report.steps.iter().enumerate() {
+                body = body.child(step_row(
+                    idx,
+                    step,
+                    state.last_copied_step.as_deref() == Some(step.id.as_str()),
+                    cx,
+                    t,
+                ));
+            }
+        }
+        None if state.error.is_none() => {
+            body = body.child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(t.border_subtle)
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child(if state.loading {
+                        "正在向 daemon 请求沙箱环境自检报告…"
+                    } else {
+                        "点击右上角「重新检测」启动本机沙箱内核探针。"
+                    }),
+            );
+        }
+        None => {}
+    }
+
+    body
+}
+
+fn step_row(
+    idx: usize,
+    step: &SandboxPreflightStepView,
+    copied: bool,
+    cx: &mut Context<DaemonStore>,
+    t: &Palette,
+) -> Div {
+    let (icon, color) = match step.status {
+        SandboxPreflightStepStatusView::Pending => (IconName::Circle, t.dim),
+        SandboxPreflightStepStatusView::Running => (IconName::LoaderCircle, t.accent),
+        SandboxPreflightStepStatusView::Passed => (IconName::CircleCheck, t.ok),
+        SandboxPreflightStepStatusView::Warning => (IconName::TriangleAlert, t.warn),
+        SandboxPreflightStepStatusView::Failed => (IconName::CircleX, t.bad),
+        SandboxPreflightStepStatusView::Skipped => (IconName::Circle, t.dim),
+    };
+
+    let mut content = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text)
+                                .truncate()
+                                .child(SharedString::from(step.label.clone())),
+                        )
+                        .when(step.required, |d| {
+                            d.child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(px(RADIUS_CHIP))
+                                    .bg(soft(t.dim, 0.12))
+                                    .text_xs()
+                                    .text_color(t.dim)
+                                    .child("必选"),
+                            )
+                        }),
+                )
+                .when_some(step.duration_ms, |d, ms| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(t.dim)
+                            .child(format!("{ms} ms")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(t.dim)
+                .child(SharedString::from(step.detail.clone())),
+        );
+
+    if let Some(remediation) = &step.remediation {
+        let copy_cmd = extract_remediation_command(remediation).map(str::to_owned);
+        let step_id = step.id.clone();
+        let mut rem_box = div()
+            .mt_0p5()
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(RADIUS_CHIP))
+            .bg(soft(color, 0.08))
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .pt(px(2.))
+                            .flex_none()
+                            .child(Icon::new(IconName::Info).with_size(Size::XSmall).text_color(color)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text)
+                            .child(SharedString::from(remediation.clone())),
+                    ),
+            );
+        if let Some(cmd) = copy_cmd {
+            rem_box = rem_box.child(button(
+                cx,
+                BtnKind::Ghost,
+                format!("sandbox-copy-cmd-{idx}"),
+                if copied { "已复制" } else { "复制命令" },
+                t,
+                cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                    daemon.sandbox.last_copied_step = Some(step_id.clone());
+                    cx.notify();
+                }),
+            ));
+        }
+        content = content.child(rem_box);
+    }
+
+    let mut row = div()
+        .px_4()
+        .py_2p5()
+        .flex()
+        .items_start()
+        .gap_2p5();
+    if idx > 0 {
+        row = row.border_t_1().border_color(t.border_subtle);
+    }
+    row.child(
+        div()
+            .pt(px(2.))
+            .flex_none()
+            .child(Icon::new(icon).with_size(Size::Small).text_color(color)),
+    )
+    .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_remediation_command_finds_dism_and_ignores_plain_prose() {
+        let hint = "建议开启 Windows ProjFS 以获得虚拟视图写重定向隔离（管理员终端执行一次）：DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart";
+        assert_eq!(
+            extract_remediation_command(hint),
+            Some("DISM /Online /Enable-Feature /FeatureName:Client-ProjFS /NoRestart")
+        );
+        assert_eq!(extract_remediation_command("请以普通用户身份启动客户端。"), None);
+    }
+
+    #[test]
+    fn backend_label_returns_readable_names() {
+        assert_eq!(backend_label(SandboxBackendView::WindowsToken), "TokenPlane（受限令牌 + DACL）");
+        assert_eq!(backend_label(SandboxBackendView::WindowsRedirect), "RedirectPlane（ProjFS + 受限令牌）");
+        assert_eq!(backend_label(SandboxBackendView::None), "无内核隔离");
+    }
+}
