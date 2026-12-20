@@ -1,10 +1,10 @@
 # ADR-0076 Windows 隔离路线：AppContainer 为上线前提（MXC 探究待裁）
 
-- **状态**: 已采纳（未实施）——若 MXC 通过 S1–S6，将以新 ADR 取代本 ADR
+- **状态**: 已被 [ADR-0080](0080-windows-mxc-execution-layer-and-linux-freeze.md) 取代（未实施，不执行）· 2026-12-20；保留为被否决路线记录
 - **决策日期**: 2026-12-20
 - **决策人**: 仓库所有者（审计 r2 §9 决策④ / ④-a / ④-b / ④-c；④-b、④-c 由所有者授权复审者代决）
 - **来源**: 审计 r2 §9、§10 B8、§11
-- **MXC 研判处**: 三路研判已完成，见 [ADR-0079](./0079-mxc-windows-execution-layer-conditional-proposal.md)（状态：`提议中`）；在其裁决前本 ADR 仍为有效路线。
+- **MXC 研判处**: 三路研判已完成（见 [ADR-0079](./0079-mxc-windows-execution-layer-conditional-proposal.md)）；所有者已选择 MXC 路线，本 ADR 被 ADR-0080 取代。
 - **关联条目**: P0-5、P0-6、P0-8、P1-3、P1-11、P3-4、P3-7
 
 ## 背景
