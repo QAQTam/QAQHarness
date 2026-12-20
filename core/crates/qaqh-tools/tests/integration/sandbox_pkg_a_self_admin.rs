@@ -1,0 +1,51 @@
+//! P1-14 / 包 A A3：自管理路径守卫的回归反证。
+
+use qaqh_tools::permission::{is_exec_self_administration_path, is_self_administration_path};
+
+#[test]
+fn self_admin_guard_covers_db_trust_and_exec_session_data() {
+    let data = qaqh_config::platform::data_dir();
+    if !data.is_absolute() {
+        return;
+    }
+
+    for path in [
+        data.join("qaqh.db"),
+        data.join("qaqh.db-wal"),
+        data.join("qaqh.db-shm"),
+        data.join("security")
+            .join("workspace-hook-trust-v1.json"),
+        data.join("workspace")
+            .join("sessions")
+            .join("seed-a")
+            .join("trusted_folders.json"),
+    ] {
+        assert!(
+            is_self_administration_path(&path),
+            "self-managed path must stay protected: {path:?}"
+        );
+    }
+
+    let sessions = qaqh_config::platform::sessions_dir();
+    let session_file = sessions.join("seed-a").join("messages.jsonl");
+
+    // 文件读写工具仍可免审批读取普通会话数据（既有契约，见 permission.rs 的测试）。
+    assert!(
+        !is_self_administration_path(&session_file),
+        "ordinary session data must not be reclassified as daemon self-configuration"
+    );
+
+    // exec 的 cwd / 参数落在会话数据目录时必须按自管理面处理（相对路径也不放行）。
+    assert!(
+        is_exec_self_administration_path(&session_file),
+        "exec inside the sessions dir must require approval"
+    );
+    assert!(
+        is_exec_self_administration_path(&sessions.join("seed-a")),
+        "exec cwd inside the sessions dir must require approval"
+    );
+    assert!(
+        !is_exec_self_administration_path(&std::env::temp_dir().join("qaqh-pkg-a-ordinary.txt")),
+        "ordinary temp paths must not be classified as self-administration"
+    );
+}
