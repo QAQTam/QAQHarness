@@ -249,24 +249,25 @@ pub fn duplicate_output(session_id: &str) -> String {
 }
 
 #[must_use]
-pub fn ctx_footer(used_tokens: u32, window_tokens: u32, soft_handoff_tokens: u32) -> String {
-    match ContextUsage::new(used_tokens, window_tokens) {
-        Some(usage) if soft_handoff_tokens > 0 && usage.used_tokens >= soft_handoff_tokens => {
-            format!(
-                "\n[#ctx {}% · {}k/{}k · high context; consider milestone handoff]",
-                usage.used_pct(),
-                usage.used_tokens / 1000,
-                usage.window_tokens / 1000
-            )
-        }
-        Some(usage) => format!(
-            "\n[#ctx {}% · {}k/{}k]",
-            usage.used_pct(),
-            usage.used_tokens / 1000,
-            usage.window_tokens / 1000
-        ),
-        None => String::new(),
+pub fn soft_handoff_reminder(
+    used_tokens: u32,
+    window_tokens: u32,
+    soft_handoff_tokens: u32,
+) -> Option<String> {
+    if soft_handoff_tokens == 0 {
+        return None;
     }
+    let usage = ContextUsage::new(used_tokens, window_tokens)?;
+    if usage.used_tokens < soft_handoff_tokens {
+        return None;
+    }
+    Some(format!(
+        "[Context notice] Used {}k/{}k tokens ({}%), reaching your soft handoff threshold ({}k). Consider calling `handoff` at the next clean milestone.",
+        usage.used_tokens / 1000,
+        usage.window_tokens / 1000,
+        usage.used_pct(),
+        soft_handoff_tokens / 1000,
+    ))
 }
 
 #[must_use]
@@ -429,9 +430,14 @@ mod tests {
     }
 
     #[test]
-    fn ctx_footer_silent_without_window() {
-        assert!(ctx_footer(1000, 0, 0).is_empty());
-        assert!(ctx_footer(80_000, 100_000, 0).contains("80%"));
+    fn soft_handoff_reminder_fires_only_at_or_above_configured_threshold() {
+        assert!(soft_handoff_reminder(400_000, 1_048_576, 0).is_none());
+        assert!(soft_handoff_reminder(350_000, 1_048_576, 400_000).is_none());
+        assert!(soft_handoff_reminder(400_000, 0, 400_000).is_none());
+        let msg = soft_handoff_reminder(400_000, 1_048_576, 400_000)
+            .expect("must fire once soft threshold is reached");
+        assert!(msg.contains("400k/1048k"), "{msg}");
+        assert!(msg.contains("handoff"), "{msg}");
     }
 
     #[test]
@@ -474,13 +480,5 @@ mod tests {
         assert!(!is_context_overflow("HTTP 429: rate limited"));
     }
 
-    #[test]
-    fn ctx_footer_respects_user_soft_handoff_tokens() {
-        assert_eq!(ctx_footer(400_000, 1_048_576, 0), "\n[#ctx 38% · 400k/1048k]");
-        assert_eq!(ctx_footer(350_000, 1_048_576, 400_000), "\n[#ctx 33% · 350k/1048k]");
-        assert_eq!(
-            ctx_footer(400_000, 1_048_576, 400_000),
-            "\n[#ctx 38% · 400k/1048k · high context; consider milestone handoff]"
-        );
-    }
+
 }

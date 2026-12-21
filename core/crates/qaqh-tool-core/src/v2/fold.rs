@@ -114,34 +114,85 @@ fn summarize_unified_diff_hunks(diff: &str) -> String {
     }
 }
 
-pub(crate) fn fold_head_tail(
+pub(crate) fn fold_exec_output(
     text: &str,
+    exit_code: Option<i32>,
+    yielded: bool,
     budget: usize,
-    next: impl FnOnce(u64) -> Continuation,
+    log_path: Option<&str>,
 ) -> (String, Option<Continuation>) {
+    const EXEC_YIELDED_MAX_CHARS: usize = 2_000;
+    const EXEC_OK_MAX_CHARS: usize = 4_000;
+    const EXEC_FAIL_MAX_CHARS: usize = 6_000;
+
+    let (cap, tail_only) = if yielded {
+        (budget.min(EXEC_YIELDED_MAX_CHARS), true)
+    } else if exit_code == Some(0) {
+        (budget.min(EXEC_OK_MAX_CHARS), true)
+    } else {
+        (budget.min(EXEC_FAIL_MAX_CHARS), false)
+    };
+
     let total_chars = text.chars().count();
-    if total_chars <= budget {
+    if total_chars <= cap {
         return (text.to_owned(), None);
     }
-    if budget == 0 {
-        return (String::new(), Some(next(1)));
+
+    let continuation = log_path.map(|path| Continuation::ReadPath {
+        path: path.to_owned(),
+        offset_line: 1,
+    });
+    if cap == 0 {
+        return (String::new(), continuation);
     }
-    let marker_max = format!("\n\n[... {total_chars} chars omitted; showing head+tail ...]\n\n");
-    let marker_max_chars = marker_max.chars().count();
-    if budget <= marker_max_chars + 8 {
-        let tail: String = text
+
+    let log_suffix = match log_path {
+        Some(path) => format!("; full log: {path} — use grep/read to inspect"),
+        None => String::new(),
+    };
+    let total_lines = text.lines().count();
+
+    if tail_only {
+        let probe = format!(
+            "[truncated: {total_chars} chars / {total_lines} lines omitted; showing tail{log_suffix}]\n"
+        );
+        let probe_chars = probe.chars().count();
+        let tail_budget = cap.saturating_sub(probe_chars);
+        let raw_tail: String = text
             .chars()
-            .skip(total_chars.saturating_sub(budget))
+            .skip(total_chars.saturating_sub(tail_budget))
             .collect();
-        return (tail, Some(next(1)));
+        let kept_chars = raw_tail.chars().count();
+        let omitted_chars = total_chars.saturating_sub(kept_chars);
+        let omitted_lines = text
+            .get(..text.len().saturating_sub(raw_tail.len()))
+            .map(|head| head.matches('\n').count())
+            .unwrap_or(0);
+        let header = format!(
+            "[truncated: {omitted_chars} chars / {omitted_lines} lines omitted; showing tail{log_suffix}]\n"
+        );
+        return (format!("{header}{raw_tail}"), continuation);
     }
-    let available = budget - marker_max_chars;
-    let head_chars = available / 4;
+
+    let probe = format!(
+        "\n\n[truncated: {total_chars} chars / {total_lines} lines omitted; showing head+tail{log_suffix}]\n\n"
+    );
+    let probe_chars = probe.chars().count();
+    if cap <= probe_chars + 8 {
+        let tail: String = text.chars().skip(total_chars.saturating_sub(cap)).collect();
+        return (tail, continuation);
+    }
+    let available = cap - probe_chars;
+    let head_chars = available * 3 / 10;
     let tail_chars = available - head_chars;
-    let omitted = total_chars - head_chars - tail_chars;
+    let omitted_chars = total_chars.saturating_sub(head_chars + tail_chars);
     let head: String = text.chars().take(head_chars).collect();
     let tail: String = text.chars().skip(total_chars - tail_chars).collect();
-    let offset_line = head.matches('\n').count() as u64 + 1;
-    let marker = format!("\n\n[... {omitted} chars omitted; showing head+tail ...]\n\n");
-    (format!("{head}{marker}{tail}"), Some(next(offset_line)))
+    let omitted_lines = total_lines
+        .saturating_sub(head.lines().count())
+        .saturating_sub(tail.lines().count());
+    let marker = format!(
+        "\n\n[truncated: {omitted_chars} chars / {omitted_lines} lines omitted; showing head+tail{log_suffix}]\n\n"
+    );
+    (format!("{head}{marker}{tail}"), continuation)
 }

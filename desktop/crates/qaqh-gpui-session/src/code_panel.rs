@@ -163,6 +163,7 @@ pub enum DrawerTab {
     Git,
     Files,
     Preview,
+    Background,
 }
 
 pub struct CodePanel {
@@ -221,8 +222,28 @@ pub fn open_tab(store: &mut SessionStore, tab: DrawerTab, cx: &mut Context<Sessi
                 .ensure_root_loaded(&store.session_id, &store.requests);
         }
         DrawerTab::Preview => {}
+        DrawerTab::Background => {
+            crate::terminal_panel::sync(store, cx);
+        }
     }
     set_open(store, true, cx);
+    cx.notify();
+}
+
+pub fn open_background(
+    store: &mut SessionStore,
+    exec_id: Option<qaqh_protocol::ExecSessionId>,
+    cx: &mut Context<SessionStore>,
+) {
+    if let Some(id) = exec_id {
+        store.terminal_panel.selected = Some(id);
+        store.terminal_panel.active = None;
+        store.terminal_panel.synced = None;
+        store.terminal_panel.synced_style = None;
+    }
+    store.code_panel.tab = DrawerTab::Background;
+    set_open(store, true, cx);
+    crate::terminal_panel::sync(store, cx);
     cx.notify();
 }
 

@@ -121,11 +121,10 @@ mod schema_spot_check {
             );
         }
         assert!(
-            params("read")["requests"]["items"]["properties"]["if_hash"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("NOT_MODIFIED"),
-            "read requests[].if_hash description must explain NOT_MODIFIED"
+            params("read")["requests"]["items"]["properties"]
+                .get("if_hash")
+                .is_none(),
+            "zombie if_hash must not remain in read schema"
         );
 
         assert!(

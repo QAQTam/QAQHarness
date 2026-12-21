@@ -756,6 +756,7 @@ impl ManagedSession {
             timed_out: false,
             cancelled: true,
             input_bytes_written: None,
+            log_path: None,
         }
     }
 }
@@ -842,6 +843,7 @@ fn result_from_core(
         cancelled,
         input_bytes_written,
         resource_oom: None,
+        log_path: None,
     };
 
     if let Some(fact) = core.resource_oom.clone() {
@@ -1803,6 +1805,7 @@ mod tests {
                         recovery_hint: fact.recovery_hint,
                     }
                 }),
+                log_path: result.log_path,
             }
         }
     }

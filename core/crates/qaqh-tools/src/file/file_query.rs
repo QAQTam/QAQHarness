@@ -28,9 +28,6 @@ pub struct ReadRequest {
         deserialize_with = "crate::file::tool_api::lenient::opt_u64"
     )]
     pub end_line: Option<u64>,
-    /// Prior hash (returns NOT_MODIFIED if unchanged).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub if_hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -57,9 +54,6 @@ pub struct ReadArgs {
         deserialize_with = "crate::file::tool_api::lenient::opt_u64"
     )]
     pub end_line: Option<u64>,
-    /// Prior hash for single request.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub if_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -82,8 +76,6 @@ pub struct ReadFileMetadata {
     pub original_lines: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_offset: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_modified: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -117,7 +109,6 @@ impl ReadTool {
                 path: args.path.unwrap_or_default(),
                 start_line: args.start_line,
                 end_line: args.end_line,
-                if_hash: args.if_hash,
             }]
         });
         if requests.is_empty() || requests.len() > 8 {
@@ -129,20 +120,50 @@ impl ReadTool {
             ));
         }
 
+        let is_batch = requests.len() > 1;
+        let sep_chars = 7usize; // "\n\n---\n\n"
+        let mut remaining_chars = crate::file::file_shared::READ_MAX_CHARS;
         let mut files = Vec::with_capacity(requests.len());
         let mut bodies = Vec::with_capacity(requests.len());
-        let mut total_chars = 0usize;
-        for request in requests {
-            let part = read_one(ctx, &self.files, &request)?;
-            total_chars += part.body.chars().count();
-            if total_chars > 48_000 {
-                return Err(read_error(
-                    "range_too_large",
-                    "combined read result exceeds the 12k-token lap budget",
-                    Some("Read fewer files or split the requests."),
-                    json!({"max_tokens": 12_000}),
+        for (idx, request) in requests.iter().enumerate() {
+            let sep = if idx > 0 { sep_chars } else { 0 };
+            if is_batch && remaining_chars <= sep + 200 {
+                let path = resolve_read_path(ctx, &request.path);
+                let display_path = if request.path.is_empty() {
+                    path.clone()
+                } else {
+                    request.path.clone()
+                };
+                let start = request.start_line.unwrap_or(1).max(1);
+                bodies.push(format!(
+                    "[skipped due to batch budget; call read(path=\"{display_path}\", start_line={start}) to read]"
                 ));
+                files.push(ReadFileMetadata {
+                    path,
+                    start_line: Some(start as usize),
+                    end_line: Some(0),
+                    total_lines: None,
+                    hash: String::new(),
+                    truncated: Some(true),
+                    continuation: Some(json!({
+                        "path": display_path,
+                        "start_line": start,
+                    })),
+                    corrected: None,
+                    original_lines: None,
+                    line_offset: None,
+                });
+                remaining_chars = 0;
+                continue;
             }
+            let budget_chars = if is_batch {
+                remaining_chars.saturating_sub(sep)
+            } else {
+                crate::file::file_shared::READ_MAX_CHARS
+            };
+            let part = read_one(ctx, &self.files, request, budget_chars)?;
+            let used = part.body.chars().count() + sep;
+            remaining_chars = remaining_chars.saturating_sub(used);
             files.push(part.metadata);
             bodies.push(part.body);
         }
@@ -155,9 +176,13 @@ impl ReadTool {
 }
 
 #[allow(clippy::result_large_err)]
-fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &ReadRequest) -> Result<ReadPart, ToolExecutionError> {
+fn read_one(
+    ctx: &ToolCallContext,
+    files: &crate::file::FileRuntime,
+    request: &ReadRequest,
+    max_model_chars: usize,
+) -> Result<ReadPart, ToolExecutionError> {
     const MAX_LINES: usize = crate::file::file_shared::READ_MAX_LINES;
-    const MAX_MODEL_CHARS: usize = crate::file::file_shared::READ_MAX_CHARS;
 
     let path = resolve_read_path(ctx, &request.path);
     if path.is_empty() {
@@ -244,24 +269,6 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
     };
     let (content, _endings) = normalize_newlines(&raw);
     let hash = content_hash(&content);
-    if request.if_hash.as_deref() == Some(hash.as_str()) {
-        return Ok(ReadPart {
-            metadata: ReadFileMetadata {
-                path,
-                start_line: None,
-                end_line: None,
-                total_lines: None,
-                hash,
-                truncated: None,
-                continuation: None,
-                corrected: None,
-                original_lines: None,
-                line_offset: None,
-                not_modified: Some(true),
-            },
-            body: "not modified".to_string(),
-        });
-    }
     let index = LineIndex::new(&content);
     let lines = index.lines();
     let total_lines = index.line_count();
@@ -294,7 +301,7 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
     }
     let requested_end = end.unwrap_or(total_lines).min(total_lines);
     let max_end = first.saturating_add(MAX_LINES).min(requested_end);
-    let body_limit = MAX_MODEL_CHARS.saturating_sub(CONTINUATION_RESERVE_CHARS);
+    let body_limit = max_model_chars.saturating_sub(CONTINUATION_RESERVE_CHARS);
     let mut any_line_truncated = false;
     let mut rendered_lines = Vec::new();
     let mut acc_chars = 0usize;
@@ -331,7 +338,16 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
         end_index = first + offset + 1;
     }
     let truncated_by_budget = end_index < requested_end;
-    let mut body = rendered_lines.join("\n");
+    let mut body = if let (Some((os, oe)), Some(delta)) = (corrected, offset) {
+        let mut header = format!(
+            "[lines shifted {delta:+} after edit: L{os}-L{oe} -> L{}-L{end_index}]\n",
+            first + 1
+        );
+        header.push_str(&rendered_lines.join("\n"));
+        header
+    } else {
+        rendered_lines.join("\n")
+    };
     if truncated_by_budget {
         let display_path = if request.path.is_empty() {
             path.as_str()
@@ -355,7 +371,6 @@ fn read_one(ctx: &ToolCallContext, files: &crate::file::FileRuntime, request: &R
         corrected: None,
         original_lines: None,
         line_offset: None,
-        not_modified: None,
     };
     if truncated {
         let mut continuation = serde_json::to_value(request).unwrap_or_else(|_| json!({}));
@@ -608,7 +623,10 @@ fn read_schema_is_type_generated() {
     assert_eq!(properties["start_line"]["type"], serde_json::json!("integer"));
     assert_eq!(properties["end_line"]["type"], serde_json::json!("integer"));
     assert!(!properties["end_line"]["type"].is_array(), "{properties}");
-    assert_eq!(properties["if_hash"]["type"], serde_json::json!("string"));
+    assert!(
+        properties.get("if_hash").is_none(),
+        "zombie if_hash must stay removed from read schema: {properties}"
+    );
     let required: Vec<&serde_json::Value> = schema
         .get("required")
         .and_then(Value::as_array)
@@ -675,7 +693,7 @@ fn ledger_corrects_stale_line_numbers_after_edit() {
         "stale line correction: {}",
         r2.model_text()
     );
-    assert_eq!(r2.model_text(), "L5: three");
+    assert_eq!(r2.model_text(), "[lines shifted +2 after edit: L3-L3 -> L5-L5]\nL5: three");
     let meta = &r2.output["files"][0];
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["original_lines"], serde_json::json!([3, 3]));
@@ -765,11 +783,45 @@ fn end_to_end_edit_then_stale_read_is_corrected() {
         "end_line": 5,
     }));
     assert!(r2.is_success(), "stale read: {}", r2.model_text());
-    assert_eq!(r2.model_text(), "L7: e");
+    assert_eq!(r2.model_text(), "[lines shifted +2 after edit: L5-L5 -> L7-L7]\nL7: e");
     let meta = &r2.output["files"][0];
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["original_lines"], serde_json::json!([5, 5]));
     assert_eq!(meta["line_offset"], serde_json::json!(2));
+}
+
+#[test]
+fn batch_read_respects_shared_budget_and_marks_skipped_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let p1 = dir.path().join("f1.txt");
+    let p2 = dir.path().join("f2.txt");
+    let p3 = dir.path().join("f3.txt");
+    let chunk = (1..=300)
+        .map(|i| format!("row_{i:03}_abcdefghij"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(&p1, &chunk).unwrap();
+    std::fs::write(&p2, &chunk).unwrap();
+    std::fs::write(&p3, &chunk).unwrap();
+
+    let result = exec_read(&json!({
+        "requests": [
+            { "path": p1.to_string_lossy() },
+            { "path": p2.to_string_lossy() },
+            { "path": p3.to_string_lossy() },
+        ]
+    }));
+    assert!(result.is_success(), "{}", result.model_text());
+    let text = result.model_text();
+    assert!(
+        text.chars().count() <= crate::file::file_shared::READ_MAX_CHARS + 300,
+        "batch body must stay aligned with READ_MAX_CHARS, got {}",
+        text.chars().count()
+    );
+    assert!(text.contains("truncated at line"), "{text}");
+    assert!(text.contains("skipped due to batch budget"), "{text}");
+    assert!(text.contains("f3.txt"), "skipped marker must name f3.txt: {text}");
 }
 
 #[test]
@@ -798,7 +850,7 @@ fn multi_line_edit_records_shifts_for_later_reads() {
         "end_line": 4,
     }));
     assert!(r2.is_success(), "{}", r2.model_text());
-    assert_eq!(r2.model_text(), "L5: d");
+    assert_eq!(r2.model_text(), "[lines shifted +1 after edit: L4-L4 -> L5-L5]\nL5: d");
     let meta = &r2.output["files"][0];
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["line_offset"], serde_json::json!(1));

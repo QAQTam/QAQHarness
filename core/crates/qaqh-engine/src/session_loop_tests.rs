@@ -2086,7 +2086,7 @@ mod handoff_tests {
     }
 
     #[tokio::test]
-    async fn context_footer_appends_into_tool_result_and_is_durable() {
+    async fn tool_results_do_not_append_redundant_context_footer() {
         let dir = tempfile::tempdir().expect("tempdir");
 
         let h = harness(
@@ -2116,17 +2116,16 @@ mod handoff_tests {
         let requests = h.requests.lock().unwrap();
         assert!(requests.len() >= 2, "工具失败后回合必须继续推进");
         assert!(
-            !requests[0].contains("[#ctx 96%"),
-            "首轮请求还没有任何读数，不得出现真实占用页脚"
+            !requests[0].contains("[#ctx "),
+            "首轮请求不得包含冗余 [#ctx] 页脚"
         );
         assert!(
-            requests[1].contains("[#ctx 96% · 0k/1k"),
-            "第二条请求的最后一条工具结果应带占用页脚（读数 960/1000）"
+            !requests[1].contains("[#ctx "),
+            "第二条请求的工具结果不得再附带冗余 [#ctx] 页脚"
         );
-
         assert!(
-            timeline_tool_result(&state).contains("[#ctx 96% · 0k/1k"),
-            "历史必须与发往模型的字节一致（零字节反转）"
+            !timeline_tool_result(&state).contains("[#ctx "),
+            "落库工具结果亦不得包含 [#ctx] 页脚"
         );
     }
 

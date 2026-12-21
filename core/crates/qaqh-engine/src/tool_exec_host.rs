@@ -172,6 +172,7 @@ fn exec_result_to_tool_core(
         cancelled: result.cancelled,
         input_bytes_written: result.input_bytes_written,
         resource_oom: result.resource_oom,
+        log_path: result.log_path,
     }
 }
 

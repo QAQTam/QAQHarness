@@ -44,6 +44,8 @@ pub struct ExecSessionResult {
     pub input_bytes_written: Option<usize>,
 
     pub resource_oom: Option<qaqh_tool_core::tool_api::ResourceOomFact>,
+
+    pub log_path: Option<String>,
 }
 
 #[derive(Debug, Clone)]

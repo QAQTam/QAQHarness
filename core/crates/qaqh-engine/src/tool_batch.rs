@@ -210,7 +210,7 @@ impl SessionLoop {
                     "batch_short_circuit",
                     &skip_text,
                 );
-                let text = self.append_context_footer(skip_text);
+                let text = skip_text;
                 if let Err(error) = self
                     .owner
                     .append_block(tool_result_block(call_id, turn, text.clone(), Vec::new()))
@@ -545,12 +545,6 @@ impl SessionLoop {
         matches!(self.port.precheck(&req), ToolAdmission::Authorized)
     }
 
-    fn append_context_footer(&self, text: String) -> String {
-        let Some(usage) = self.last_context() else { return text; };
-        let footer = crate::handoff::ctx_footer(usage.used_tokens, usage.window_tokens, self.current_spec().soft_handoff_tokens);
-        if footer.is_empty() { text } else { format!("{text}{footer}") }
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn settle_batch_item(
         &self,
@@ -615,7 +609,6 @@ impl SessionLoop {
             outcome.directive = qaqh_tool_core::v2::TurnDirective::TerminateTurn { sealed: true };
         }
         outcome.results.push(settled_outcome(call_id, name, ok));
-        let text = self.append_context_footer(text);
         let text = if capabilities_of(name).control_plane {
             text
         } else if let Some(hooks) = self.hooks_ref() {

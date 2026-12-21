@@ -49,6 +49,18 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
     for text in steers {
         push_user_message(loop_, turn_id, text, None).await;
     }
+    if let Some(usage) = loop_.last_context()
+        && let Some(reminder) = crate::handoff::soft_handoff_reminder(
+            usage.used_tokens,
+            usage.window_tokens,
+            loop_.current_spec().soft_handoff_tokens,
+        )
+        && !loop_
+            .soft_handoff_sent
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        push_user_message(loop_, turn_id, reminder, None).await;
+    }
     if !widget_contexts.is_empty() {
 
         let payload =

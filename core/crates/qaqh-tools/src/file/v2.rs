@@ -83,7 +83,6 @@ fn read_requests(args: &crate::file::file_query::ReadArgs) -> Vec<crate::file::f
             path: args.path.clone().unwrap_or_default(),
             start_line: args.start_line,
             end_line: args.end_line,
-            if_hash: args.if_hash.clone(),
         }]
     })
 }
@@ -187,6 +186,7 @@ impl AsyncTool for GlobTool {
                         path: path.clone(),
                         line: None,
                         excerpt: String::new(),
+                        is_context: false,
                     })
                     .collect(),
                 total_matches: Some(output.count as u64),
@@ -202,7 +202,7 @@ impl AsyncTool for GrepTool {
         spec_of(
             "grep",
             ToolDomain::Search,
-            "Search file contents using ripgrep regex.",
+            "Search file contents using ripgrep regex; pass context_before/context_after to avoid a follow-up read.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -220,18 +220,29 @@ impl AsyncTool for GrepTool {
         };
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
             let query = args.pattern.clone();
-            tool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
-                query,
-                hits: output
+            tool.execute(&ctx, args).map_err(to_failure).map(|output| {
+                let mut hits: Vec<SearchHit> = output
                     .matches
                     .iter()
                     .map(|hit| SearchHit {
                         path: hit.path.clone(),
                         line: Some(hit.line),
                         excerpt: hit.content.clone(),
+                        is_context: false,
                     })
-                    .collect(),
-                total_matches: Some(output.count as u64),
+                    .chain(output.context_lines.iter().map(|hit| SearchHit {
+                        path: hit.path.clone(),
+                        line: Some(hit.line),
+                        excerpt: hit.content.clone(),
+                        is_context: true,
+                    }))
+                    .collect();
+                hits.sort_by(|a, b| (&a.path, a.line, a.is_context).cmp(&(&b.path, b.line, b.is_context)));
+                ToolArtifact::SearchHits {
+                    query,
+                    hits,
+                    total_matches: Some(output.count as u64),
+                }
             })
         })
     }

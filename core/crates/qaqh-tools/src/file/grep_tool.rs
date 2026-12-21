@@ -87,6 +87,10 @@ pub struct GrepOutput {
     #[serde(skip)]
     #[schemars(skip)]
     pub files_searched: usize,
+    /// 与命中相邻的上下文行（仅在显式请求 context_before/context_after 时填充；不计入 count）。
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub context_lines: Vec<GrepMatch>,
 }
 
 pub struct GrepTool {
@@ -314,6 +318,9 @@ impl GrepTool {
         all_matches.sort_by(|a, b| {
             (&a.path, a.line, a.is_context).cmp(&(&b.path, b.line, b.is_context))
         });
+        all_matches.dedup_by(|later, earlier| {
+            later.path == earlier.path && later.line == earlier.line
+        });
         let mut kept: Vec<MatchLine> = Vec::new();
         let mut match_count = 0usize;
         let mut trimmed = false;
@@ -328,15 +335,20 @@ impl GrepTool {
             kept.push(line);
         }
         let truncated = trimmed || state.truncated.load(Ordering::Relaxed);
-        let matches = kept
-            .iter()
-            .filter(|m| !m.is_context)
-            .map(|m| GrepMatch {
-                path: m.path.clone(),
+        let mut matches = Vec::new();
+        let mut context_lines = Vec::new();
+        for m in kept {
+            let entry = GrepMatch {
+                path: m.path,
                 line: m.line,
-                content: m.content.clone(),
-            })
-            .collect();
+                content: m.content,
+            };
+            if m.is_context {
+                context_lines.push(entry);
+            } else {
+                matches.push(entry);
+            }
+        }
         Ok(GrepOutput {
             status: "ok".to_string(),
             matches,
@@ -346,6 +358,7 @@ impl GrepTool {
             cancelled_hit: state.cancelled_hit.load(Ordering::Relaxed),
             files_scanned: state.scanned.load(Ordering::Relaxed),
             files_searched: state.searched.load(Ordering::Relaxed),
+            context_lines,
         })
     }
 
@@ -608,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn context_lines_never_leak_into_canonical_matches() {
+    fn context_lines_stay_separate_from_canonical_matches_and_are_returned() {
         let (_dir, root) = setup(&[("f.txt", "a\nTARGET\nc\n")]);
         let output = run(
             &root,
@@ -625,8 +638,18 @@ mod tests {
                 .matches
                 .iter()
                 .all(|hit| hit.content != "a" && hit.content != "c"),
-            "context lines leaked into matches: {:?}",
+            "context lines leaked into canonical matches: {:?}",
             output.matches
+        );
+        let ctx_lines: Vec<(u64, &str)> = output
+            .context_lines
+            .iter()
+            .map(|hit| (hit.line, hit.content.as_str()))
+            .collect();
+        assert_eq!(
+            ctx_lines,
+            vec![(1, "a"), (3, "c")],
+            "requested context lines must be preserved for model projection"
         );
     }
 

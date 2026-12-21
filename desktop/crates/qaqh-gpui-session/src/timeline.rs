@@ -983,7 +983,14 @@ fn tool_card(
     let exec = store
         .exec_sessions
         .iter()
-        .find(|exec| exec.origin_call_id.as_ref() == Some(&tool.tool_call_id));
+        .find(|exec| {
+            exec.origin_call_id.as_ref() == Some(&tool.tool_call_id)
+                || (name == "write_stdin"
+                    && args
+                        .as_ref()
+                        .and_then(|a| a.get("exec_session_id")?.as_str())
+                        == Some(exec.exec_session_id.as_str()))
+        });
     let is_exec = exec.is_some() || name == "exec_command";
     let command = if let Some(exec) = exec {
         Some(exec.command.as_str())
@@ -1134,7 +1141,9 @@ fn tool_card(
             .exec_output_tail
             .iter()
             .find(|(id, end, text)| {
-                id == &exec.exec_session_id && *end > exec.next_offset && !text.is_empty()
+                id == &exec.exec_session_id
+                    && !text.is_empty()
+                    && (*end > exec.next_offset || exec.output_preview.is_empty())
             })
             .map_or_else(
                 || exec.output_preview.clone(),
@@ -1242,7 +1251,7 @@ fn tool_card(
                 .child("在执行终端面板中查看 →")
                 .on_click(move |_, _, cx| {
                     let _ = entity.update(cx, |store, cx| {
-                        crate::terminal_panel::open(store, Some(exec_handle.clone()), cx);
+                        crate::code_panel::open_background(store, Some(exec_handle.clone()), cx);
                     });
                 }),
         );

@@ -67,6 +67,8 @@ pub struct ExecCommandResult {
     pub input_bytes_written: Option<usize>,
 
     pub resource_oom: Option<ResourceOomFact>,
+
+    pub log_path: Option<String>,
 }
 
 /// 资源护栏 OOM 纯值事实（跨 crate 透传的单源形状；源自

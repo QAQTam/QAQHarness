@@ -228,14 +228,24 @@ fn project_model_preserves_actionable_facts_across_domains_and_respects_budget()
 
     let hits = ToolArtifact::SearchHits {
         query: "fn foo".to_string(),
-        hits: vec![super::artifact::SearchHit {
-            path: "src/lib.rs".to_string(),
-            line: Some(42),
-            excerpt: "pub fn foo() {}".to_string(),
-        }],
+        hits: vec![
+            super::artifact::SearchHit {
+                path: "src/lib.rs".to_string(),
+                line: Some(41),
+                excerpt: "// before".to_string(),
+                is_context: true,
+            },
+            super::artifact::SearchHit {
+                path: "src/lib.rs".to_string(),
+                line: Some(42),
+                excerpt: "pub fn foo() {}".to_string(),
+                is_context: false,
+            },
+        ],
         total_matches: Some(1),
     };
     let hits_out = project_model(&hits, &budget, &fold);
+    assert!(hits_out.text.contains("src/lib.rs-41- // before"), "{}", hits_out.text);
     assert!(hits_out.text.contains("src/lib.rs:42: pub fn foo() {}"), "{}", hits_out.text);
 
     let web = ToolArtifact::WebDocument {
@@ -472,13 +482,15 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
         output: ContentRef2::Inline { text: full },
         exec_session_id: Some("execs_01TEST".to_string()),
         yielded: false,
+        log_path: Some("/tmp/execs_01TEST.log".to_string()),
     };
     let projected = project_model(&artifact, &budget, &fold);
     assert!(projected.continuation.is_some());
     assert!(projected.text.contains("START_CMD"), "{}", projected.text);
     assert!(projected.text.contains("error[E0308]"), "{}", projected.text);
     assert!(projected.text.contains("Summary: FAILED"), "{}", projected.text);
-    assert!(projected.text.contains("chars omitted"), "{}", projected.text);
+    assert!(projected.text.contains("chars / "), "{}", projected.text);
+    assert!(projected.text.contains("/tmp/execs_01TEST.log"), "{}", projected.text);
     let body = projected.text.split_once('\n').map(|(_, b)| b).unwrap_or("");
     assert!(body.chars().count() <= 200, "body chars {} > 200", body.chars().count());
 
@@ -487,6 +499,7 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
         output: ContentRef2::Inline { text: String::new() },
         exec_session_id: Some("execs_01TEST".to_string()),
         yielded: true,
+        log_path: None,
     };
     let running_out = project_model(&running_empty, &budget, &fold);
     assert_eq!(running_out.text, "[exec] running session=execs_01TEST\n(no new output)");
@@ -496,9 +509,70 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
         output: ContentRef2::Inline { text: String::new() },
         exec_session_id: None,
         yielded: false,
+        log_path: None,
     };
     let done_out = project_model(&done_empty, &budget, &fold);
     assert_eq!(done_out.text, "[exec] exit=0\n(no output)");
+}
+
+#[test]
+fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
+    let fold = FoldPolicy::default();
+    let budget = OutputBudget {
+        model_chars: Some(6_000),
+        ..OutputBudget::default()
+    };
+
+    let ok_3k = format!("OK_HEAD\n{}OK_TAIL", "a".repeat(3_000));
+    let ok_small = project_model(
+        &ToolArtifact::ExecOutput {
+            exit_code: Some(0),
+            output: ContentRef2::Inline { text: ok_3k },
+            exec_session_id: None,
+            yielded: false,
+            log_path: Some("/tmp/ok.log".to_string()),
+        },
+        &budget,
+        &fold,
+    );
+    assert!(ok_small.text.contains("OK_HEAD") && ok_small.text.contains("OK_TAIL"));
+    assert!(ok_small.continuation.is_none());
+
+    let ok_6k = format!("OK_HEAD\n{}\nOK_TAIL", "b\n".repeat(3_000));
+    let ok_large = project_model(
+        &ToolArtifact::ExecOutput {
+            exit_code: Some(0),
+            output: ContentRef2::Inline { text: ok_6k },
+            exec_session_id: None,
+            yielded: false,
+            log_path: Some("/tmp/ok.log".to_string()),
+        },
+        &budget,
+        &fold,
+    );
+    assert!(!ok_large.text.contains("OK_HEAD"), "exit=0 overflow must keep tail only");
+    assert!(ok_large.text.contains("OK_TAIL"));
+    assert!(ok_large.text.contains("/tmp/ok.log"));
+    let ok_body = ok_large.text.split_once('\n').map(|(_, b)| b).unwrap_or("");
+    assert!(ok_body.chars().count() <= 4_000, "exit=0 body {} > 4000", ok_body.chars().count());
+
+    let fail_8k = format!("ERR_ROOT_CAUSE\n{}\nSUMMARY_FAIL", "c\n".repeat(4_500));
+    let fail_large = project_model(
+        &ToolArtifact::ExecOutput {
+            exit_code: Some(1),
+            output: ContentRef2::Inline { text: fail_8k },
+            exec_session_id: None,
+            yielded: false,
+            log_path: Some("/tmp/fail.log".to_string()),
+        },
+        &budget,
+        &fold,
+    );
+    assert!(fail_large.text.contains("ERR_ROOT_CAUSE"), "exit!=0 must preserve head root cause");
+    assert!(fail_large.text.contains("SUMMARY_FAIL"), "exit!=0 must preserve tail summary");
+    assert!(fail_large.text.contains("/tmp/fail.log"));
+    let fail_body = fail_large.text.split_once('\n').map(|(_, b)| b).unwrap_or("");
+    assert!(fail_body.chars().count() <= 6_000, "exit!=0 body {} > 6000", fail_body.chars().count());
 }
 
 #[test]

@@ -5,7 +5,7 @@ use qaqh_protocol::ContentHash;
 
 use crate::tool_api::OutputBudget;
 use super::failure::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
-use super::fold::{fold_file_read, fold_head_tail, fold_text, project_mutation_diff};
+use super::fold::{fold_exec_output, fold_file_read, fold_text, project_mutation_diff};
 
 pub const DEFAULT_INLINE_TEXT_LIMIT: usize = 16 * 1024;
 
@@ -115,6 +115,8 @@ pub struct SearchHit {
     pub path: String,
     pub line: Option<u64>,
     pub excerpt: String,
+    #[serde(default)]
+    pub is_context: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +201,9 @@ pub enum ToolArtifact {
 
         #[serde(default)]
         yielded: bool,
+
+        #[serde(default)]
+        log_path: Option<String>,
     },
 
     SubagentOp {
@@ -421,17 +426,23 @@ pub fn project_model(
             let mut full = header;
             for hit in hits {
                 full.push('\n');
-                match (hit.line, hit.excerpt.is_empty()) {
-                    (Some(line), false) => {
+                match (hit.line, hit.excerpt.is_empty(), hit.is_context) {
+                    (Some(line), false, true) => {
+                        full.push_str(&format!("{}-{line}- {}", hit.path, hit.excerpt));
+                    }
+                    (Some(line), true, true) => {
+                        full.push_str(&format!("{}-{line}-", hit.path));
+                    }
+                    (Some(line), false, false) => {
                         full.push_str(&format!("{}:{line}: {}", hit.path, hit.excerpt));
                     }
-                    (Some(line), true) => {
+                    (Some(line), true, false) => {
                         full.push_str(&format!("{}:{line}", hit.path));
                     }
-                    (None, false) => {
+                    (None, false, _) => {
                         full.push_str(&format!("{}: {}", hit.path, hit.excerpt));
                     }
-                    (None, true) => {
+                    (None, true, _) => {
                         full.push_str(&hit.path);
                     }
                 }
@@ -452,6 +463,7 @@ pub fn project_model(
             output,
             exec_session_id,
             yielded,
+            log_path,
         } => {
             let session_part = exec_session_id
                 .as_ref()
@@ -477,12 +489,13 @@ pub fn project_model(
                     },
                     None,
                 ),
-                ContentRef2::Inline { text } => fold_head_tail(text, policy.model_chars, |_| {
-                    Continuation::ReadPath {
-                        path: "<exec-output>".to_string(),
-                        offset_line: 1,
-                    }
-                }),
+                ContentRef2::Inline { text } => fold_exec_output(
+                    text,
+                    *exit_code,
+                    *yielded,
+                    policy.model_chars,
+                    log_path.as_deref(),
+                ),
                 ContentRef2::Blob { hash, len } => (
                     format!("[output externalized: {len} bytes]"),
                     Some(Continuation::FetchBlob { hash: *hash }),
@@ -883,6 +896,7 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             output,
             exec_session_id,
             yielded,
+            ..
         } => V3ToolView::ExecOutput {
             exit_code,
             output,

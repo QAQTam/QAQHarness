@@ -466,6 +466,7 @@ impl MxcToolHost {
                     recovery_hint: fact.recovery_hint,
                 }
             }),
+            log_path: result.log_path,
         }
     }
 }

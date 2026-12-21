@@ -242,10 +242,11 @@ fn desktop_system_prompt(
     );
     prompt.push_str(
         "\n[Working loop]\n\
-         1. Locate targets with `glob`/`grep` first, then `read` bounded line ranges; \
+         1. Locate targets with `glob`/`grep` first (pass `context_before`/`context_after` to skip a follow-up `read` when you only need a small edit anchor), then `read` bounded line ranges; \
          do not shell out (`cat`/`sed`/`head`/`tail`) via `exec_command` to read workspace files.\n\
-         2. Plan multi-step work via `todo_write`/`todo_update`.\n\
-         3. Batch independent reads/edits cleanly, then verify with targeted builds or tests.\n",
+         2. Do not redirect command stdout/stderr to log files to limit output; full output streams to the user and large outputs auto-spill to a readable log path.\n\
+         3. Plan multi-step work via `todo_write`/`todo_update`.\n\
+         4. Batch independent reads/edits cleanly, then verify with targeted builds or tests.\n",
     );
 
     prompt.push_str(PromptTier::for_model(&spec.provider.model).slot());
@@ -273,7 +274,7 @@ fn desktop_system_prompt(
     if present("handoff") {
         prompt.push_str(
             "\n[Context handoff]\n\
-             工具结果尾部带 `[#ctx X% · used/limit]`。占用接近上限时**必须**调用 `handoff` 写自足交接文档\n\
+             当系统提示上下文占用接近上限（或达到用户配置的软交接阈值）时，**必须**调用 `handoff` 写自足交接文档\n\
              （①任务与判据 ②已验证事实 ③待决与坑）以在新会话续跑；调用即终止本会话，口头总结不算交接。\n",
         );
     }

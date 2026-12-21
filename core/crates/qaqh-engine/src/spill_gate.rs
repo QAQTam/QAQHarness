@@ -9,7 +9,7 @@ use qaqh_tools::process::exec_session::ExecSessionResult;
 use qaqh_tool_core::ToolCallOutcome;
 use qaqh_session::owner::ToolLifecycle;
 
-pub const MODEL_FACE_BUDGET_BYTES: u64 = 64 * 1024;
+pub const MODEL_FACE_BUDGET_BYTES: u64 = 16 * 1024;
 
 pub const NOTICE_TAIL_CHARS: usize = 1024;
 
@@ -166,6 +166,9 @@ pub fn admit_model_face(
         return;
     };
     let log_path = lifecycle.exec_output_log_path(exec_session_id.as_str());
+    if let Some(path) = log_path.as_ref() {
+        result.log_path = Some(path.display().to_string());
+    }
     gate.apply(exec_session_id.as_str(), result, log_path.as_deref());
 }
 
@@ -328,6 +331,7 @@ mod tests {
             cancelled: false,
             input_bytes_written: None,
             resource_oom: None,
+            log_path: None,
         }
     }
 

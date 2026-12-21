@@ -101,6 +101,15 @@ pub fn render(
                     crate::code_panel::open_tab(store, DrawerTab::Preview, cx);
                 }),
             ),
+            segmented_item(
+                "ov-tab-background",
+                "后台",
+                tab == DrawerTab::Background,
+                t,
+                cx.listener(|store, _, _, cx| {
+                    crate::code_panel::open_background(store, None, cx);
+                }),
+            ),
         ],
         t,
     );
@@ -181,6 +190,9 @@ pub fn render(
             crate::workspace_fs_ui::render(store, sample.card_width, wrap, t, window, cx)
         }
         DrawerTab::Preview => crate::code_panel::render_preview_pane(store, t, ty, window, cx),
+        DrawerTab::Background => {
+            crate::terminal_panel::render_embedded(store, cx.entity(), t, cx)
+        }
     };
 
     let card = div()

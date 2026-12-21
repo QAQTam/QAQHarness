@@ -1170,6 +1170,7 @@ mod tests {
                         },
                         exec_session_id: Some("ex-42".to_string()),
                         yielded: true,
+                        log_path: None,
                     })
                 },
             ),

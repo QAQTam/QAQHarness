@@ -181,7 +181,9 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
         store.terminal_panel.last_modal_sig.clear();
     }
 
-    if !store.terminal_panel.open {
+    let embedded_visible = store.code_panel.is_open()
+        && store.code_panel.tab == crate::code_panel::DrawerTab::Background;
+    if !store.terminal_panel.open && !embedded_visible {
         if !store.terminal_panel.closing {
             let had_active = store.terminal_panel.active.take().is_some();
             let had_synced = store.terminal_panel.synced.take().is_some();
@@ -894,6 +896,111 @@ fn render_body(
                 .child(detail_pane)
         }
     }
+}
+
+/// 嵌入 Overview 的「后台」标签页：左列表（220px）+ 右 `ActiveTerminal` 横版观察窗。
+pub fn render_embedded(
+    store: &SessionStore,
+    entity: Entity<SessionStore>,
+    t: &Palette,
+    cx: &App,
+) -> Div {
+    let order = sorted_order(store);
+    if order.is_empty() {
+        return div().flex().flex_col().min_h_0().flex_1().child(
+            div()
+                .p_3()
+                .text_xs()
+                .text_color(t.dim)
+                .child("当前会话没有后台执行会话。"),
+        );
+    }
+    let selected_id = store
+        .terminal_panel
+        .selected
+        .clone()
+        .or_else(|| default_pick(store));
+    let selected_session = selected_id
+        .as_ref()
+        .and_then(|id| store.exec_sessions.iter().find(|session| &session.exec_session_id == id));
+    let prefix = "ov-bg";
+    let running_count = store
+        .exec_sessions
+        .iter()
+        .filter(|session| !session.finished)
+        .count();
+    let expand_entity = entity.clone();
+
+    let rail = div()
+        .id("ov-bg-session-list")
+        .w(px(220.))
+        .h_full()
+        .flex_shrink_0()
+        .bg(t.surface_subtle)
+        .border_r_1()
+        .border_color(t.border_subtle)
+        .p_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_1()
+                .pb_1()
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(t.faint)
+                        .child(SharedString::from(if running_count > 0 {
+                            format!("{running_count} 运行中 · {} 总计", order.len())
+                        } else {
+                            format!("{} 个会话", order.len())
+                        })),
+                )
+                .child(icon_btn(
+                    SharedString::from("ov-bg-expand"),
+                    IconName::Maximize2,
+                    t.dim,
+                    t.text,
+                    "展开为居中大窗",
+                    t,
+                    move |_, window, cx| {
+                        let _ = expand_entity.update(cx, |store, cx| {
+                            let target = store.terminal_panel.selected.clone();
+                            open(store, target, cx);
+                            set_expanded(store, true, cx);
+                        });
+                        window.refresh();
+                    },
+                )),
+        )
+        .children(order.iter().map(|&index| {
+            let session = &store.exec_sessions[index];
+            let selected = selected_id.as_ref() == Some(&session.exec_session_id);
+            session_row(session, selected, prefix, entity.clone(), t)
+        }));
+
+    let detail_pane = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .children(selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)))
+        .child(render_canvas_box(store, prefix, t, cx));
+
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .child(rail)
+        .child(detail_pane)
 }
 
 /// 侧栏观察窗外框:与代码面板共用二分抽屉物理弹簧(`sample_split_drawer` + `wrap_split_drawer`),

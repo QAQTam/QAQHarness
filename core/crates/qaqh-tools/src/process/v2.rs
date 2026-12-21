@@ -75,6 +75,7 @@ fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
         output: ContentRef2::Inline { text },
         exec_session_id: output.exec_session_id.clone(),
         yielded: output.outcome == "yielded",
+        log_path: output.log_path.clone(),
     }
 }
 
@@ -85,7 +86,7 @@ impl AsyncTool for ExecCommandTool {
         spec_of(
             "exec_command",
             ToolDomain::Process,
-            "Run a shell command; returns exec_session_id if still running (see qaqh-exec skill).",
+            "Run a shell command (streams live to user; large outputs auto-spill to a readable log path—do not redirect stdout/stderr just to save context). Returns exec_session_id if still running.",
             ToolCategory::Exec,
             ToolRisk::Destructive,
             EXEC,
@@ -322,6 +323,7 @@ mod tests {
                     "process tree was OOM-killed; retry with cargo -j1 (or reduced -j)"
                         .to_owned(),
             }),
+            log_path: None,
         }
     }
 
