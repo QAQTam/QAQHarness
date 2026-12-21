@@ -2,6 +2,7 @@
 //! 桥只负责"落盘读取 → 判 MIME → 上传"，不解释业务语义。
 
 use super::*;
+use qaqh_protocol::{ContentRef, SessionId};
 
 /// 附件上限（与图片口径一致）。
 const MAX_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024;

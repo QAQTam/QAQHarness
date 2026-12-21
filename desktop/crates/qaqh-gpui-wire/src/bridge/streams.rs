@@ -5,6 +5,7 @@
 
 use super::*;
 use qaqh_client::v3::BlobInbox;
+use qaqh_protocol::SessionId;
 
 /// 全局事件流：建连即订阅，断流立刻通知连接属主重连（零轮询）。
 pub(super) async fn attach_daemon_events(

@@ -3,6 +3,11 @@
 use super::*;
 use crate::bridge::attach::{prepare_attachment, review_text};
 use crate::bridge::streams::attach_shell;
+use qaqh_protocol::{
+    CommandRequest, ControlRequest, ControlResponse, SessionId, SessionRequest, SessionResponse,
+    ShellRequest, ShellResponse, ShellView, ToolCatalogRequest, WorkspaceRequest,
+    WorkspaceResponse,
+};
 
 pub(super) async fn handle_request(
     client: Arc<V3Client<YamuxTransport>>,
