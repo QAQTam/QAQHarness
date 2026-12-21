@@ -184,10 +184,15 @@ impl WorktreeManager {
 
     pub fn record_for_session(&self, session_id: &str) -> Result<Option<WorktreeRecord>> {
         let registry = self.load_registry()?;
+        // C-02（v27.0.1）：registry.json 位于 `.qaqh`（工作区文件工具审批面之外），
+        // `record.path` 可能被恶意改写；必须规范化后仍落在 worktree base 子树内，
+        // 否则按无记录处理（消费方回退 workspace root，属降权方向）。
+        let base = paths::worktree_base_dir(&self.source_root);
         Ok(registry
             .records()
             .iter()
             .find(|record| record.owner_session_id.as_deref() == Some(session_id))
+            .filter(|record| record_path_within_base(&record.path, &base))
             .cloned())
     }
 
@@ -209,6 +214,30 @@ impl WorktreeManager {
             missing_dir: !record.path.is_dir(),
         }
     }
+}
+
+/// `candidate` 规范化（优先 canonicalize 以穿透符号链接）后是否严格位于
+/// `base` 子树内。越界即拒绝（Fail-Closed）。
+fn record_path_within_base(candidate: &Path, base: &Path) -> bool {
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| normalize_lexically(path));
+    let base = canonical(base);
+    let candidate = canonical(candidate);
+    candidate != base && candidate.starts_with(&base)
+}
+
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
 }
 
 fn ensure_gitignored(base_dir: &Path) -> Result<()> {
@@ -544,5 +573,57 @@ mod tests {
         ));
 
         assert!(!paths::worktree_base_dir(repo.path()).exists());
+    }
+
+    #[test]
+    fn record_for_session_rejects_registry_paths_outside_worktree_base() {
+        // C-02（v27.0.1）：`registry.json` 位于 `.qaqh`（工作区文件工具的审批面之外），
+        // 内容可能被恶意改写；`record.path` 必须规范化后仍落在
+        // `<source_root>/.qaqh/worktree/` 子树内，否则按无记录处理。
+        let repo = TempDir::new().unwrap();
+        let base = paths::worktree_base_dir(repo.path());
+        std::fs::create_dir_all(&base).unwrap();
+
+        let outside = TempDir::new().unwrap();
+        let record = registry::WorktreeRecord {
+            id: "wt-evil".to_string(),
+            branch: "feature/evil".to_string(),
+            slug: "evil".to_string(),
+            path: outside.path().to_path_buf(),
+            head_sha: "0".repeat(40),
+            owner_session_id: Some("ses-1".to_string()),
+            created_at_ms: 0,
+        };
+        std::fs::write(
+            registry::registry_path(&base),
+            serde_json::to_string(&vec![record]).unwrap(),
+        )
+        .unwrap();
+
+        let manager = WorktreeManager::new(repo.path());
+        assert!(
+            manager.record_for_session("ses-1").unwrap().is_none(),
+            "registry record.path outside .qaqh/worktree must be rejected"
+        );
+
+        // 正常记录（位于 base 子树内）不受影响。
+        let inside = base.join("feature-x-1");
+        std::fs::create_dir_all(&inside).unwrap();
+        let record = registry::WorktreeRecord {
+            id: "wt-ok".to_string(),
+            branch: "feature/x".to_string(),
+            slug: "feature-x-1".to_string(),
+            path: inside,
+            head_sha: "1".repeat(40),
+            owner_session_id: Some("ses-2".to_string()),
+            created_at_ms: 0,
+        };
+        std::fs::write(
+            registry::registry_path(&base),
+            serde_json::to_string(&vec![record]).unwrap(),
+        )
+        .unwrap();
+        let found = manager.record_for_session("ses-2").unwrap();
+        assert_eq!(found.map(|record| record.id).as_deref(), Some("wt-ok"));
     }
 }

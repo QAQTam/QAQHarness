@@ -395,6 +395,10 @@ pub fn admit_with_context(
                 if file_ops
                     && !sensitive
                     && !writes_skill
+                    // C-03（v27.0.1）：ReadOnly 父会话下不得把写操作静默升级为
+                    // SandboxAuto——只读模式的写必须维持拒绝。
+                    && (category != crate::workspace::permission::ToolCategory::Write
+                        || level != crate::workspace::permission::PermissionLevel::ReadOnly)
                     && sandbox_within_workspace(&paths, &workspace_root, workspace_unset, category)
                 {
 
@@ -931,9 +935,11 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_auto_approves_workspace_file_ops_even_at_level_1() {
-        let ws = std::env::temp_dir().join("qaqh-sandbox-a");
-
+    fn sandbox_denies_workspace_writes_at_read_only_level() {
+        // C-03（v27.0.1）：ReadOnly 父会话下，autonomous sandbox 不得把
+        // AskUser(Write) 静默升级为 SandboxAuto。
+        let ws = std::env::temp_dir().join("qaqh-c03-sandbox-ws");
+        std::fs::create_dir_all(&ws).unwrap();
         let admission = invoke(
             "write",
             serde_json::json!({ "path": ws.join("notes.md") }),
@@ -941,10 +947,25 @@ mod tests {
             crate::workspace::permission::ToolCategory::Write,
         );
         assert!(
-            matches!(admission, Admission::Authorized(_)),
-            "expected authorized"
+            matches!(admission, Admission::Denied(_)),
+            "expected denied at read-only level"
         );
+        // 读取保持自动放行（只读模式的合法能力）。
+        let admission = invoke(
+            "read",
+            serde_json::json!({ "path": ws.join("notes.md") }),
+            &ws,
+            crate::workspace::permission::ToolCategory::Read,
+        );
+        assert!(matches!(admission, Admission::Authorized(_)));
+    }
 
+    #[test]
+    fn sandbox_auto_approves_workspace_read_ops_even_at_level_1() {
+        let ws = std::env::temp_dir().join("qaqh-sandbox-a");
+
+        // C-03（v27.0.1）：只读模式下读取保持 SandboxAuto；写操作由
+        // `sandbox_denies_workspace_writes_at_read_only_level` 覆盖为 Denied。
         let admission = invoke(
             "read",
             serde_json::json!({ "path": ws.join("notes.md") }),
@@ -989,24 +1010,32 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_approves_workspace_relative_paths() {
+    fn sandbox_relative_paths_read_approved_write_denied_at_level_1() {
 
         let ws = std::env::temp_dir().join("qaqh-sandbox-rel");
-        for (tool, category) in [
-            ("read", crate::workspace::permission::ToolCategory::Read),
-            ("write", crate::workspace::permission::ToolCategory::Write),
-        ] {
-            let admission = invoke(
-                tool,
-                serde_json::json!({ "path": "src/main.rs" }),
-                &ws,
-                category,
-            );
-            assert!(
-                matches!(admission, Admission::Authorized(_)),
-                "{tool} with a workspace-relative path must be authorized in sandbox"
-            );
-        }
+        // C-03（v27.0.1）：只读模式下读取保持 SandboxAuto；写操作（含工作区相对
+        // 路径）一律维持 Denied，不再静默升级。
+        let admission = invoke(
+            "read",
+            serde_json::json!({ "path": "src/main.rs" }),
+            &ws,
+            crate::workspace::permission::ToolCategory::Read,
+        );
+        assert!(
+            matches!(admission, Admission::Authorized(_)),
+            "read with a workspace-relative path must be authorized in sandbox"
+        );
+
+        let admission = invoke(
+            "write",
+            serde_json::json!({ "path": "src/main.rs" }),
+            &ws,
+            crate::workspace::permission::ToolCategory::Write,
+        );
+        assert!(
+            matches!(admission, Admission::Denied(_)),
+            "write at read-only level must stay denied in sandbox (C-03)"
+        );
 
         let admission = invoke(
             "read",

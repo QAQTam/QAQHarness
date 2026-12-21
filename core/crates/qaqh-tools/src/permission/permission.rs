@@ -438,6 +438,29 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
+    // C-03（v27.0.1）：ReadOnly 会话派生 `autonomous_sandbox` teammate 会在
+    // authorization 侧获得无感工作区写（AskUser(Write) → SandboxAuto 静默升级），
+    // 等效绕过只读模式；派生前必须经用户确认。
+    if tool_name == "spawn_teammate"
+        && level == PermissionLevel::ReadOnly
+        && args
+            .get("interaction_policy")
+            .and_then(serde_json::Value::as_str)
+            == Some("autonomous_sandbox")
+    {
+        return PermissionDecision::AskUser {
+            reason: "read-only mode: spawning an autonomous-sandbox teammate would grant \
+                     unattended workspace-write capabilities; confirmation required."
+                .to_string(),
+            paths: Vec::new(),
+            category: ToolCategory::Exec,
+            risk: PermissionRisk::High,
+            consequence: "The teammate runs unattended and its workspace writes are \
+                          auto-approved by the sandbox, bypassing read-only mode."
+                .to_string(),
+        };
+    }
+
     if matches!(
         tool_name,
         "spawn_teammate"
@@ -505,6 +528,28 @@ pub fn needs_permission(
     let workspace_root = resolve_target_path(workspace_root.to_path_buf());
     let risk = classify_risk(category, &paths, &workspace_root);
     let consequence = risk.consequence().to_string();
+
+    // C-02（v27.0.1）：工作区 `.git` / `.qaqh` 是宿主 gitx 与 harness 自身的控制面，
+    // 写入等效改写执行面（hooks / fsmonitor / worktree registry / 项目 hooks），
+    // 必须显式审批，且位于 `SkipPermissions` 旁路之前（不得静默放行）。
+    if category == ToolCategory::Write
+        && paths.iter().any(|path| {
+            crate::permission::trust_roots::is_workspace_protected_path(path, &workspace_root)
+        })
+    {
+        return PermissionDecision::AskUser {
+            reason: format!(
+                "Writing into workspace control directories (.git/.qaqh) requires confirmation: '{tool_name}'"
+            ),
+            paths,
+            category,
+            risk: PermissionRisk::High,
+            consequence: "Control-plane writes (.git hooks/fsmonitor, .qaqh worktree registry \
+                          or project hooks) can execute host-side commands on later git or \
+                          harness calls."
+                .to_string(),
+        };
+    }
 
     if category == ToolCategory::Write
         && paths
@@ -771,6 +816,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn grep_dir_alias_outside_workspace_requires_confirmation() {
+        // C-01（v27.0.1）：`dir` 别名 / 标量 `paths` 曾绕过权限路径提取，
+        // 空路径集让 `Read` 类无条件放行。
+        let outside = std::env::temp_dir()
+            .join("qaqh-c01-outside")
+            .join("secrets.toml");
+        for args in [
+            serde_json::json!({"pattern": ".", "dir": outside.display().to_string()}),
+            serde_json::json!({"pattern": ".", "paths": outside.display().to_string()}),
+        ] {
+            let decision = needs_permission(
+                PermissionLevel::WorkspaceWrite,
+                "grep",
+                &args,
+                Path::new("."),
+                &HashSet::new(),
+                ToolCategory::Read,
+            );
+            assert!(
+                matches!(decision, PermissionDecision::AskUser { .. }),
+                "grep via alias args outside the workspace must require confirmation: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_control_dir_writes_always_require_confirmation() {
+        // C-02（v27.0.1）：`.git` / `.qaqh` 是宿主 gitx 与 harness 自身的控制面，
+        // 写入等效改写执行面（hooks / fsmonitor / worktree registry），
+        // 即使 `SkipPermissions` 也不得静默放行。
+        let workspace = std::env::temp_dir().join("qaqh-c02-ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        for target in [".git/hooks/pre-commit", ".git/config", ".qaqh/worktree/registry.json"] {
+            for level in [PermissionLevel::WorkspaceWrite, PermissionLevel::SkipPermissions] {
+                let decision = needs_permission(
+                    level,
+                    "write",
+                    &serde_json::json!({"path": target}),
+                    &workspace,
+                    &HashSet::new(),
+                    ToolCategory::Write,
+                );
+                assert!(
+                    matches!(decision, PermissionDecision::AskUser { .. }),
+                    "write to {target} at level {} must require confirmation",
+                    level.to_u8()
+                );
+            }
+        }
+        // 防误伤：普通工作区文件与相邻命名目录保持自动放行。
+        for target in [".gitignore", ".qaqh2/notes.md", "src/lib.rs"] {
+            let decision = needs_permission(
+                PermissionLevel::WorkspaceWrite,
+                "write",
+                &serde_json::json!({"path": target}),
+                &workspace,
+                &HashSet::new(),
+                ToolCategory::Write,
+            );
+            assert!(
+                matches!(decision, PermissionDecision::AutoApprove),
+                "normal workspace write {target} must stay auto-approved"
+            );
+        }
+    }
+
+    #[test]
+    fn autonomous_sandbox_teammate_spawn_is_gated_in_read_only_mode() {
+        // C-03（v27.0.1）：ReadOnly 会话派生 `autonomous_sandbox` teammate 会在
+        // authorization 侧获得无感工作区写（SandboxAuto 升级），必须先经用户确认；
+        // interactive 派生保持放行。
+        let interactive = needs_permission(
+            PermissionLevel::ReadOnly,
+            "spawn_teammate",
+            &serde_json::json!({"task_description": "x"}),
+            Path::new("."),
+            &HashSet::new(),
+            ToolCategory::Exec,
+        );
+        assert!(matches!(interactive, PermissionDecision::AutoApprove));
+
+        let autonomous = needs_permission(
+            PermissionLevel::ReadOnly,
+            "spawn_teammate",
+            &serde_json::json!({"task_description": "x", "interaction_policy": "autonomous_sandbox"}),
+            Path::new("."),
+            &HashSet::new(),
+            ToolCategory::Exec,
+        );
+        assert!(
+            matches!(autonomous, PermissionDecision::AskUser { .. }),
+            "read-only session must not silently spawn an autonomous-sandbox teammate"
+        );
     }
 
     #[test]

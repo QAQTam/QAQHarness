@@ -34,19 +34,23 @@ pub fn file_write_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String
 pub fn paths_from_args(args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
 
-    for key in ["path", "file_path", "file"] {
-        if let Some(path) = args.get(key).and_then(|value| value.as_str()) {
-            push_unique(&mut paths, path);
+    // 与 `qaqh_tool_core::tool_api::lenient::opt_one_or_many_strings` 的形态一一对齐：
+    // 每个键既可以是字符串也可以是字符串数组。`dir` 别名与标量 `paths` 曾被漏提，
+    // 权限层拿到空路径集后 `Read` 类无条件放行（C-01，v27.0.1 收口）。
+    for key in ["path", "file_path", "file", "dir", "paths"] {
+        match args.get(key) {
+            Some(serde_json::Value::String(path)) => push_unique(&mut paths, path),
+            Some(serde_json::Value::Array(items)) => {
+                for value in items {
+                    if let Some(path) = value.as_str() {
+                        push_unique(&mut paths, path);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
-    if let Some(arr) = args.get("paths").and_then(|value| value.as_array()) {
-        for value in arr {
-            if let Some(path) = value.as_str() {
-                push_unique(&mut paths, path);
-            }
-        }
-    }
     paths
 }
 
@@ -165,6 +169,26 @@ mod tests {
         let (groups, serial_after) = resolve_write_conflicts(&pending);
         assert_eq!(groups, vec![vec![0, 1]]);
         assert_eq!(serial_after, HashSet::from([1]));
+    }
+
+    #[test]
+    fn grep_alias_shapes_are_visible_to_permission_extraction() {
+        // C-01（v27.0.1）：`dir` 别名与标量 `paths` 曾被漏提，
+        // 权限层拿到空路径集后 `Read` 类无条件放行任意宿主读取。
+        let args = serde_json::json!({"pattern": ".", "dir": "D:/secrets"});
+        assert_eq!(paths_from_args(&args), vec!["D:/secrets".to_string()]);
+
+        let args = serde_json::json!({"pattern": ".", "paths": "/etc/passwd"});
+        assert_eq!(paths_from_args(&args), vec!["/etc/passwd".to_string()]);
+
+        let args = serde_json::json!({"pattern": ".", "path": ["a", "b"]});
+        assert_eq!(paths_from_args(&args), vec!["a".to_string(), "b".to_string()]);
+
+        let args = serde_json::json!({"pattern": ".", "file": "x.rs", "dir": "y"});
+        assert_eq!(
+            paths_from_args(&args),
+            vec!["x.rs".to_string(), "y".to_string()]
+        );
     }
 
     #[test]

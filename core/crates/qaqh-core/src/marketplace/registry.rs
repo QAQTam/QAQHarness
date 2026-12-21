@@ -55,6 +55,25 @@ pub fn save(home: &Path, registry: &Registry) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
+/// C-05（v27.0.1）：`git clone <url>` 的 `url` 来自 RPC / 模型；`-` 开头的 token
+/// 会被 git 当作选项（`--upload-pack=<cmd>` → 宿主 RCE）。scheme 仅允许
+/// http(s)（本地 marketplace 走 `local` 参数分支，不走 clone）。
+fn validate_remote_url(url: &str) -> Result<(), String> {
+    if url.starts_with('-') {
+        return Err("marketplace url 不能以 '-' 开头（git 选项注入）".to_string());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("marketplace url 不能包含空白或控制字符".to_string());
+    }
+    let lower = url.to_ascii_lowercase();
+    let http = lower.starts_with("http://") && lower.len() > "http://".len();
+    let https = lower.starts_with("https://") && lower.len() > "https://".len();
+    if !http && !https {
+        return Err("marketplace url 仅支持 http(s)（本地路径请用 local 参数）".to_string());
+    }
+    Ok(())
+}
+
 pub fn add(
     home: &Path,
     name: &str,
@@ -81,6 +100,7 @@ pub fn add(
         }
         load_manifest(root)?;
     } else {
+        validate_remote_url(url)?;
         let dest = market_cache_path(home, name);
         if dest.exists() {
             return Err(format!(
@@ -88,10 +108,17 @@ pub fn add(
                 dest.display()
             ));
         }
+        // C-05（v27.0.1）：`protocol.file.allow=never` 关闭 file 协议与本地路径
+        // clone，`core.symlinks=false` 阻断符号链接投毒，`--` 终结选项解析。
         git(&[
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "core.symlinks=false",
             "clone",
             "--depth",
             "1",
+            "--",
             url,
             &dest.as_os_str().to_string_lossy(),
         ])?;
@@ -205,6 +232,42 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn remote_url_validation_blocks_option_injection_and_non_http_schemes() {
+        // C-05（v27.0.1）：`git clone <url>` 的 url 可控；`-` 开头会被 git 当作
+        // 选项（如 `--upload-pack=<cmd>` → 宿主 RCE），scheme 仅 http(s) 白名单。
+        for url in [
+            "--upload-pack=calc",
+            "--depth=1",
+            "file:///C:/Windows/Temp/x",
+            "ssh://git@github.com/a/b",
+            "git@github.com:a/b.git",
+            "",
+        ] {
+            assert!(
+                validate_remote_url(url).is_err(),
+                "url {url:?} must be rejected"
+            );
+        }
+        for url in ["https://github.com/a/b", "http://127.0.0.1:8080/m.git"] {
+            assert!(
+                validate_remote_url(url).is_ok(),
+                "url {url:?} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn add_rejects_malicious_remote_url_without_invoking_git() {
+        let home = tempfile::tempdir().unwrap();
+        let error = add(home.path(), "evil", "--upload-pack=calc", "").unwrap_err();
+        assert!(
+            error.contains("marketplace url"),
+            "expected url validation error, got: {error}"
+        );
+        assert!(load(home.path()).unwrap().marketplaces.is_empty());
     }
 
     #[test]

@@ -1,13 +1,31 @@
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use crate::error::{GitxError, Result};
 
+/// `core.hooksPath` 哨兵：gitx 在宿主侧裸跑 `git`，绝不能执行仓库内 `.git/hooks`
+/// （仓库内容可能是恶意注入的）。目录刻意不创建——git 对不存在的
+/// `core.hooksPath` 一律静默跳过 hooks（C-02，v27.0.1）。
+fn neutral_hooks_path() -> &'static Path {
+    static HOOKS: OnceLock<PathBuf> = OnceLock::new();
+    HOOKS.get_or_init(|| std::env::temp_dir().join("qaqh-gitx-no-hooks"))
+}
+
 fn run_git(dir: &Path, args: &[&OsStr]) -> Result<String> {
+    let mut hooks_config = OsString::from("core.hooksPath=");
+    hooks_config.push(neutral_hooks_path().as_os_str());
     let mut cmd = Command::new("git");
-    cmd.current_dir(dir).args(args);
+    cmd.current_dir(dir)
+        // C-02（v27.0.1）：以 `-c` 覆盖仓库级配置，阻断写入型仓库配置在宿主
+        // git 调用中落地执行（fsmonitor 守护进程 / hooks 脚本）。
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg(&hooks_config)
+        .args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

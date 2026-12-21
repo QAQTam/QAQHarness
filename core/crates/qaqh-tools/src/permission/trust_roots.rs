@@ -69,6 +69,35 @@ pub fn contains_self_administration_path(candidate: &Path) -> bool {
         .any(|protected| path_within_dir(&protected, &candidate))
 }
 
+/// 工作区控制面目录：`.git`（hooks / fsmonitor 可在宿主侧劫持 gitx 的裸 `git`
+/// 调用）与 `.qaqh`（worktree registry、项目 hooks 等自管理数据）。写入它们等效
+/// 改写 harness / git 的执行面，审批强度与 `data_dir` 自管理路径同级（C-02，v27.0.1）。
+pub fn workspace_protected_paths(workspace_root: &Path) -> Vec<PathBuf> {
+    let root = normalized(workspace_root);
+    if root.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    vec![root.join(".git"), root.join(".qaqh")]
+}
+
+/// `path` 是否落在 `workspace_root` 的 `.git` / `.qaqh` 控制面内。
+pub fn is_workspace_protected_path(path: &Path, workspace_root: &Path) -> bool {
+    let candidate = normalized(path);
+    !candidate.as_os_str().is_empty()
+        && workspace_protected_paths(workspace_root)
+            .iter()
+            .any(|protected| path_within_dir(&candidate, protected))
+}
+
+/// `candidate` 本身是否覆盖（等于或包含）任一工作区控制面目录。
+pub fn contains_workspace_protected_path(candidate: &Path, workspace_root: &Path) -> bool {
+    let candidate = normalized(candidate);
+    !candidate.as_os_str().is_empty()
+        && workspace_protected_paths(workspace_root)
+            .iter()
+            .any(|protected| path_within_dir(protected, &candidate))
+}
+
 /// `candidate` 本身是否覆盖（等于或包含）任一 skill 指令根目录。
 pub fn contains_skill_instruction_root(candidate: &Path, workspace_root: &Path) -> bool {
     let candidate = normalized(candidate);
@@ -96,6 +125,7 @@ pub fn approval_trust_root_allowed(candidate: &Path, workspace_root: &Path) -> b
     }
     if contains_self_administration_path(&candidate)
         || contains_skill_instruction_root(&candidate, workspace_root)
+        || contains_workspace_protected_path(&candidate, workspace_root)
     {
         return false;
     }
