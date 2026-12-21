@@ -24,7 +24,7 @@ pub fn classify_risk(
     if paths
         .iter()
         .map(|path| resolve_target_path(path.clone()))
-        .any(|path| !path.starts_with(&workspace))
+        .any(|path| !path_within_dir(path.as_path(), &workspace))
     {
         return PermissionRisk::High;
     }
@@ -36,60 +36,52 @@ pub fn classify_risk(
     }
 }
 
-pub fn extract_target_paths_in(
-    tool_name: &str,
-    args: &serde_json::Value,
-    base: &Path,
-) -> Vec<PathBuf> {
+fn extract_raw_target_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
 
     if tool_name == "read"
         && let Some(requests) = args.get("requests").and_then(|value| value.as_array())
     {
-        paths.extend(
-            requests
-                .iter()
-                .flat_map(|request| paths_from_args(request).into_iter().map(PathBuf::from)),
-        );
+        paths.extend(requests.iter().flat_map(paths_from_args));
     }
 
-    paths.extend(paths_from_args(args).into_iter().map(PathBuf::from));
+    paths.extend(paths_from_args(args));
 
     if let Some(s) = args.get("source").and_then(|v| v.as_str()) {
-        paths.push(PathBuf::from(s));
+        paths.push(s.to_string());
     }
     if let Some(d) = args.get("dest").and_then(|v| v.as_str()) {
-        paths.push(PathBuf::from(d));
+        paths.push(d.to_string());
     }
 
     if tool_name == "copy_range" {
         if let Some(s) = args.get("source_path").and_then(|v| v.as_str()) {
-            paths.push(PathBuf::from(s));
+            paths.push(s.to_string());
         }
         if let Some(t) = args.get("target_path").and_then(|v| v.as_str()) {
-            paths.push(PathBuf::from(t));
+            paths.push(t.to_string());
         }
     }
 
     if tool_name == "web_fetch"
         && let Some(o) = args.get("output").and_then(|v| v.as_str())
     {
-        paths.push(PathBuf::from(o));
+        paths.push(o.to_string());
     }
 
     if tool_name == "journal" {
         if let Some(f) = args.get("file").and_then(|v| v.as_str()) {
-            paths.push(PathBuf::from(f));
+            paths.push(f.to_string());
         }
         if let Some(o) = args.get("out").and_then(|v| v.as_str()) {
-            paths.push(PathBuf::from(o));
+            paths.push(o.to_string());
         }
     }
 
     if tool_name == "exec_command"
         && let Some(cwd) = args.get("workdir").and_then(|v| v.as_str())
     {
-        paths.push(PathBuf::from(cwd));
+        paths.push(cwd.to_string());
     }
 
     if tool_name == "apply_patch"
@@ -98,15 +90,48 @@ pub fn extract_target_paths_in(
             .or_else(|| args.get("patch"))
             .and_then(|v| v.as_str())
     {
-        for target in patch_target_paths(patch) {
-            paths.push(PathBuf::from(target));
-        }
+        paths.extend(patch_target_paths(patch));
     }
 
     paths
+}
+
+pub fn extract_target_paths_in(
+    tool_name: &str,
+    args: &serde_json::Value,
+    base: &Path,
+) -> Vec<PathBuf> {
+    extract_raw_target_paths(tool_name, args)
         .into_iter()
-        .map(|path| resolve_target_path_in(path, base))
+        .map(|raw| resolve_target_path_in(PathBuf::from(raw), base))
         .collect()
+}
+
+/// Detect Windows extended-length/device namespace prefixes (`\\?\`, `\\.\`, `\??\`)
+/// and alternate data streams (`:` outside an ASCII drive prefix) before path folding.
+fn suspicious_path_syntax(raw: &str) -> Option<&'static str> {
+    let slash_norm = raw.replace('/', "\\");
+    if slash_norm.starts_with("\\\\?\\")
+        || slash_norm.starts_with("\\\\.\\")
+        || slash_norm.starts_with("\\??\\")
+    {
+        return Some("Win32 device or extended-length path prefix");
+    }
+    #[cfg(windows)]
+    {
+        let rest = if slash_norm.len() >= 2
+            && slash_norm.as_bytes()[0].is_ascii_alphabetic()
+            && slash_norm.as_bytes()[1] == b':'
+        {
+            &slash_norm[2..]
+        } else {
+            slash_norm.as_str()
+        };
+        if rest.contains(':') {
+            return Some("alternate data stream or unexpected colon");
+        }
+    }
+    None
 }
 
 pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) -> Option<String> {
@@ -329,12 +354,22 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
 }
 
 fn path_comparison_key(path: &Path) -> Vec<u8> {
-    let bytes = path.as_os_str().as_encoded_bytes().to_vec();
+    let raw = path.as_os_str().as_encoded_bytes();
+    let stripped = match raw.strip_prefix(br"\\?\") {
+        Some(rest) if rest.len() >= 2 && rest[0].is_ascii_alphabetic() && rest[1] == b':' => rest,
+        _ => raw,
+    };
+    let mut bytes = stripped.to_vec();
     if cfg!(windows) {
-        bytes.to_ascii_lowercase()
-    } else {
-        bytes
+        for b in &mut bytes {
+            if *b == b'/' {
+                *b = b'\\';
+            } else {
+                *b = b.to_ascii_lowercase();
+            }
+        }
     }
+    bytes
 }
 
 fn trimmed_key(path: &Path) -> Option<Vec<u8>> {
@@ -431,7 +466,29 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
-    let paths = extract_target_paths_in(tool_name, args, workspace_root);
+    let raw_paths = extract_raw_target_paths(tool_name, args);
+    let paths: Vec<PathBuf> = raw_paths
+        .iter()
+        .map(|raw| resolve_target_path_in(PathBuf::from(raw), workspace_root))
+        .collect();
+
+    if let Some(syntax_reason) = raw_paths
+        .iter()
+        .find_map(|raw| suspicious_path_syntax(raw))
+    {
+        return PermissionDecision::AskUser {
+            reason: format!(
+                "'{tool_name}' uses a restricted path form ({syntax_reason}) and requires confirmation."
+            ),
+            paths,
+            category: declared_category,
+            risk: PermissionRisk::High,
+            consequence:
+                "Special Win32 path prefixes or alternate data streams may bypass workspace boundary checks."
+                    .to_string(),
+        };
+    }
+
     if paths.iter().any(|p| is_self_administration_path(p)) {
         let risk = PermissionRisk::High;
         return PermissionDecision::AskUser {
@@ -487,30 +544,33 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
-    if category == ToolCategory::Read {
-        return PermissionDecision::AutoApprove;
-    }
-
-    if level >= PermissionLevel::WorkspaceWrite && category == ToolCategory::Write {
-
-        if all_within_workspace(&paths, &workspace_root) {
-            return PermissionDecision::AutoApprove;
+    let all_within_workspace_or_trusted = |targets: &[PathBuf]| -> bool {
+        if all_within_workspace(targets, &workspace_root) {
+            return true;
         }
-
         let trusted_keys: Vec<PathBuf> = trusted_dirs
             .iter()
             .map(|trusted| resolve_target_path(trusted.clone()))
             .collect();
-        let all_trusted = !paths.is_empty()
-            && paths
+        !targets.is_empty()
+            && targets
                 .iter()
-                .filter(|path| !path.starts_with(&workspace_root))
+                .filter(|path| !path_within_dir(path, &workspace_root))
                 .all(|outside| {
                     trusted_keys
                         .iter()
                         .any(|trusted| path_within_dir(outside, trusted))
-                });
-        if all_trusted {
+                })
+    };
+
+    if category == ToolCategory::Read {
+        if paths.is_empty() || all_within_workspace_or_trusted(&paths) {
+            return PermissionDecision::AutoApprove;
+        }
+    }
+
+    if level >= PermissionLevel::WorkspaceWrite && category == ToolCategory::Write {
+        if all_within_workspace_or_trusted(&paths) {
             return PermissionDecision::AutoApprove;
         }
     }
@@ -551,6 +611,14 @@ pub fn needs_permission(
         (
             format!(
                 "'{}' requires execution or network confirmation.",
+                tool_name
+            ),
+            consequence,
+        )
+    } else if category == ToolCategory::Read {
+        (
+            format!(
+                "'{}' reads outside the workspace (one-time folder trust).",
                 tool_name
             ),
             consequence,

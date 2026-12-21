@@ -980,10 +980,12 @@ mod tests {
             &ws,
             crate::workspace::permission::ToolCategory::Read,
         );
-        assert!(
-            matches!(admission, Admission::Authorized(_)),
-            "cross-workspace read must be auto-approved in sandbox (读自由对齐), got non-authorized"
-        );
+        match admission {
+            Admission::Denied(reason) => {
+                assert!(reason.contains("sandbox"), "{reason}");
+            }
+            _other => panic!("cross-workspace read must be denied in sandbox"),
+        }
     }
 
     #[test]
@@ -1012,10 +1014,10 @@ mod tests {
             &ws,
             crate::workspace::permission::ToolCategory::Read,
         );
-        assert!(
-            matches!(admission, Admission::Authorized(_)),
-            "relative read escaping the workspace must be authorized (读自由对齐)"
-        );
+        match admission {
+            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
+            _other => panic!("relative read escaping the workspace must stay denied"),
+        }
 
         let admission = invoke(
             "write",
@@ -1109,8 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn main_agent_reads_outside_workspace_auto_approve_at_every_tier() {
-
+    fn main_agent_reads_outside_workspace_require_approval_except_skip_permissions() {
         let ws = std::env::temp_dir().join("qaqh-read-free-ws");
         let outside = std::env::temp_dir().join("qaqh-read-free-outside");
         for level in [1u8, 2, 3] {
@@ -1126,10 +1127,17 @@ mod tests {
                 &ws,
                 &HashSet::new(),
             );
-            assert!(
-                matches!(admission, Admission::Authorized(_)),
-                "level {level} read outside workspace must auto-approve, got non-authorized"
-            );
+            if level == 3 {
+                assert!(
+                    matches!(admission, Admission::Authorized(_)),
+                    "level 3 (SkipPermissions) read outside workspace must auto-approve"
+                );
+            } else {
+                assert!(
+                    matches!(admission, Admission::ApprovalRequired(_)),
+                    "level {level} read outside workspace must require approval"
+                );
+            }
         }
     }
 

@@ -123,8 +123,7 @@ fn exec_permission_action_summary_uses_command_and_is_bounded() {
 }
 
 #[test]
-fn read_outside_workspace_auto_approves_at_every_tier() {
-
+fn read_outside_workspace_requires_approval_except_skip_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -160,11 +159,97 @@ fn read_outside_workspace_auto_approves_at_every_tier() {
             &HashSet::new(),
             ToolCategory::Read,
         );
-        assert!(
-            matches!(outside_decision, PermissionDecision::AutoApprove),
-            "outside read must auto-approve at L{} (reads are workspace-free)",
-            level.to_u8()
+        if level == PermissionLevel::SkipPermissions {
+            assert!(
+                matches!(outside_decision, PermissionDecision::AutoApprove),
+                "outside read must auto-approve at SkipPermissions"
+            );
+        } else {
+            assert!(
+                matches!(outside_decision, PermissionDecision::AskUser { .. }),
+                "outside read must require approval at L{}",
+                level.to_u8()
+            );
+        }
+    }
+}
+
+#[test]
+fn file_tools_require_approval_for_outside_traversal_verbatim_and_ads_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let inside = ws.join("inside.txt");
+    std::fs::write(&inside, "ok").unwrap();
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    let traversal = ws.join("..").join("outside.txt");
+    let ws_canon = std::fs::canonicalize(&ws).unwrap();
+
+    let cases: Vec<(&str, serde_json::Value, ToolCategory)> = vec![
+        ("read", serde_json::json!({"path": outside}), ToolCategory::Read),
+        ("write", serde_json::json!({"path": outside}), ToolCategory::Write),
+        ("edit", serde_json::json!({"path": outside}), ToolCategory::Write),
+        ("glob", serde_json::json!({"path": dir.path()}), ToolCategory::Read),
+        ("grep", serde_json::json!({"paths": [dir.path()]}), ToolCategory::Read),
+        ("read", serde_json::json!({"path": traversal}), ToolCategory::Read),
+    ];
+
+    for (tool, args, cat) in cases {
+        let decision = needs_permission(
+            PermissionLevel::WorkspaceWrite,
+            tool,
+            &args,
+            &ws_canon,
+            &HashSet::new(),
+            cat,
         );
+        assert!(
+            matches!(decision, PermissionDecision::AskUser { .. }),
+            "{tool} with {args} must require approval"
+        );
+    }
+
+    // Default glob/grep with no path arg still auto-approves within workspace.
+    for tool in ["glob", "grep"] {
+        let decision = needs_permission(
+            PermissionLevel::WorkspaceWrite,
+            tool,
+            &serde_json::json!({"pattern": "*.rs"}),
+            &ws_canon,
+            &HashSet::new(),
+            ToolCategory::Read,
+        );
+        assert!(
+            matches!(decision, PermissionDecision::AutoApprove),
+            "{tool} without explicit path should auto-approve"
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let inside_str = inside.display().to_string();
+        let verbatim_inside = format!(r"\\?\{inside_str}");
+        let ads_inside = format!("{inside_str}:probe");
+        for (tool, path, cat) in [
+            ("read", &verbatim_inside, ToolCategory::Read),
+            ("write", &verbatim_inside, ToolCategory::Write),
+            ("read", &ads_inside, ToolCategory::Read),
+            ("write", &ads_inside, ToolCategory::Write),
+        ] {
+            let decision = needs_permission(
+                PermissionLevel::WorkspaceWrite,
+                tool,
+                &serde_json::json!({"path": path}),
+                &ws_canon,
+                &HashSet::new(),
+                cat,
+            );
+            assert!(
+                matches!(decision, PermissionDecision::AskUser { .. }),
+                "{tool} with restricted path {path} must require approval"
+            );
+        }
     }
 }
 
