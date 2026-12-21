@@ -45,9 +45,7 @@ jobs:
       - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platforms;android-${{ env.ANDROID_COMPILE_SDK }}
-            ndk;${{ env.ANDROID_NDK_VERSION }}
+          packages: "platforms;android-${{ env.ANDROID_COMPILE_SDK }} ndk;${{ env.ANDROID_NDK_VERSION }}"
 
       - name: Setup Rust nightly with Android targets
         uses: dtolnay/rust-toolchain@master
