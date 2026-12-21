@@ -38,7 +38,7 @@ android {
 
     defaultConfig {
         applicationId = "com.qaqh.harness"
-        minSdk = 31
+        minSdk = 36
         targetSdk = 36
         versionCode = 4
         versionName = "4.1.0"

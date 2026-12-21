@@ -14,34 +14,142 @@ env:
   # ADR-0082: CI 默认关闭签名；仅在 Windows runner 且同时配置了
   # WIN_SIGN_PFX_BASE64 / WIN_SIGN_PFX_PASSWORD Secrets 时才动态导入并写入 GITHUB_ENV。
   QAQH_SIGN_THUMBPRINT: ""
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: build (${{ matrix.os }})
+  # 阶段 1（Fan-out）：三平台 × 各独立 workspace 并行编译。
+  # 公开仓库下每个组件独享 4 核 runner 与各自 Cargo.lock 的 rust-cache。
+  build-bins:
+    name: build (${{ matrix.os }} / ${{ matrix.component }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            component: core
+            workspace: core
+            bin_path: core/target/release/qaqh.exe
+          - os: windows-latest
+            component: desktop
+            workspace: desktop
+            bin_path: desktop/target/release/qaqh-gpui.exe
+          - os: windows-latest
+            component: tui
+            workspace: tui
+            bin_path: tui/target/release/qaqh-tui.exe
+          - os: windows-latest
+            component: pet
+            workspace: pets
+            bin_path: pets/target/release/qaqh-pet.exe
+          - os: ubuntu-latest
+            component: core
+            workspace: core
+            bin_path: core/target/release/qaqh
+          - os: ubuntu-latest
+            component: desktop
+            workspace: desktop
+            bin_path: desktop/target/release/qaqh-gpui
+          - os: ubuntu-latest
+            component: tui
+            workspace: tui
+            bin_path: tui/target/release/qaqh-tui
+          - os: macos-latest
+            component: core
+            workspace: core
+            bin_path: core/target/release/qaqh
+          - os: macos-latest
+            component: desktop
+            workspace: desktop
+            bin_path: desktop/target/release/qaqh-gpui
+          - os: macos-latest
+            component: tui
+            workspace: tui
+            bin_path: tui/target/release/qaqh-tui
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.workspace }}
+      - uses: extractions/setup-just@v4
+
+      - name: Install Linux GPUI system libraries
+        if: runner.os == 'Linux' && matrix.component == 'desktop'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config
+
+      - name: Build ${{ matrix.component }} (release)
+        run: python3 scripts/ci-build-progress.py just build-${{ matrix.component }} release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.os }}-${{ matrix.component }}
+          path: ${{ matrix.bin_path }}
+          if-no-files-found: error
+
+  # 阶段 2（Fan-in）：拉取各平台并行编译好的二进制，统一签名并打包到 package/。
+  # 签名 Secrets 仅在 Windows package job 中使用，不暴露给并行编译 job。
+  package:
+    name: package (${{ matrix.os }})
+    needs: build-bins
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@v6
+      - uses: extractions/setup-just@v4
+
+      - name: Download core binary
+        uses: actions/download-artifact@v8
+        with:
+          name: bin-${{ matrix.os }}-core
+          path: core/target/release
+
+      - name: Download desktop binary
+        uses: actions/download-artifact@v8
+        with:
+          name: bin-${{ matrix.os }}-desktop
+          path: desktop/target/release
+
+      - name: Download tui binary
+        uses: actions/download-artifact@v8
+        with:
+          name: bin-${{ matrix.os }}-tui
+          path: tui/target/release
+
+      - name: Download pet binary (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: bin-${{ matrix.os }}-pet
+          path: pets/target/release
+
+      - name: Restore executable permissions (Unix)
+        if: runner.os != 'Windows'
+        run: chmod +x core/target/release/qaqh desktop/target/release/qaqh-gpui tui/target/release/qaqh-tui
+
+      - name: Package Unix archive (just package release)
+        if: runner.os != 'Windows'
+        run: just package release
+
+      - name: Setup Rust toolchain for cargo-packager (Windows)
+        if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            core
-            desktop
-            tui
-            pets
-      - uses: extractions/setup-just@v2
 
-      - name: Install Linux GPUI system libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config
+      - name: Cache cargo-packager binary (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-packager.exe
+          key: cargo-packager-${{ runner.os }}-${{ runner.arch }}
 
       - name: Import Windows code signing certificate
         if: runner.os == 'Windows'
@@ -80,10 +188,10 @@ jobs:
           "QAQH_TEMP_CERT_THUMB=$thumb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "[sign] 已导入证书：$thumb，已导出公钥至 package/qaqh-codesign-public.cer"
 
-      # 三平台统一入口：Windows 出 NSIS 安装包，Linux/macOS 出 tar.gz 归档，
-      # 产物都只落在根目录 package/（ADR-0081）。CI 不再手写 cargo build / 7z / tar。
-      - name: Package release artifacts (just release)
-        run: just release
+      - name: Sign and package Windows NSIS installer (-SkipBuild)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/nsis-package.ps1 -Profile release -SkipBuild
 
       - name: Cleanup Windows code signing certificate
         if: always() && runner.os == 'Windows'
@@ -99,7 +207,7 @@ jobs:
             Remove-Item -Path "Cert:\LocalMachine\Root\$($env:QAQH_TEMP_ROOT_THUMB)" -Force -ErrorAction SilentlyContinue
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-assets-${{ matrix.os }}
           path: |
@@ -110,19 +218,20 @@ jobs:
             package/*.sha256
           if-no-files-found: error
 
+  # 阶段 3：仅在 tag 推送时汇总三平台安装包并发布 GitHub Release。
   release:
     name: publish release
-    needs: build
+    needs: package
     # workflow_dispatch is a build-only dry run; only tag pushes publish.
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-assets-*
           merge-multiple: true
           path: dist
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: QAQHarness ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-') }}

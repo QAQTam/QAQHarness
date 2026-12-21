@@ -71,7 +71,7 @@ def main() -> None:
             win_cfg["tsp"] = False
         config["windows"] = win_cfg
 
-    print(json.dumps(config, ensure_ascii=False))
+    print(json.dumps(config, ensure_ascii=True))
 
 
 if __name__ == "__main__":

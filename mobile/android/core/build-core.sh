@@ -30,7 +30,7 @@ STAGE=$(mktemp -d "$OUTPUT/stage.XXXXXX")
 trap 'rm -rf -- "$STAGE"' EXIT
 
 cd "$BACKEND"
-cargo ndk -t arm64-v8a -t x86_64 --platform 21 --link-libcxx-shared \
+cargo ndk -t arm64-v8a -t x86_64 --platform 32 --link-libcxx-shared \
     -o "$STAGE/jniLibs" build --locked --lib -p qaqh-ffi "${PROFILE_ARGS[@]}"
 
 BINDGEN_LIBRARY="$STAGE/jniLibs/arm64-v8a/libqaqh_ffi.so"

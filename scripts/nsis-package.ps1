@@ -18,7 +18,8 @@ param(
     [string]$Formats = "nsis",
     [string]$PackageRoot = "",
     [string]$SignThumbprint = "",
-    [string]$TimestampUrl = ""
+    [string]$TimestampUrl = "",
+    [switch]$SkipBuild = $false
 )
 
 Set-StrictMode -Version Latest
@@ -134,21 +135,25 @@ $packager = Resolve-CargoPackager
 & $packager --version
 if ($LASTEXITCODE -ne 0) { throw "cargo-packager --version 失败（exit=$LASTEXITCODE）" }
 
-Write-Host "[nsis] 1/4 编译核心（$Profile）"
-& just build-core $Profile
-if ($LASTEXITCODE -ne 0) { throw "just build-core $Profile 失败" }
+if (-not $SkipBuild) {
+    Write-Host "[nsis] 1/4 编译核心（$Profile）"
+    & just build-core $Profile
+    if ($LASTEXITCODE -ne 0) { throw "just build-core $Profile 失败" }
 
-Write-Host "[nsis] 2/4 编译桌面端（$Profile）"
-& just build-desktop $Profile
-if ($LASTEXITCODE -ne 0) { throw "just build-desktop $Profile 失败" }
+    Write-Host "[nsis] 2/4 编译桌面端（$Profile）"
+    & just build-desktop $Profile
+    if ($LASTEXITCODE -ne 0) { throw "just build-desktop $Profile 失败" }
 
-Write-Host "[nsis] 2b/5 编译独立 TUI（$Profile）"
-& just build-tui $Profile
-if ($LASTEXITCODE -ne 0) { throw "just build-tui $Profile 失败" }
+    Write-Host "[nsis] 2b/5 编译独立 TUI（$Profile）"
+    & just build-tui $Profile
+    if ($LASTEXITCODE -ne 0) { throw "just build-tui $Profile 失败" }
 
-Write-Host "[nsis] 2c/5 编译独立桌宠（$Profile）"
-& just build-pet $Profile
-if ($LASTEXITCODE -ne 0) { throw "just build-pet $Profile 失败" }
+    Write-Host "[nsis] 2c/5 编译独立桌宠（$Profile）"
+    & just build-pet $Profile
+    if ($LASTEXITCODE -ne 0) { throw "just build-pet $Profile 失败" }
+} else {
+    Write-Host "[nsis] 1-2c/6 跳过编译（-SkipBuild），复用已就位的构建产物"
+}
 
 $coreBin = Join-Path $CoreTarget "$Profile/qaqh$Suffix"
 $desktopBin = Join-Path $DesktopTarget "$Profile/qaqh-gpui$Suffix"
