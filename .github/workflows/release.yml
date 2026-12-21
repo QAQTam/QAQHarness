@@ -76,8 +76,8 @@ jobs:
           workspaces: ${{ matrix.workspace }}
       - uses: extractions/setup-just@v4
 
-      - name: Install Linux GPUI system libraries
-        if: runner.os == 'Linux' && matrix.component == 'desktop'
+      - name: Install Linux system libraries (desktop / tui)
+        if: runner.os == 'Linux' && (matrix.component == 'desktop' || matrix.component == 'tui')
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config
