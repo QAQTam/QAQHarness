@@ -11,6 +11,9 @@ permissions:
 env:
   # ADR-0080: MXC Required telemetry must stay unroutable in every build/run.
   MXC_TELEMETRY_COMPONENT_PATH: ""
+  # ADR-0082: CI 默认关闭签名；仅在 Windows runner 且同时配置了
+  # WIN_SIGN_PFX_BASE64 / WIN_SIGN_PFX_PASSWORD Secrets 时才动态导入并写入 GITHUB_ENV。
+  QAQH_SIGN_THUMBPRINT: ""
 
 jobs:
   build:
@@ -20,10 +23,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
-    defaults:
-      run:
-        working-directory: core
-        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -31,32 +30,78 @@ jobs:
           toolchain: nightly-2026-12-02
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
-      - name: Build daemon (release)
-        run: cargo build --locked --release -p qaqh-core
-      - name: Package daemon
+          workspaces: |
+            core
+            desktop
+            tui
+            pets
+      - uses: extractions/setup-just@v2
+
+      - name: Import Windows code signing certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          WIN_SIGN_PFX_BASE64: ${{ secrets.WIN_SIGN_PFX_BASE64 }}
+          WIN_SIGN_PFX_PASSWORD: ${{ secrets.WIN_SIGN_PFX_PASSWORD }}
         run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/dist"
-          mkdir -p "$out"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            plat="windows-x64"
-            cp target/release/qaqh.exe "$out/"
-            7z a "$RUNNER_TEMP/qaqh-$TAG-$plat.zip" "$out/*" >/dev/null
-          else
-            plat="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
-            cp target/release/qaqh "$out/"
-            tar -czf "$RUNNER_TEMP/qaqh-$TAG-$plat.tar.gz" -C "$out" .
-          fi
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WIN_SIGN_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WIN_SIGN_PFX_PASSWORD)) {
+            Write-Host "[sign] 未检测到 WIN_SIGN_PFX_BASE64 / WIN_SIGN_PFX_PASSWORD Secrets，保持未签名打包。"
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'qaqh-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_SIGN_PFX_BASE64.Trim()))
+          $secPwd = ConvertTo-SecureString -String $env:WIN_SIGN_PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $secPwd
+          $thumb = $cert.Thumbprint.ToUpperInvariant()
+
+          New-Item -ItemType Directory -Force -Path 'package' | Out-Null
+          $cerPath = Join-Path (Resolve-Path 'package').Path 'qaqh-codesign-public.cer'
+          Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
+          $cerDigest = (Get-FileHash -Algorithm SHA256 $cerPath).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$cerPath.sha256", "$cerDigest  qaqh-codesign-public.cer`n")
+
+          # 自签名证书在干净的 runner 上需要临时导入 LocalMachine\Root，
+          # 否则 nsis-package.ps1 里的 Get-AuthenticodeSignature 会报 UnknownError。
+          if ($cert.Subject -eq $cert.Issuer) {
+            certutil -f -addstore Root $cerPath | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "临时导入自签根证书到 runner 失败（exit=$LASTEXITCODE）" }
+            "QAQH_TEMP_ROOT_THUMB=$thumb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          "QAQH_SIGN_THUMBPRINT=$thumb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QAQH_TEMP_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "QAQH_TEMP_CERT_THUMB=$thumb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "[sign] 已导入证书：$thumb，已导出公钥至 package/qaqh-codesign-public.cer"
+
+      # 三平台统一入口：Windows 出 NSIS 安装包，Linux/macOS 出 tar.gz 归档，
+      # 产物都只落在根目录 package/（ADR-0081）。CI 不再手写 cargo build / 7z / tar。
+      - name: Package release artifacts (just release)
+        run: just release
+
+      - name: Cleanup Windows code signing certificate
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ($env:QAQH_TEMP_PFX_PATH -and (Test-Path $env:QAQH_TEMP_PFX_PATH)) {
+            Remove-Item -Force $env:QAQH_TEMP_PFX_PATH
+          }
+          if ($env:QAQH_TEMP_CERT_THUMB) {
+            Remove-Item -Path "Cert:\CurrentUser\My\$($env:QAQH_TEMP_CERT_THUMB)" -Force -ErrorAction SilentlyContinue
+          }
+          if ($env:QAQH_TEMP_ROOT_THUMB) {
+            Remove-Item -Path "Cert:\LocalMachine\Root\$($env:QAQH_TEMP_ROOT_THUMB)" -Force -ErrorAction SilentlyContinue
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets-${{ matrix.os }}
           path: |
-            ${{ runner.temp }}/qaqh-*-windows-x64.zip
-            ${{ runner.temp }}/qaqh-*-linux-*.tar.gz
-            ${{ runner.temp }}/qaqh-*-macos-*.tar.gz
+            package/*.exe
+            package/*.zip
+            package/*.tar.gz
+            package/*.cer
+            package/*.sha256
           if-no-files-found: error
 
   release:
@@ -76,9 +121,14 @@ jobs:
           name: QAQHarness ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            QAQHarness ${{ github.ref_name }} 发布产物：
+            QAQHarness ${{ github.ref_name }} 发布产物（三平台统一由 `just release` 产出）：
 
-            - `qaqh-*-windows-x64.zip` / `qaqh-*-linux-*.tar.gz` / `qaqh-*-macos-*.tar.gz` — 后端守护进程（`core` release 构建）
+            - **Windows**：`qaqh-gpui-*-setup.exe` — NSIS 安装包，含 `qaqh` / `qaqh-gpui` / `qaqh-tui` / `qaqh-pet` 四个原生二进制
+            - **Linux / macOS**：`qaqharness-*-*.tar.gz` — 含 `qaqh` / `qaqh-gpui` / `qaqh-tui` 三个原生二进制与安装/卸载脚本
+            - **签名公钥（如启用 CI 签名）**：`qaqh-codesign-public.cer` — 仅用于可选的签名来源核验，**安装包不会自动将其写入系统根证书库**
+            - 每个产物附同名 `.sha256` 校验文件
+
+            产物均来自根目录 `package/`，与本地 `just release` 完全同口径。
           files: dist/*
           fail_on_unmatched_files: true
           make_latest: ${{ !contains(github.ref_name, '-') }}

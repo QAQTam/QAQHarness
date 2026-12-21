@@ -25,9 +25,9 @@ embed-resource = "3.0"
 # 装配不含构建,且 cargo-packager 只认 out_dir(= desktop/target/<profile>)下的裸名:
 #   `qaqh-gpui` 由 `just build-desktop` 产出;`qaqh` 由 `just build-core` 产出到
 #   core/target/<profile>,**必须先复制进 desktop/target/<profile>** 才能被装配。
-# 端到端打包入口: `just package` / `just release`(scripts/package.py,zip/tar.gz +
-# install 脚本)与 Windows NSIS 支线 `just nsis`(scripts/nsis-package.ps1,自动完成
-# 上面的暂存步骤;需先 cargo install cargo-packager --locked)。
+# 统一发布入口 `just release`：Windows 走 `just nsis`(scripts/nsis-package.ps1,
+# 自动完成上面的暂存步骤;需先 cargo install cargo-packager --locked)，Linux/macOS
+# 走 scripts/package.py(zip/tar.gz + install 脚本)。两者产物统一落根 package/。
 # icons/resources 相对本 manifest 目录(crates/qaqh-gpui),仓库级资产在根,故 ../../。
 [package.metadata.packager]
 product-name = "QAQHarness"

@@ -41,7 +41,8 @@ just test-tui
 just test-pet
 just run-pet
 
-# 一键三端发布流水线（core → desktop → tui → package/，只交付三个原生二进制）
+# 统一发布入口：Windows 出 NSIS 安装包，Linux/macOS 出 tar.gz 归档，产物都落根 package/
+# CI Release 也只调这一条命令，本地与发布同口径
 just release
 
 # 低内存快速 debug 打包验证

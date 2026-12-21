@@ -11,6 +11,8 @@ core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/c
 desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
 tui_target := env_var_or_default("QAQH_TUI_TARGET_DIR", justfile_directory() + "/tui/target")
 pet_target := env_var_or_default("QAQH_PET_TARGET_DIR", justfile_directory() + "/pets/target")
+# 本机自签证书（ADR-0082）；CI 通过设为空串显式关闭签名，runner 上没有这张证书。
+sign_thumb := env_var_or_default("QAQH_SIGN_THUMBPRINT", "627926FB7A3CF925A9F1356DFDB9D89336395B3D")
 
 # 列出全部可用命令
 default:
@@ -283,20 +285,28 @@ build-pet profile="release":
 package profile="release":
     python3 scripts/package.py --profile {{profile}} --core-target-dir "{{core_target}}" --desktop-target-dir "{{desktop_target}}" --tui-target-dir "{{tui_target}}"
 
-# 3b. Windows NSIS 安装包支线（cargo-packager；与 just package 口径一致，只交付两个原生二进制）
+# 3b. Windows 底层打包实现（cargo-packager NSIS）：四个原生二进制 → 根 package/。
+# 由统一入口 `just release` 在 Windows 上调用；不要把它当成第二个发布命令。
 [windows]
 nsis profile="release":
-    pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/nsis-package.ps1 -Profile {{profile}}
+    pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/nsis-package.ps1 -Profile {{profile}} -SignThumbprint "{{sign_thumb}}"
 
 # 4. 打 Arch Linux 原生 pacman 包（.pkg.tar.zst + .sha256，复用 package 装配产物）
 [unix]
 arch-package profile="release" pkgrel="1": (package profile)
     python3 scripts/arch_package.py --profile {{profile}} --pkgrel {{pkgrel}}
 
-# ── 一键三步发布流水线（核心 → 桌面 → package/）────────
+# ── 统一发布入口（三平台都执行 `just release`，产物只落根 package/）──
 
-# 正式 release 三步流水线：1 编核心 → 2 编桌面 → 3 打安装包到 package/
-release: (build-core "release") (build-desktop "release") (build-tui "release") (package "release")
+# 唯一对外发布命令：CI 与本地都只调 `just release [profile]`。
+# - Windows：NSIS 安装包（scripts/nsis-package.ps1，qaqh / qaqh-gpui / qaqh-tui / qaqh-pet）
+# - Linux/macOS：package.py 归档（qaqh / qaqh-gpui / qaqh-tui + 安装/卸载脚本）
+# 平台差异封在配方实现里，调用方不再需要区分 `nsis` 与 `package`。
+[windows]
+release profile="release": (nsis profile)
+
+[unix]
+release profile="release": (build-core profile) (build-desktop profile) (build-tui profile) (package profile)
 
 # TUI 是独立 workspace，`package` 硬依赖 `qaqh-tui` 二进制，漏编会在打包阶段才炸。
 # 一键产出 Arch Linux release 原生包（1 编核心 → 2 编桌面 → 3 编 TUI → 4 装包 → 5 makepkg .pkg.tar.zst）

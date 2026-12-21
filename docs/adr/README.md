@@ -109,6 +109,8 @@
 | [0078](0078-sandbox-tools-ci-baseline.md) | **沙箱与工具 CI 基线闸门**：新增 `sandbox-tools-baseline` job（ubuntu-latest + windows-latest），跑 `qaqh-sandbox` / `qaqh-tools` 单元测试；ubuntu 安装 bubblewrap 后追加 `linux_sandbox` 集成；失败即阻断，禁止 `continue-on-error` / `#[ignore]` 掩盖；Windows L3 由包 B/D 后续接入 | 已采纳（未实施）· 2026-12-20（PR-0） |
 | [0079](0079-mxc-windows-execution-layer-conditional-proposal.md) | **MXC 作为 Windows 执行层：有条件的采纳提议（S1–S6 研判）**：v1.3.0 ProcessContainer 本机实测可跑、核心隔离生效；但 #1822 嵌套 ro/deny 可被改名祖先绕过、无强制执行回执、无 overlay、UI 默认与工具冲突、release 遥测等；建议优先 MXC、暂不启动自研 AppContainer，待所有者裁决与补证；Linux 保持自研 | 已采纳（未实施）· 2026-12-20（三路研判完成；由 ADR-0080 落地） |
 | [0080](0080-windows-mxc-execution-layer-and-linux-freeze.md) | **Windows 执行层采用 MXC ProcessContainer，Linux/macOS 冻结**：Windows 唯一后端为 `mxc-sdk =1.3.0`（仅 ProcessContainer、进程内 Rust SDK、管道会话）；接受顶层 `.git`/`.qaqh` 只读与顶层文件拒绝、失去 ProjFS 回滚、`UiPolicy.disable=false`、遥测空路径；旧 Windows 后端同一窗口删除；Linux/macOS 本阶段冻结 | 已实施（核心；偏差/未验见 §实施记录）· 2026-12-21（所有者指示第二阶段 Windows 优先；Windows MXC 已落地，GitHub runner/审批 UI 等残余未验） |
+| [0081](0081-unified-release-packaging-and-ci.md) | **统一发布打包入口与 CI Release 产物口径**：`just release [profile]` 成为三平台唯一发布命令（Windows=NSIS / Linux·macOS=package.py 归档），产物统一落根 `package/`；`nsis` 改 `--binaries-dir` + `--out-dir` 并写 `.sha256`；`release.yml` 改为 setup-just → `just release` → 上传 `package/` → GitHub Release，不再手写 cargo build/7z/tar | 已采纳（本地静态验证；GitHub Actions 三平台实跑未验）· 2026-12-21 |
+| [0082](0082-local-self-signed-windows-packaging-signing.md) | **Windows 打包接入本机自签 Authenticode 签名**：本机自签证书 + sudo 导入 Root/TrustedPublisher；cargo-packager 签 `qaqh-gpui` 与安装包，`signtool` 签其余三个二进制；thumbprint 经 `scripts/packager-config.py` 运行时注入，CI 显式关闭；验签后再写 `.sha256` | 已采纳（本机签名链实测；CI 保持未签名）· 2026-12-21 |
 
 ## 阅读顺序
 
