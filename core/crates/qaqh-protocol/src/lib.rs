@@ -113,6 +113,6 @@ pub use ids::{
 };
 pub use tool_catalog::{
     JsonText, ToolAvailability, ToolCapabilityConstraints, ToolCatalog, ToolCatalogEntry,
-    ToolConcurrency, ToolGroup, ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
+    ToolConcurrency, ToolGroup, ToolIcon, ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
 };
 pub use tool_mode::{ToolMode, ToolModeError};

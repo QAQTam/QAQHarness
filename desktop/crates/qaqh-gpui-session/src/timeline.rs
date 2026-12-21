@@ -558,49 +558,12 @@ fn utf8_tail(text: &str, max_bytes: usize) -> (&str, bool) {
     (text.split_at(start).1, true)
 }
 
-fn tool_summary(name: &str, status: ToolCallStatus) -> Option<&'static str> {
-    let (active, done) = match name {
-        "todo" | "todo_create" | "todo_write" => ("同步待办清单", "已更新待办"),
-        "todo_update" => ("更新待办状态", "已更新待办"),
-        "todo_list" => ("查看待办清单", "已查看待办"),
-        "run_code" => ("执行代码脚本", "已执行脚本"),
-        "ask" => ("等待用户确认", "用户已回答"),
-        "read" => ("翻阅文件", "已读取文件"),
-        "read_image" => ("查看图片", "已查看图片"),
-        "glob" => ("查找文件", "已查找文件"),
-        "grep" => ("检索内容", "已检索内容"),
-        "edit" | "apply_patch" => ("改写文件", "已编辑文件"),
-        "write" => ("写入文件", "已写入文件"),
-        "delete" => ("删除文件", "已删除文件"),
-        "search" => ("搜索网页", "已搜索网页"),
-        "web_fetch" => ("查阅网页", "已读取网页"),
-        "spawn_teammate" => ("召集队友", "已召集队友"),
-        "send_message" => ("发送队友消息", "已发送队友消息"),
-        "wait_teammate" => ("等待队友返回", "队友已返回"),
-        "list_teammates" => ("查看队友列表", "已查看队友列表"),
-        "interrupt_teammate" => ("打断队友", "已打断队友"),
-        "task_create" => ("创建任务", "已创建任务"),
-        "task_claim" => ("认领任务", "已更新认领"),
-        "task_update" => ("更新任务", "已更新任务"),
-        "task_close" => ("关闭任务", "已关闭任务"),
-        "task_list" => ("列出任务", "已列出任务"),
-        "board_channel_create" => ("创建频道", "已创建频道"),
-        "board_thread_create" => ("创建话题", "已创建话题"),
-        "board_post" => ("发布留言", "已留言"),
-        "board_subscribe" => ("更新订阅", "已更新订阅"),
-        "board_list" => ("查看留言板", "已查看留言板"),
-        "create_goal" => ("设定目标", "已设定目标"),
-        "update_goal" => ("更新目标", "已更新目标"),
-        "get_goal" => ("读取目标", "已读取目标"),
-        "set_title" => ("命名会话", "已命名会话"),
-        "mcp_list" => ("列出扩展工具", "已列出 MCP 工具"),
-        "mcp_call" => ("调用扩展工具", "已调用 MCP 工具"),
-        _ => return None,
-    };
+fn tool_summary(store: &SessionStore, name: &str, status: ToolCallStatus) -> Option<String> {
+    let entry = store.tool_catalog.as_ref()?.entry(name)?;
     match status {
-        ToolCallStatus::Succeeded => Some(done),
-        ToolCallStatus::Pending | ToolCallStatus::Running => Some(active),
-        ToolCallStatus::AwaitingInteraction if name == "ask" => Some(active),
+        ToolCallStatus::Succeeded => Some(entry.label_done.clone()),
+        ToolCallStatus::Pending | ToolCallStatus::Running => Some(entry.label_active.clone()),
+        ToolCallStatus::AwaitingInteraction => Some(entry.label_active.clone()),
         _ => None,
     }
 }
@@ -1015,7 +978,7 @@ fn tool_card(
     } else if let Some(command) = command {
         let command = command.replace(['\r', '\n'], " ");
         format!("$ {command}  ·  {status}")
-    } else if let Some(summary) = tool_summary(name, tool.status) {
+    } else if let Some(summary) = tool_summary(store, name, tool.status) {
         format!("{summary}{fork_suffix}")
     } else {
         format!("{name}  ·  {status}{fork_suffix}")
@@ -1461,7 +1424,7 @@ fn render_arg_stream_item(
     let streaming_brief = extract_streaming_brief(text);
     if tool_status_only(tool_name) {
         let title = streaming_brief
-            .or_else(|| tool_summary(tool_name, ToolCallStatus::Pending).map(str::to_owned))
+            .or_else(|| tool_summary(store, tool_name, ToolCallStatus::Pending))
             .unwrap_or_else(|| format!("正在准备 {tool_name}"));
         return tool_status_line(tool_name, title, ToolCallStatus::Pending, t).into_any_element();
     }

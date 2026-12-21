@@ -319,8 +319,8 @@ pub fn session_tool_allowlist(
         #[cfg(not(feature = "ptc"))]
         return Err("PTC tool mode is not enabled in this build".into());
     }
-    if let Some(tools) = qaqh_tool_core::tool_mode::preset_tools(tool_mode) {
-        return Ok(tools.iter().map(|tool| (*tool).to_string()).collect());
+    if let Some(tools) = qaqh_tools::workspace::registration::preset_tools_for_mode(tool_mode) {
+        return Ok(tools);
     }
     if tool_mode == qaqh_tool_core::tool_mode::CUSTOM {
         if custom_tools.is_empty() {
@@ -584,10 +584,7 @@ mod tests {
     fn session_tool_modes_resolve_to_their_runtime_tool_sets() {
         assert_eq!(
             session_tool_allowlist("minimal:b", &[]).unwrap(),
-            qaqh_tool_core::tool_mode::MINIMAL_TOOLS_B
-                .iter()
-                .map(|tool| (*tool).to_string())
-                .collect::<Vec<_>>()
+            qaqh_tools::workspace::registration::preset_tools_for_mode("minimal:b").unwrap()
         );
         assert_eq!(
             session_tool_allowlist("custom", &["exec_command".into()]).unwrap(),

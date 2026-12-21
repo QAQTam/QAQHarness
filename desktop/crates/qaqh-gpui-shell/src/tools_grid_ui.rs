@@ -15,8 +15,8 @@ use qaqh_gpui_kit::motion::{effective_motion, shimmer_label, stagger_enter};
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{
-    SkillCatalogEntry, ToolAvailability, ToolCatalogEntry, ToolGroup, ToolMode, ToolOrigin,
-    ToolRiskLevel, ToolUnavailableReason,
+    SkillCatalogEntry, ToolAvailability, ToolCatalogEntry, ToolIcon, ToolMode,
+    ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
 };
 
 use crate::daemon::DaemonStore;
@@ -82,24 +82,22 @@ fn monogram_tile(label: String, tint: Hsla) -> Div {
 }
 
 fn tool_icon(entry: &ToolCatalogEntry) -> IconName {
-    let name = entry.name.as_str();
-    match name {
-        "a2ui" => IconName::Sparkles,
-        "ask" => IconName::MessageSquare,
-        "delete" => IconName::Trash,
-        "exec_command" | "write_stdin" => IconName::SquareTerminal,
-        "apply_patch" | "edit" | "write" | "confirm_apply" => IconName::SquarePen,
-        "read" | "glob" | "grep" | "list_dir" => IconName::FolderOpen,
-        "create_goal" | "get_goal" | "update_goal" | "todo_write" => IconName::ListChecks,
-        _ if name.starts_with("git") => IconName::GitBranch,
-        _ if name.starts_with("mcp_") => IconName::Blocks,
-        _ if name.starts_with("tool_") => IconName::SlidersHorizontal,
-        _ => match entry.group {
-            ToolGroup::Read => IconName::FolderOpen,
-            ToolGroup::Write => IconName::Pencil,
-            ToolGroup::Exec => IconName::SquareTerminal,
-            ToolGroup::Net => IconName::Zap,
-        },
+    match entry.icon {
+        ToolIcon::Sparkles => IconName::Sparkles,
+        ToolIcon::MessageSquare => IconName::MessageSquare,
+        ToolIcon::Trash => IconName::Trash,
+        ToolIcon::Terminal => IconName::SquareTerminal,
+        ToolIcon::Edit => IconName::SquarePen,
+        ToolIcon::FolderOpen => IconName::FolderOpen,
+        ToolIcon::Search => IconName::Search,
+        ToolIcon::ListChecks => IconName::ListChecks,
+        ToolIcon::GitBranch => IconName::GitBranch,
+        ToolIcon::Blocks => IconName::Blocks,
+        ToolIcon::Sliders => IconName::SlidersHorizontal,
+        ToolIcon::Globe => IconName::Globe,
+        ToolIcon::Users => IconName::Users,
+        ToolIcon::Image => IconName::Image,
+        ToolIcon::Wrench => IconName::Wrench,
     }
 }
 

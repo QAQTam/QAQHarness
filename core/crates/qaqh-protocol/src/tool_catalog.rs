@@ -129,6 +129,42 @@ pub enum ToolUnavailableReason {
     ExcludedByGlobalCeiling,
 }
 
+/// 工具的语义图标槽位（前端直接映射到图标库，不按工具名猜测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolIcon {
+    /// 可视化 / A2UI / 生成式卡片。
+    Sparkles,
+    /// 用户问答 / 交互确认。
+    MessageSquare,
+    /// 删除 / 移入回收站。
+    Trash,
+    /// 命令执行 / 终端会话。
+    Terminal,
+    /// 文件编辑 / 写入 / 补丁。
+    Edit,
+    /// 文件读取 / 目录浏览。
+    FolderOpen,
+    /// 内容检索 / 文件查找。
+    Search,
+    /// 待办 / 目标 / 任务清单。
+    ListChecks,
+    /// Git / 分支 / 工作树。
+    GitBranch,
+    /// MCP / 外部扩展工具。
+    Blocks,
+    /// 控制面 / 工具搜索 / 设置。
+    Sliders,
+    /// 网络搜索 / 网页抓取。
+    Globe,
+    /// 多智能体 / 队友协同。
+    Users,
+    /// 图像读取 / 视觉输入。
+    Image,
+    /// 通用工具兜底。
+    Wrench,
+}
+
 /// 工具目录中的单条工具描述。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCatalogEntry {
@@ -140,6 +176,12 @@ pub struct ToolCatalogEntry {
     pub summary: String,
     /// 风险级别。
     pub risk: ToolRiskLevel,
+    /// 语义图标槽位。
+    pub icon: ToolIcon,
+    /// 执行中的短标签（如 `"翻阅文件"`）。
+    pub label_active: String,
+    /// 完成后的短标签（如 `"已读取文件"`）。
+    pub label_done: String,
     /// 能力约束矩阵。
     pub constraints: ToolCapabilityConstraints,
     /// 来源。
@@ -219,6 +261,9 @@ mod tests {
             group: ToolGroup::Read,
             summary: "读取文件".into(),
             risk: ToolRiskLevel::ReadOnly,
+            icon: ToolIcon::FolderOpen,
+            label_active: "翻阅文件".into(),
+            label_done: "已读取文件".into(),
             constraints: ToolCapabilityConstraints {
                 concurrency: ToolConcurrency::Parallel,
                 streaming: false,

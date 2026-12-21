@@ -14,7 +14,8 @@ pub mod turn;
 mod tests;
 
 pub use artifact::{
-    extern_text_if_large, project_audit, project_model, project_v3_view, ArtifactBlobStore,
+    extern_text_if_large, project_audit, project_model, project_model_for_tool, project_v3_view,
+    ArtifactBlobStore,
     AuditArtifactFacts, AuditResource, AuditResourceOp, Continuation, FoldPolicy,
     InMemoryBlobStore, McpServerCatalog, McpToolInfo, ModelToolOutput, ToolArtifact, V3ToolView,
     ContentRef2, DEFAULT_INLINE_TEXT_LIMIT,
@@ -35,6 +36,6 @@ pub use scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
 pub use spec::{
     inject_brief_property, spawn_blocking_tool, strip_brief, AsyncTool, BoxToolFuture,
     ErasedAsyncTool,
-    ToolDomain, ToolSpec,
+    ToolDisplayMeta, ToolDomain, ToolModeMembership, ToolSpec,
 };
 pub use turn::{ControlPlaneCapabilities, ControlPlaneKind, ControlPlaneTool, TurnDirective};

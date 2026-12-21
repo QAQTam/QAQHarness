@@ -607,6 +607,15 @@ fn file_read_truncates_on_line_boundary_with_inline_continuation_notice() {
         last_line.ends_with(';'),
         "must cut at whole line boundary instead of mid-token: {last_line}"
     );
+
+    let renamed = super::artifact::project_model_for_tool("read_file", &artifact, &budget, &fold);
+    assert!(
+        renamed
+            .text
+            .contains("/30; call read_file(path=\"src/lib.rs\", start_line="),
+        "{}",
+        renamed.text
+    );
 }
 
 #[test]

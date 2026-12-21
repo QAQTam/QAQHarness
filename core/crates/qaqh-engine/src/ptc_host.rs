@@ -242,7 +242,7 @@ mod enabled {
                         },
                     ));
                 }
-                if !qaqh_tool_core::is_ptc_wrapped(&tool) || !loop_.port.is_global_allowed(&tool) {
+                if !loop_.port.is_ptc_wrapped(&tool) || !loop_.port.is_global_allowed(&tool) {
                     return Err(ToolFailure::new(
                         ErrorStage::Permission,
                         ToolErrorCode::policy_denied(),
@@ -641,11 +641,11 @@ mod enabled {
             }
         };
         let timeout_ms = parsed.timeout_ms.unwrap_or(30_000).clamp(500, 120_000);
-        let tool_names: Vec<String> = qaqh_tool_core::PTC_WRAPPED_TOOLS
-            .iter()
-            .copied()
+        let tool_names: Vec<String> = loop_
+            .port
+            .ptc_wrapped_names()
+            .into_iter()
             .filter(|name| loop_.port.is_global_allowed(name))
-            .map(str::to_string)
             .collect();
         let pause_depth = Arc::new(AtomicUsize::new(0));
         let cancel_flag = Arc::new(AtomicBool::new(*cancel_rx.borrow()));

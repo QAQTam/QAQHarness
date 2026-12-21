@@ -354,6 +354,15 @@ pub fn project_model(
     budget: &OutputBudget,
     fold: &FoldPolicy,
 ) -> ModelToolOutput {
+    project_model_for_tool("read", artifact, budget, fold)
+}
+
+pub fn project_model_for_tool(
+    tool_name: &str,
+    artifact: &ToolArtifact,
+    budget: &OutputBudget,
+    fold: &FoldPolicy,
+) -> ModelToolOutput {
     let budget_chars = budget.model_chars.unwrap_or(fold.model_chars);
     let policy = FoldPolicy {
         model_chars: budget_chars,
@@ -366,7 +375,7 @@ pub fn project_model(
         } => match content {
             ContentRef2::Inline { text } => {
                 let (text, continuation) =
-                    fold_file_read(path, text, policy.model_chars, *line_count);
+                    fold_file_read(tool_name, path, text, policy.model_chars, *line_count);
                 ModelToolOutput {
                     text,
                     external: None,

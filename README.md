@@ -1,4 +1,4 @@
-# QAQHarness (`27.0.0-rc.4`)
+# QAQHarness (`27.0.0`)
 
 Rust Native AI Agent Harness Monorepo（四 Workspace + 移动端架构：`core/` 核心 + `desktop/` GPUI 桌面端 + `tui/` 终端 UI + `pets/` 原生桌宠 + `mobile/` 移动端工程）。
 

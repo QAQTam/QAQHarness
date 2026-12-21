@@ -67,6 +67,17 @@ impl AsyncTool for A2uiTool {
         ]
     }
 
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            standard_direct: true,
+            ..qaqh_tool_core::v2::ToolModeMembership::NONE
+        }
+    }
+
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }

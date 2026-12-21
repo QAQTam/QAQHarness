@@ -39,11 +39,11 @@ pub(crate) fn apply_mode_allowlists_for_mode(
     let explicit = allowed_tools.clone();
     manager.apply_init(allowed_tools);
     if is_ptc {
-        manager.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
-        manager.hide_tools(qaqh_tool_core::PTC_WRAPPED_TOOLS);
+        manager.apply_standard_direct();
+        manager.hide_ptc_wrapped();
         manager.promote_tools([qaqh_tool_core::PTC_TOOL_NAME]);
     } else if is_standard {
-        manager.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+        manager.apply_standard_direct();
         manager.hide_tools(&[qaqh_tool_core::PTC_TOOL_NAME]);
     } else {
         let keep_ptc = explicit.iter().any(|name| name == qaqh_tool_core::PTC_TOOL_NAME);
@@ -129,6 +129,20 @@ impl WorkspaceToolPort {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_global_allowed(name)
+    }
+
+    pub fn is_ptc_wrapped(&self, name: &str) -> bool {
+        self.manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_ptc_wrapped(name)
+    }
+
+    pub fn ptc_wrapped_names(&self) -> Vec<String> {
+        self.manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .ptc_wrapped_names()
     }
 
     pub fn update_tool_allowlists(

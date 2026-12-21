@@ -90,6 +90,74 @@ impl NativeToolRegistry {
         &self.snapshot
     }
 
+    pub fn is_ptc_wrapped(&self, name: &str) -> bool {
+        self.snapshot
+            .tools
+            .get(name)
+            .is_some_and(|tool| tool.mode_membership().ptc_wrapped)
+    }
+
+    pub fn ptc_wrapped_names(&self) -> Vec<String> {
+        self.snapshot
+            .tools
+            .iter()
+            .filter(|(_, tool)| tool.mode_membership().ptc_wrapped)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    pub fn standard_direct_names(&self) -> Vec<String> {
+        self.snapshot
+            .tools
+            .iter()
+            .filter(|(_, tool)| tool.mode_membership().standard_direct)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    pub fn preset_names(&self, mode: &str) -> Option<Vec<String>> {
+        if !matches!(
+            mode,
+            crate::tool_mode::MINIMAL | crate::tool_mode::MINIMAL_B | crate::tool_mode::MINIMAL_C
+        ) {
+            return None;
+        }
+        Some(
+            self.snapshot
+                .tools
+                .iter()
+                .filter(|(_, tool)| tool.mode_membership().matches_preset(mode))
+                .map(|(name, _)| name.clone())
+                .collect(),
+        )
+    }
+
+    pub fn is_auto_approve(&self, name: &str) -> bool {
+        self.snapshot
+            .tools
+            .get(name)
+            .is_some_and(|tool| tool.auto_approve())
+    }
+
+    pub fn tool_resources(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Option<super::scope::ResourceScope> {
+        self.snapshot.tools.get(name).map(|tool| tool.resources(args))
+    }
+
+    pub fn tool_permission_category(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Option<crate::permission::ToolCategory> {
+        self.snapshot
+            .tools
+            .get(name)
+            .map(|tool| tool.permission_category(args))
+    }
+
     pub fn tool_defs(&self) -> Vec<crate::ToolDef> {
         self.snapshot
             .tools

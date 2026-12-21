@@ -142,6 +142,10 @@ impl AsyncTool for SpawnSubagentTool {
         &["subagent", "agent", "delegate", "parallel", "fork", "worker"]
     }
 
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -186,6 +190,10 @@ impl AsyncTool for SendMessageTool {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &["subagent", "agent", "message", "steer", "delegate"]
+    }
+
+    fn auto_approve(&self) -> bool {
+        true
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -366,6 +374,10 @@ impl AsyncTool for InterruptAgentTool {
         &["subagent", "agent", "cancel", "stop", "interrupt"]
     }
 
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -407,6 +419,10 @@ impl AsyncTool for TaskCreateTool {
         &["task", "board", "team", "subagent"]
     }
 
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -442,6 +458,10 @@ impl AsyncTool for TaskClaimTool {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &["task", "board", "claim", "team"]
+    }
+
+    fn auto_approve(&self) -> bool {
+        true
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -481,6 +501,10 @@ impl AsyncTool for TaskUpdateTool {
         &["task", "board", "update", "team"]
     }
 
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -516,6 +540,10 @@ impl AsyncTool for TaskCloseTool {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &["task", "board", "close", "complete", "team"]
+    }
+
+    fn auto_approve(&self) -> bool {
+        true
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {

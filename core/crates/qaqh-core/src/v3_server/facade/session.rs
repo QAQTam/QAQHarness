@@ -509,31 +509,41 @@ fn skeleton_catalog(mode: ToolMode) -> ToolCatalog {
                  image_output: bool,
                  origin: ToolOrigin,
                  available: bool,
-                 reason: ToolUnavailableReason| ToolCatalogEntry {
-        name: name.to_string(),
-        group,
-        summary: format!("{name} 的骨架期摘要（真描述来自声明面 ToolDef）"),
-        risk,
-        constraints: ToolCapabilityConstraints {
-            concurrency,
-            streaming: false,
-            idempotent: group == ToolGroup::Read,
-            workspace_bound: group != ToolGroup::Net,
-            interactive: false,
-            image_output,
-        },
-        origin,
-        availability: if available {
-            ToolAvailability::Available
-        } else {
-            ToolAvailability::Unavailable { reason }
-        },
+                 reason: ToolUnavailableReason| {
+        let (icon, label_active, label_done) = match group {
+            ToolGroup::Read if image_output => (qaqh_protocol::ToolIcon::Image, "查看图片", "已查看图片"),
+            ToolGroup::Read => (qaqh_protocol::ToolIcon::FolderOpen, "翻阅文件", "已读取文件"),
+            ToolGroup::Write => (qaqh_protocol::ToolIcon::Edit, "写入文件", "已写入文件"),
+            ToolGroup::Exec => (qaqh_protocol::ToolIcon::Terminal, "运行命令", "已执行命令"),
+            ToolGroup::Net => (qaqh_protocol::ToolIcon::Blocks, "调用扩展工具", "已调用扩展工具"),
+        };
+        ToolCatalogEntry {
+            name: name.to_string(),
+            group,
+            summary: format!("{name} 的骨架期摘要（真描述来自声明面 ToolDef）"),
+            risk,
+            icon,
+            label_active: label_active.to_string(),
+            label_done: label_done.to_string(),
+            constraints: ToolCapabilityConstraints {
+                concurrency,
+                streaming: false,
+                idempotent: group == ToolGroup::Read,
+                workspace_bound: group != ToolGroup::Net,
+                interactive: false,
+                image_output,
+            },
+            origin,
+            availability: if available {
+                ToolAvailability::Available
+            } else {
+                ToolAvailability::Unavailable { reason }
+            },
+        }
     };
     let builtin_available = |name: &str| match mode {
-        ToolMode::Core => name == "read_file" || name == "exec_command",
-        ToolMode::Ptc => {
-            !qaqh_tool_core::is_ptc_wrapped(name) || name == qaqh_tool_core::PTC_TOOL_NAME
-        }
+        ToolMode::Core => name == "read" || name == "exec_command",
+        ToolMode::Ptc => name == qaqh_tool_core::PTC_TOOL_NAME,
         ToolMode::Standard | ToolMode::Custom => true,
     };
     let dynamic_available = mode == ToolMode::Custom;
@@ -561,13 +571,13 @@ fn skeleton_catalog(mode: ToolMode) -> ToolCatalog {
             ToolUnavailableReason::ExcludedByGlobalCeiling,
         ),
         entry(
-            "read_file",
+            "read",
             ToolGroup::Read,
             ToolRiskLevel::ReadOnly,
             ToolConcurrency::Parallel,
             false,
             ToolOrigin::Builtin,
-            builtin_available("read_file"),
+            builtin_available("read"),
             ToolUnavailableReason::ExcludedByToolMode,
         ),
         entry(

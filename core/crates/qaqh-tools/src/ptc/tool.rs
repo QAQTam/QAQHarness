@@ -53,6 +53,14 @@ impl AsyncTool for RunCodeTool {
         }
     }
 
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Terminal,
+            "执行代码脚本",
+            "已执行脚本",
+        )
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::Opaque(OpaqueBoundary::ProgrammaticSubcalls)
     }

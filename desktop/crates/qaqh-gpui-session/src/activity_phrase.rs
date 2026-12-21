@@ -239,6 +239,13 @@ pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
         if let Some(file) = stream.target_files.first().and_then(|p| basename(p)) {
             return format!("改写 {file}");
         }
+        if let Some(entry) = store
+            .tool_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.entry(&stream.tool_name))
+        {
+            return entry.label_active.clone();
+        }
         return live_tool_name_phrase(&stream.tool_name, None);
     }
 
@@ -250,6 +257,21 @@ pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
     {
         if let Some(brief) = tool_brief(tool) {
             return truncate_phrase(brief, 16);
+        }
+        if let Some(entry) = store
+            .tool_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.entry(&tool.tool_name))
+        {
+            let args_text = tool.args.as_ref().map(|c| store.content_text(c));
+            if let Some(file) = args_text
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .and_then(|v| first_path_basename(Some(&v)))
+            {
+                return format!("{} {file}", entry.label_active);
+            }
+            return entry.label_active.clone();
         }
         let args_text = tool.args.as_ref().map(|c| store.content_text(c));
         return live_tool_name_phrase(&tool.tool_name, args_text.as_deref());

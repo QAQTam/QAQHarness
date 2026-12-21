@@ -272,7 +272,8 @@ fn read_one(
             request.path.as_str()
         };
         body.push_str(&format!(
-            "\n[truncated at line {end_index}/{total_lines}; call read(path=\"{display_path}\", start_line={}) to continue]",
+            "\n[truncated at line {end_index}/{total_lines}; call {}(path=\"{display_path}\", start_line={}) to continue]",
+            crate::file::v2::READ_TOOL_NAME,
             end_index + 1
         ));
     }

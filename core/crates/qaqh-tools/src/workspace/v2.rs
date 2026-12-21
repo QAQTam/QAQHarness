@@ -212,6 +212,14 @@ impl AsyncTool for SearchTool {
         &["web", "internet", "online", "query", "lookup"]
     }
 
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Globe,
+            "搜索网页",
+            "已搜索网页",
+        )
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -252,6 +260,10 @@ impl AsyncTool for AskTool {
         &["question", "clarify", "prompt", "user", "choice", "input"]
     }
 
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -288,6 +300,17 @@ impl AsyncTool for TodoWriteTool {
         )
     }
 
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            standard_direct: true,
+            ..qaqh_tool_core::v2::ToolModeMembership::NONE
+        }
+    }
+
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -318,6 +341,25 @@ impl AsyncTool for TodoUpdateTool {
             ToolRisk::Write,
             SESSION_MUTATING,
             std::time::Duration::from_secs(15),
+        )
+    }
+
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            standard_direct: true,
+            ..qaqh_tool_core::v2::ToolModeMembership::NONE
+        }
+    }
+
+    fn auto_approve(&self) -> bool {
+        true
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::ListChecks,
+            "更新待办状态",
+            "已更新待办",
         )
     }
 
@@ -352,6 +394,13 @@ impl AsyncTool for SkillListTool {
             READ_ONLY,
             std::time::Duration::from_secs(15),
         )
+    }
+
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            standard_direct: true,
+            ..qaqh_tool_core::v2::ToolModeMembership::NONE
+        }
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -450,6 +499,13 @@ impl AsyncTool for ToolSearchToolV2 {
         )
     }
 
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            standard_direct: true,
+            ..qaqh_tool_core::v2::ToolModeMembership::NONE
+        }
+    }
+
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
     }
@@ -504,6 +560,13 @@ impl AsyncTool for ToolCallToolV2 {
             SESSION_MUTATING,
             std::time::Duration::from_secs(120),
         )
+    }
+
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            standard_direct: true,
+            ..qaqh_tool_core::v2::ToolModeMembership::NONE
+        }
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -668,10 +731,7 @@ mod tests {
         let manager = crate::workspace::registration::build_tool_manager(Arc::new(
             crate::workspace::todo::MemoryTodoHost::default(),
         ));
-        manager
-            .lock()
-            .unwrap()
-            .defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+        manager.lock().unwrap().apply_standard_direct();
         let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
             manager: Arc::downgrade(&manager),
         });

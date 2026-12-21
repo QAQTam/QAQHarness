@@ -14,6 +14,8 @@ pub struct RegisteredTool {
     pub descriptor: ToolDescriptor,
 
     pub search_tags: &'static [&'static str],
+
+    pub display_meta: qaqh_tool_core::v2::ToolDisplayMeta,
 }
 
 impl RegisteredTool {
@@ -149,6 +151,7 @@ impl ToolManager {
                 RegisteredTool {
                     descriptor,
                     search_tags: tool.search_tags(),
+                    display_meta: tool.display_meta(),
                 },
             );
         }
@@ -316,15 +319,79 @@ impl ToolManager {
             .is_none_or(|v| v.iter().any(|n| n == name))
     }
 
+    pub fn is_ptc_wrapped(&self, name: &str) -> bool {
+        self.native_registry
+            .as_ref()
+            .is_some_and(|reg| reg.is_ptc_wrapped(name))
+    }
+
+    pub fn ptc_wrapped_names(&self) -> Vec<String> {
+        self.native_registry
+            .as_ref()
+            .map(|reg| reg.ptc_wrapped_names())
+            .unwrap_or_default()
+    }
+
+    pub fn standard_direct_names(&self) -> Vec<String> {
+        self.native_registry
+            .as_ref()
+            .map(|reg| reg.standard_direct_names())
+            .unwrap_or_default()
+    }
+
+    pub fn is_auto_approve(&self, name: &str) -> bool {
+        self.native_registry
+            .as_ref()
+            .is_some_and(|reg| reg.is_auto_approve(name))
+    }
+
+    pub fn preset_names(&self, mode: &str) -> Option<Vec<String>> {
+        self.native_registry
+            .as_ref()
+            .and_then(|reg| reg.preset_names(mode))
+    }
+
+    pub fn tool_resources(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Option<qaqh_tool_core::v2::ResourceScope> {
+        self.native_registry
+            .as_ref()
+            .and_then(|reg| reg.tool_resources(name, args))
+    }
+
+    pub fn tool_permission_category(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Option<crate::workspace::permission::ToolCategory> {
+        self.native_registry
+            .as_ref()
+            .and_then(|reg| reg.tool_permission_category(name, args))
+    }
+
+    pub fn apply_standard_direct(&mut self) -> usize {
+        let direct = self.standard_direct_names();
+        let refs: Vec<&str> = direct.iter().map(String::as_str).collect();
+        self.defer_non_direct(&refs)
+    }
+
+    pub fn hide_ptc_wrapped(&mut self) -> usize {
+        let wrapped = self.ptc_wrapped_names();
+        let refs: Vec<&str> = wrapped.iter().map(String::as_str).collect();
+        self.hide_tools(&refs)
+    }
+
     pub fn ptc_tool_specs(&self) -> Vec<(String, String, serde_json::Value)> {
         let mut out = Vec::new();
-        for &name in qaqh_tool_core::PTC_WRAPPED_TOOLS {
-            if !self.is_global_allowed(name) {
+        for name in self.ptc_wrapped_names() {
+            if !self.is_global_allowed(&name) {
                 continue;
             }
-            if let Some(tool) = self.builtins.get(name) {
+            if let Some(tool) = self.builtins.get(&name) {
                 out.push((
-                    name.to_owned(),
+                    name,
                     tool.descriptor.description.clone(),
                     tool.descriptor.input_schema.clone(),
                 ));

@@ -108,6 +108,78 @@ pub struct ToolSpec {
     pub default_timeout: Duration,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ToolModeMembership {
+    pub ptc_wrapped: bool,
+    pub standard_direct: bool,
+    pub minimal: bool,
+    pub minimal_b: bool,
+    pub minimal_c: bool,
+}
+
+impl ToolModeMembership {
+    pub const NONE: Self = Self {
+        ptc_wrapped: false,
+        standard_direct: false,
+        minimal: false,
+        minimal_b: false,
+        minimal_c: false,
+    };
+
+    pub const fn matches_preset(self, mode: &str) -> bool {
+        match mode.as_bytes() {
+            b"minimal" => self.minimal,
+            b"minimal:b" => self.minimal_b,
+            b"minimal:c" => self.minimal_c,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolDisplayMeta {
+    pub icon: qaqh_protocol::ToolIcon,
+    pub label_active: &'static str,
+    pub label_done: &'static str,
+}
+
+impl ToolDisplayMeta {
+    pub const fn new(
+        icon: qaqh_protocol::ToolIcon,
+        label_active: &'static str,
+        label_done: &'static str,
+    ) -> Self {
+        Self {
+            icon,
+            label_active,
+            label_done,
+        }
+    }
+
+    pub const fn default_for(domain: ToolDomain, category: ToolCategory) -> Self {
+        use qaqh_protocol::ToolIcon;
+        match domain {
+            ToolDomain::File => match category {
+                ToolCategory::Read => Self::new(ToolIcon::FolderOpen, "翻阅文件", "已读取文件"),
+                _ => Self::new(ToolIcon::Edit, "改写文件", "已编辑文件"),
+            },
+            ToolDomain::Search => Self::new(ToolIcon::Search, "检索内容", "已检索内容"),
+            ToolDomain::Process => Self::new(ToolIcon::Terminal, "运行命令", "已执行命令"),
+            ToolDomain::Worktree => Self::new(ToolIcon::GitBranch, "处理工作树", "已处理工作树"),
+            ToolDomain::Subagent => Self::new(ToolIcon::Users, "协同队友", "已协同队友"),
+            ToolDomain::TaskBoard => Self::new(ToolIcon::ListChecks, "更新任务板", "已更新任务板"),
+            ToolDomain::Goal => Self::new(ToolIcon::ListChecks, "处理目标", "已处理目标"),
+            ToolDomain::Todo => Self::new(ToolIcon::ListChecks, "同步待办清单", "已更新待办"),
+            ToolDomain::Interaction => Self::new(ToolIcon::MessageSquare, "等待用户确认", "用户已回答"),
+            ToolDomain::Web => Self::new(ToolIcon::Globe, "查阅网页", "已查阅网页"),
+            ToolDomain::Skill => Self::new(ToolIcon::Wrench, "查看技能", "已查看技能"),
+            ToolDomain::Visualization => Self::new(ToolIcon::Sparkles, "更新界面", "已更新界面"),
+            ToolDomain::Mcp => Self::new(ToolIcon::Blocks, "调用扩展工具", "已调用扩展工具"),
+            ToolDomain::ControlPlane => Self::new(ToolIcon::Sliders, "处理工具调度", "已处理工具调度"),
+        }
+    }
+}
+
 pub trait AsyncTool: Send + Sync + 'static {
 
     type Args: DeserializeOwned;
@@ -116,6 +188,23 @@ pub trait AsyncTool: Send + Sync + 'static {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    fn display_meta(&self) -> ToolDisplayMeta {
+        let spec = self.spec();
+        ToolDisplayMeta::default_for(spec.domain, spec.category)
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership::NONE
+    }
+
+    fn auto_approve(&self) -> bool {
+        false
+    }
+
+    fn permission_category(&self, _args: &Self::Args) -> ToolCategory {
+        self.spec().category
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope;
@@ -128,8 +217,12 @@ pub struct ErasedAsyncTool {
 
     input_schema: serde_json::Value,
     search_tags: &'static [&'static str],
+    display_meta: ToolDisplayMeta,
+    mode_membership: ToolModeMembership,
+    auto_approve: bool,
     run: ErasedRun,
     resources: ErasedResources,
+    permission_category: ErasedPermissionCategory,
 }
 
 type ErasedRun = Arc<
@@ -138,12 +231,17 @@ type ErasedRun = Arc<
         + Sync,
 >;
 type ErasedResources = Arc<dyn Fn(&serde_json::Value) -> ResourceScope + Send + Sync>;
+type ErasedPermissionCategory = Arc<dyn Fn(&serde_json::Value) -> ToolCategory + Send + Sync>;
 
 impl ErasedAsyncTool {
 
     pub fn erase<T: AsyncTool<Args: schemars::JsonSchema>>(tool: T) -> Self {
         let spec = tool.spec();
         let search_tags = tool.search_tags();
+        let display_meta = tool.display_meta();
+        let mode_membership = tool.mode_membership();
+        let auto_approve = tool.auto_approve();
+        let fallback_category = spec.category;
         let input_schema = crate::tool_api::schema::schema_of::<T::Args>();
         let tool = Arc::new(tool);
         let run: ErasedRun = {
@@ -161,12 +259,23 @@ impl ErasedAsyncTool {
                 Err(_) => ResourceScope::Opaque(OpaqueBoundary::ProgrammaticSubcalls),
             })
         };
+        let permission_category: ErasedPermissionCategory = {
+            let tool = Arc::clone(&tool);
+            Arc::new(move |raw| match serde_json::from_value::<T::Args>(strip_brief(raw)) {
+                Ok(args) => tool.permission_category(&args),
+                Err(_) => fallback_category,
+            })
+        };
         Self {
             spec,
             input_schema,
             search_tags,
+            display_meta,
+            mode_membership,
+            auto_approve,
             run,
             resources,
+            permission_category,
         }
     }
 
@@ -178,12 +287,28 @@ impl ErasedAsyncTool {
         self.search_tags
     }
 
+    pub fn display_meta(&self) -> ToolDisplayMeta {
+        self.display_meta
+    }
+
+    pub fn mode_membership(&self) -> ToolModeMembership {
+        self.mode_membership
+    }
+
+    pub fn auto_approve(&self) -> bool {
+        self.auto_approve
+    }
+
     pub fn input_schema(&self) -> &serde_json::Value {
         &self.input_schema
     }
 
     pub fn resources(&self, raw: &serde_json::Value) -> ResourceScope {
         (self.resources)(raw)
+    }
+
+    pub fn permission_category(&self, raw: &serde_json::Value) -> ToolCategory {
+        (self.permission_category)(raw)
     }
 
     pub fn run(

@@ -7,7 +7,7 @@ use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, Tool
 use qaqh_tool_core::v2::artifact::{FileOp, SearchHit, SearchOutcomeMeta};
 use qaqh_tool_core::v2::{
     AsyncTool, BoxToolFuture, ContentRef2, ErasedAsyncTool, ResourceAccess, ResourceScope,
-    ToolArtifact, ToolDomain, ToolSpec,
+    ToolArtifact, ToolDomain, ToolModeMembership, ToolSpec,
 };
 use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 
@@ -77,12 +77,14 @@ fn to_failure(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
     error.to_v2_failure()
 }
 
+pub(crate) const READ_TOOL_NAME: &str = "read";
+
 impl AsyncTool for ReadTool {
     type Args = crate::file::file_query::ReadArgs;
 
     fn spec(&self) -> ToolSpec {
         spec_of(
-            "read",
+            READ_TOOL_NAME,
             ToolDomain::File,
             "Read a file with line numbers; pass start_line/end_line for bounded ranges (issue parallel read calls for multiple files).",
             ToolCategory::Read,
@@ -90,6 +92,16 @@ impl AsyncTool for ReadTool {
             READ_ONLY,
             Duration::from_secs(15),
         )
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: false,
+        }
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -145,6 +157,24 @@ impl AsyncTool for GlobTool {
         ResourceScope::None
     }
 
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: true,
+        }
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Search,
+            "查找文件",
+            "已查找文件",
+        )
+    }
+
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
             let query = args.pattern.clone();
@@ -190,6 +220,16 @@ impl AsyncTool for GrepTool {
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
         ResourceScope::None
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: false,
+        }
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
@@ -254,6 +294,24 @@ impl AsyncTool for EditTool {
         }])
     }
 
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: true,
+        }
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Edit,
+            "改写文件",
+            "已编辑文件",
+        )
+    }
+
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let tool = EditTool {
             files: self.files.clone(),
@@ -295,6 +353,24 @@ impl AsyncTool for WriteTool {
         ResourceScope::Declared(vec![ResourceAccess::WritePath {
             path: args.path.clone(),
         }])
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: false,
+            minimal_c: false,
+        }
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Edit,
+            "写入文件",
+            "已写入文件",
+        )
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
@@ -351,6 +427,14 @@ impl AsyncTool for DeleteTool {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &["file", "remove", "rm", "trash", "unlink"]
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Trash,
+            "删除文件",
+            "已删除文件",
+        )
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
@@ -430,6 +514,16 @@ impl AsyncTool for ApplyPatchTool {
         patch_scope(&args.input)
     }
 
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: false,
+            minimal_b: false,
+            minimal_c: false,
+        }
+    }
+
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let tool = ApplyPatchTool {
             files: self.files.clone(),
@@ -488,6 +582,24 @@ impl AsyncTool for CopyRangeTool {
         &["file", "copy", "lines", "move", "snippet"]
     }
 
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Edit,
+            "复制代码段",
+            "已复制代码段",
+        )
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: false,
+            minimal: false,
+            minimal_b: false,
+            minimal_c: false,
+        }
+    }
+
     fn resources(&self, args: &Self::Args) -> ResourceScope {
         ResourceScope::Declared(vec![
             ResourceAccess::ReadPath {
@@ -539,6 +651,24 @@ impl AsyncTool for ConfirmApplyTool {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &["patch", "dry_run", "preview", "confirm", "pending_id"]
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Edit,
+            "确认应用改动",
+            "已确认应用",
+        )
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: false,
+            standard_direct: false,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: true,
+        }
     }
 
     fn resources(&self, _args: &Self::Args) -> ResourceScope {
@@ -614,6 +744,24 @@ impl AsyncTool for ReadImageTool {
 
     fn search_tags(&self) -> &'static [&'static str] {
         &["image", "vision", "picture", "png", "jpg", "screenshot"]
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Image,
+            "查看图片",
+            "已查看图片",
+        )
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: false,
+            minimal: false,
+            minimal_b: false,
+            minimal_c: false,
+        }
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {

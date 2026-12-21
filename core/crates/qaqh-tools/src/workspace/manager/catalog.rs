@@ -30,7 +30,8 @@ pub fn project_tool_catalog(
         }
         entries.push(project_entry(
             name,
-            descriptor,
+            &tool.descriptor,
+            tool.display_meta,
             mode_allows(manager, mode, name),
             global_ceiling_allows(manager, name),
             capabilities,
@@ -42,7 +43,7 @@ pub fn project_tool_catalog(
 
 fn mode_allows(manager: &ToolManager, mode: ToolMode, name: &str) -> bool {
     if mode == ToolMode::Ptc {
-        if qaqh_tool_core::is_ptc_wrapped(name) {
+        if manager.is_ptc_wrapped(name) {
             return false;
         }
     } else if name == qaqh_tool_core::PTC_TOOL_NAME {
@@ -64,6 +65,7 @@ fn global_ceiling_allows(manager: &ToolManager, name: &str) -> bool {
 fn project_entry(
     name: &str,
     descriptor: &ToolDescriptor,
+    display_meta: qaqh_tool_core::v2::ToolDisplayMeta,
     allowed_by_mode: bool,
     allowed_by_global_ceiling: bool,
     capabilities: &ModelCapabilities,
@@ -85,6 +87,9 @@ fn project_entry(
         group: group_of(descriptor.category),
         summary: summarize(&descriptor.description),
         risk: risk_of(descriptor.risk.clone()),
+        icon: display_meta.icon,
+        label_active: display_meta.label_active.to_owned(),
+        label_done: display_meta.label_done.to_owned(),
         constraints,
         origin: ToolOrigin::Builtin,
         availability: availability_of(constraints.image_output, capabilities, allowed_by_mode, allowed_by_global_ceiling),
@@ -150,7 +155,8 @@ fn summarize(description: &str) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use qaqh_tool_core::tool_mode::{MINIMAL, preset_tools};
+    use qaqh_tool_core::tool_mode::MINIMAL;
+    use crate::workspace::registration::preset_tools_for_mode;
 
     use super::*;
     use crate::workspace::registration::build_tool_manager;
@@ -240,18 +246,18 @@ mod tests {
     #[test]
     fn core_mode_marks_the_rest_excluded_by_tool_mode() {
         let manager = full_registry();
-        let allowlist = preset_tools(MINIMAL).expect("minimal 预设");
+        let allowlist = preset_tools_for_mode(MINIMAL).expect("minimal 预设");
         manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_allowed(allowlist.iter().map(|name| (*name).to_string()).collect());
+            .set_allowed(allowlist.clone());
         let catalog = {
             let guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             project_tool_catalog(&guard, ToolMode::Core, &sighted_model())
         };
 
         assert_eq!(catalog.mode, ToolMode::Core);
-        for &name in allowlist {
+        for name in &allowlist {
             assert_eq!(reason(&catalog, name), None, "{name} 在 minimal 名单内应可用");
         }
         for name in ["read_image", "web_fetch", "a2ui", "todo_write"] {

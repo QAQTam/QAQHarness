@@ -47,6 +47,16 @@ pub struct SessionToolSurface {
     pub registry: qaqh_tool_core::v2::NativeToolRegistry,
 }
 
+pub fn preset_tools_for_mode(mode: &str) -> Option<Vec<String>> {
+    static REGISTRY: std::sync::OnceLock<qaqh_tool_core::v2::NativeToolRegistry> =
+        std::sync::OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| {
+        let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
+        build_session_tool_surface(host, Vec::new()).registry
+    });
+    registry.preset_names(mode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +96,97 @@ mod tests {
                 "write",
                 "write_stdin",
             ]
+        );
+    }
+
+    #[test]
+    fn self_declared_tool_mode_membership_matches_preset_contracts() {
+        let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
+        let surface = build_session_tool_surface(host, Vec::new());
+        let reg = &surface.registry;
+
+        assert_eq!(
+            reg.ptc_wrapped_names(),
+            vec![
+                "apply_patch",
+                "copy_range",
+                "edit",
+                "exec_command",
+                "glob",
+                "grep",
+                "read",
+                "read_image",
+                "write",
+                "write_stdin",
+            ]
+        );
+        assert_eq!(
+            reg.standard_direct_names(),
+            vec![
+                "a2ui",
+                "apply_patch",
+                "edit",
+                "exec_command",
+                "glob",
+                "grep",
+                "read",
+                "skill_list",
+                "todo_update",
+                "todo_write",
+                "tool_call",
+                "tool_search",
+                "write",
+                "write_stdin",
+            ]
+        );
+        assert_eq!(
+            reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL).unwrap(),
+            vec![
+                "confirm_apply",
+                "edit",
+                "exec_command",
+                "glob",
+                "grep",
+                "read",
+                "write",
+                "write_stdin",
+            ]
+        );
+        assert_eq!(
+            reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL_B).unwrap(),
+            vec![
+                "confirm_apply",
+                "edit",
+                "exec_command",
+                "glob",
+                "grep",
+                "read",
+                "write_stdin",
+            ]
+        );
+        assert_eq!(
+            reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL_C).unwrap(),
+            vec![
+                "confirm_apply",
+                "edit",
+                "exec_command",
+                "glob",
+                "write_stdin",
+            ]
+        );
+        for name in ["ask", "a2ui", "todo_write", "todo_update"] {
+            assert!(reg.is_auto_approve(name), "{name} should declare auto_approve");
+        }
+        for name in ["read", "edit", "write", "exec_command"] {
+            assert!(!reg.is_auto_approve(name), "{name} must not declare auto_approve");
+        }
+        assert_eq!(
+            reg.tool_permission_category("write_stdin", &serde_json::json!({"exec_session_id": "execs_01M8GK93YHA6EN4QKRN4H0V01G"})),
+            Some(qaqh_tool_core::permission::ToolCategory::Read)
+        );
+        assert_eq!(
+            reg.tool_permission_category("write_stdin", &serde_json::json!({"exec_session_id": "execs_01M8GK93YHA6EN4QKRN4H0V01G", "chars": "ls\n"})),
+            Some(qaqh_tool_core::permission::ToolCategory::Exec)
         );
     }
 }

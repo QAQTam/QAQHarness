@@ -271,7 +271,7 @@ pub async fn dispatch_authorized_v2_with_causal(
     causal: AuditCausalSeed,
 ) -> Option<ToolExecResult> {
     use qaqh_tool_core::v2::{
-        DispatchCall, FoldPolicy, ToolDispatcher, project_model, project_v3_failure,
+        DispatchCall, FoldPolicy, ToolDispatcher, project_model_for_tool, project_v3_failure,
         project_v3_view,
     };
 
@@ -523,7 +523,12 @@ pub async fn dispatch_authorized_v2_with_causal(
 
     match outcome.result {
         Ok(artifact) => {
-            let model = project_model(&artifact, &output_budget, &FoldPolicy::default());
+            let model = project_model_for_tool(
+                &name,
+                &artifact,
+                &output_budget,
+                &FoldPolicy::default(),
+            );
             let mut result = crate::workspace::ToolOutputPayload::ok(model.text.clone());
             if let qaqh_tool_core::v2::ToolArtifact::ImageArtifact {
                 mime,

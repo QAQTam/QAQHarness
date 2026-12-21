@@ -6,7 +6,7 @@ use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::{
     AsyncTool, BoxToolFuture, ContentRef2, ErasedAsyncTool, OpaqueBoundary, ResourceScope,
-    ToolArtifact, ToolDomain, ToolFailure, ToolSpec,
+    ToolArtifact, ToolDomain, ToolFailure, ToolModeMembership, ToolSpec,
 };
 use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 
@@ -101,6 +101,16 @@ impl AsyncTool for ExecCommandTool {
         })
     }
 
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: true,
+        }
+    }
+
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
             ExecCommandTool.execute(&ctx, args).map_err(to_failure).and_then(|output| {
@@ -138,6 +148,24 @@ impl AsyncTool for WriteStdinTool {
         ResourceScope::Opaque(OpaqueBoundary::WorkspaceExec {
             workdir: ".".to_string(),
         })
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: true,
+        }
+    }
+
+    fn permission_category(&self, args: &Self::Args) -> ToolCategory {
+        if args.chars.is_empty() {
+            ToolCategory::Read
+        } else {
+            ToolCategory::Exec
+        }
     }
 
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {

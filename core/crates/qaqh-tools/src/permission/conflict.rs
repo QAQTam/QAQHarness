@@ -3,37 +3,19 @@ use std::collections::{HashMap, HashSet};
 
 pub fn file_write_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
-    let action = if tool_name == "file" {
-        args.get("action").and_then(|v| v.as_str()).unwrap_or("")
-    } else {
-        tool_name
-    };
-
-    match action {
-        "patch" | "write" | "edit_file" | "edit" | "edit_diff" | "delete" => {
+    match tool_name {
+        "write" | "edit" | "delete" => {
             paths.extend(paths_from_args(args));
         }
-        "move" | "copy" => {
-
-            if let Some(p) = args.get("dest").and_then(|v| v.as_str()) {
-                paths.push(p.to_string());
-            }
-            if let Some(p) = args.get("source").and_then(|v| v.as_str()) {
-                paths.push(p.to_string());
-            }
-        }
         "todo_list" | "todo_update" | "todo_write" => {
-
             paths.push("__qaqh_todo__".to_string());
         }
         "copy_range" => {
-
             if let Some(p) = args.get("target_path").and_then(|v| v.as_str()) {
                 paths.push(p.to_string());
             }
         }
         "apply_patch" => {
-
             if let Some(patch) = args
                 .get("input")
                 .or_else(|| args.get("patch"))
@@ -140,7 +122,7 @@ mod tests {
     fn flat_file_mutations_on_same_path_are_serialized() {
         let pending = vec![
             tool("write", "src/lib.rs"),
-            tool("edit_file", "src/lib.rs"),
+            tool("edit", "src/lib.rs"),
             tool("delete", "src/other.rs"),
         ];
 

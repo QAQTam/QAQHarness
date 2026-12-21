@@ -63,15 +63,6 @@ fn extract_raw_target_paths(tool_name: &str, args: &serde_json::Value) -> Vec<St
         paths.push(o.to_string());
     }
 
-    if tool_name == "journal" {
-        if let Some(f) = args.get("file").and_then(|v| v.as_str()) {
-            paths.push(f.to_string());
-        }
-        if let Some(o) = args.get("out").and_then(|v| v.as_str()) {
-            paths.push(o.to_string());
-        }
-    }
-
     if tool_name == "exec_command"
         && let Some(cwd) = args.get("workdir").and_then(|v| v.as_str())
     {
@@ -569,7 +560,7 @@ pub fn needs_permission(
         }
     }
 
-    let requests_escalation = tool_name == "exec_command"
+    let requests_escalation = category == ToolCategory::Exec
         && args
             .get("with_escalated_permissions")
             .and_then(serde_json::Value::as_bool)
@@ -583,10 +574,11 @@ pub fn needs_permission(
     let (reason, consequence) = if requests_escalation {
         let reason = match escalation_justification {
             Some(j) => format!(
-                "'exec_command' requests escalated permissions outside the OS sandbox: {j}"
+                "'{tool_name}' requests escalated permissions outside the OS sandbox: {j}"
             ),
-            None => "'exec_command' requests escalated permissions outside the OS sandbox."
-                .to_string(),
+            None => format!(
+                "'{tool_name}' requests escalated permissions outside the OS sandbox."
+            ),
         };
         (
             reason,

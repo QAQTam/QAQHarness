@@ -116,7 +116,7 @@ fn a2ui_is_direct_in_standard_mode_and_discoverable_via_semantic_tool_search() {
     let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
     let manager = crate::workspace::registration::build_tool_manager(host);
     let mut guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.defer_non_direct(qaqh_tool_core::STANDARD_DIRECT_TOOLS);
+    guard.apply_standard_direct();
 
     assert!(
         guard.filtered_defs().iter().any(|d| d.function.name == "a2ui"),

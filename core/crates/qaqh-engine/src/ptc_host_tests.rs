@@ -6,7 +6,7 @@ use std::sync::Arc;
 use qaqh_protocol::{PermissionGrantScope, TurnId};
 use qaqh_session::db as db_store;
 use qaqh_session::owner::OwnerDirectory;
-use qaqh_tool_core::{PTC_TOOL_NAME, PTC_WRAPPED_TOOLS};
+use qaqh_tool_core::PTC_TOOL_NAME;
 use qaqh_tools::workspace::registration::build_session_tool_surface;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool;
@@ -35,7 +35,8 @@ fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
     let ptc_names: Vec<&str> = ptc_defs.iter().map(|d| d.function.name.as_str()).collect();
     assert!(ptc_names.contains(&PTC_TOOL_NAME));
     assert!(manager.is_callable(PTC_TOOL_NAME));
-    for wrapped in PTC_WRAPPED_TOOLS {
+    for wrapped in surface.registry.ptc_wrapped_names() {
+        let wrapped = wrapped.as_str();
         assert!(
             !ptc_names.contains(&wrapped),
             "wrapped tool {wrapped} must stay hidden"

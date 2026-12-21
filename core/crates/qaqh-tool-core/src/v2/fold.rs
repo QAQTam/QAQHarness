@@ -18,6 +18,7 @@ pub(crate) fn fold_text(
 }
 
 pub(crate) fn fold_file_read(
+    tool_name: &str,
     path: &str,
     text: &str,
     budget: usize,
@@ -44,10 +45,10 @@ pub(crate) fn fold_file_read(
     let next_line = last_line.saturating_add(1);
     let notice = match line_count {
         Some(total) => format!(
-            "\n[truncated at line {last_line}/{total}; call read(path=\"{path}\", start_line={next_line}) to continue]"
+            "\n[truncated at line {last_line}/{total}; call {tool_name}(path=\"{path}\", start_line={next_line}) to continue]"
         ),
         None => format!(
-            "\n[truncated at line {last_line}; call read(path=\"{path}\", start_line={next_line}) to continue]"
+            "\n[truncated at line {last_line}; call {tool_name}(path=\"{path}\", start_line={next_line}) to continue]"
         ),
     };
     (

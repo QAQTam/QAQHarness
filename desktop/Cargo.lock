@@ -5320,7 +5320,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-client"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5335,7 +5335,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -5352,7 +5352,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "embed-resource",
  "futures",
@@ -5373,7 +5373,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-kit"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "gpui-kit",
  "serde",
@@ -5382,7 +5382,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-render"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "gpui-kit",
  "qaqh-gpui-kit",
@@ -5399,7 +5399,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-session"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "alacritty_terminal",
  "futures",
@@ -5416,7 +5416,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-shell"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -5432,7 +5432,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-wire"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -5447,7 +5447,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "bytes",
  "hex",
@@ -5459,7 +5459,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.0.0-rc.4"
+version = "27.0.0"
 dependencies = [
  "log",
  "qaqh-protocol",
