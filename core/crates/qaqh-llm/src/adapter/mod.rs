@@ -317,11 +317,25 @@ pub(crate) fn apply_provider_request_options(
         && protocol == Protocol::OpenAiChat
         && let Some(include_usage) = options.include_stream_usage
     {
-        let stream_options = body
-            .entry("stream_options".to_string())
-            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-        if let Some(stream_options) = stream_options.as_object_mut() {
-            stream_options.insert("include_usage".to_string(), Value::Bool(include_usage));
+        if include_usage {
+            let stream_options = body
+                .entry("stream_options".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Some(stream_options) = stream_options.as_object_mut() {
+                stream_options.insert("include_usage".to_string(), Value::Bool(true));
+            }
+        } else {
+            let remove_parent = body
+                .get_mut("stream_options")
+                .and_then(Value::as_object_mut)
+                .map(|stream_options| {
+                    stream_options.remove("include_usage");
+                    stream_options.is_empty()
+                })
+                .unwrap_or(false);
+            if remove_parent {
+                body.remove("stream_options");
+            }
         }
     }
 

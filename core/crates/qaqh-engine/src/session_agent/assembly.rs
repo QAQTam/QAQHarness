@@ -81,6 +81,9 @@ pub fn provider_spec(
     if qaqh_llm::is_openrouter_endpoint(&base_url) && config.wire == qaqh_config::provider::Wire::Responses {
         apply_openrouter_responses_facts(&mut provider, &config.model_reasoning_levels);
     }
+    if qaqh_llm::is_bigmodel_endpoint(&base_url) && config.wire == qaqh_config::provider::Wire::Chat {
+        apply_bigmodel_chat_facts(&mut provider);
+    }
     let mut spec = ProviderRequestSpec::new(provider, config.max_tokens)
         .with_credential(config.credential)
         .with_context(config.context_length, config.auto_compact_threshold)
@@ -114,14 +117,43 @@ fn apply_endpoint_compat(
             == qaqh_config::provider::ApplyPatchInputFormat::CodexCustom,
         ..provider.responses_compat
     };
+    provider.thinking_mode = compat.thinking_mode.clone();
+    provider.cache_field = compat.cache_field.clone();
     provider.cache_usage_semantics = compat.cache_usage_semantics;
+    provider.include_stream_usage = compat.include_stream_usage;
+    provider.supports_thinking = compat.supports_thinking;
+    provider.supports_reasoning_effort = compat.supports_reasoning_effort;
+    provider.effort_allowlist = compat.effort_allowlist.clone();
+    provider.supports_reasoning_content = compat.supports_reasoning_content;
     provider.require_provider_parameters = compat.require_provider_parameters;
     provider.qwen4_max_thinking_optimization = compat.qwen4_max_thinking_optimization;
+    provider.do_sample = compat.do_sample;
+    provider.user_id_mode = compat.user_id_mode.clone();
     provider.retry = compat.retry.clone();
+    if provider.chat_path.is_none() {
+        provider.chat_path = compat.path.clone();
+    }
     if provider.responses_path.is_none() {
         provider.responses_path = compat.path.clone();
     }
     provider
+}
+
+fn apply_bigmodel_chat_facts(provider: &mut qaqh_llm::ProviderConfig) {
+    provider.cache_field = qaqh_config::provider::CacheTokenField::PromptDetailsCached;
+    provider.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
+    provider.include_stream_usage = false;
+    if provider.effort_allowlist.is_none() {
+        provider.effort_allowlist = Some(vec![
+            "none".into(),
+            "minimal".into(),
+            "low".into(),
+            "medium".into(),
+            "high".into(),
+            "xhigh".into(),
+            "max".into(),
+        ]);
+    }
 }
 
 fn apply_deepseek_responses_facts(provider: &mut qaqh_llm::ProviderConfig, model: &str) {
@@ -592,6 +624,45 @@ mod tests {
         assert_eq!(spec.provider.responses_compat.effort_max, "max");
         assert!(!spec.provider.responses_compat.send_include);
         assert!(!spec.provider.responses_compat.supports_user);
+    }
+
+    #[test]
+    fn bigmodel_coding_plan_chat_facts_are_pinned_to_endpoint_contract() {
+        let mut config = qaqh_config::Config::default();
+        config.provider_id = "glm-coding-plan".into();
+        config.base_url = "https://open.bigmodel.cn/api/coding/paas/v4".into();
+        config.wire = qaqh_config::provider::Wire::Chat;
+        config.model = "glm-5.3-flash".into();
+        config.max_tokens = 4096;
+
+        let spec = provider_spec(&config, vec![]).expect("bigmodel provider spec");
+        assert_eq!(
+            spec.provider.cache_field,
+            qaqh_config::provider::CacheTokenField::PromptDetailsCached
+        );
+        assert_eq!(
+            spec.provider.cache_usage_semantics,
+            qaqh_config::provider::CacheUsageSemantics::Inclusive
+        );
+        assert!(!spec.provider.include_stream_usage);
+        assert!(spec.provider.supports_thinking);
+        assert!(spec.provider.supports_reasoning_content);
+        assert!(spec.provider.supports_reasoning_effort);
+        assert_eq!(
+            spec.provider.effort_allowlist.as_deref(),
+            Some(
+                [
+                    "none".to_string(),
+                    "minimal".to_string(),
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                    "xhigh".to_string(),
+                    "max".to_string(),
+                ]
+                .as_slice()
+            )
+        );
     }
 
     fn test_owner() -> Arc<SessionOwner> {

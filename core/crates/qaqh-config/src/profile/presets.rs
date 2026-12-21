@@ -71,6 +71,13 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         credential: CredentialSource::ApiKey,
     },
     ProviderPreset {
+        id: "glm-coding-plan",
+        name: "智谱 GLM（Coding Plan）",
+        base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
+        wire: Wire::Chat,
+        credential: CredentialSource::ApiKey,
+    },
+    ProviderPreset {
         id: "openrouter",
         name: "OpenRouter",
         base_url: "https://openrouter.ai/api/v1",
@@ -113,6 +120,9 @@ mod tests {
     #[test]
     fn lookup_misses_return_none() {
         assert!(provider_preset("deepseek").is_some());
+        let glm = provider_preset("glm-coding-plan").expect("glm coding plan preset");
+        assert_eq!(glm.base_url, "https://open.bigmodel.cn/api/coding/paas/v4");
+        assert_eq!(glm.wire, Wire::Chat);
         assert!(provider_preset("no-such-preset").is_none());
     }
 }

@@ -457,30 +457,49 @@ fn usage_to_info_chat(cache_field: &CacheTokenField, u: &WireUsage) -> ProviderU
     let ct = get("completion_tokens")
         .or(u.output_tokens.map(|v| v as u32))
         .unwrap_or(0);
+    let extract_prompt_details_cached = || -> Option<u32> {
+        raw.and_then(|r| r.get("prompt_tokens_details"))
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|v| v.as_u64())
+            .or(u.cache_read_tokens)
+            .map(|v| v as u32)
+    };
+    let extract_usage_cached = || -> Option<u32> {
+        raw.and_then(|r| r.get("cached_tokens"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+    };
     let (hit, miss, reported) = match cache_field {
         CacheTokenField::PromptCacheHitTokens => {
             let hit_value = raw.and_then(|r| r.get("prompt_cache_hit_tokens"));
             let miss_value = raw.and_then(|r| r.get("prompt_cache_miss_tokens"));
-            (
-                hit_value.and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                miss_value.and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                hit_value.is_some() || miss_value.is_some(),
-            )
+            if hit_value.is_some() || miss_value.is_some() {
+                (
+                    hit_value.and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    miss_value.and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    true,
+                )
+            } else if let Some(cached) =
+                extract_prompt_details_cached().or_else(extract_usage_cached)
+            {
+                (cached, pt.saturating_sub(cached), true)
+            } else {
+                (0, 0, false)
+            }
         }
         CacheTokenField::PromptDetailsCached => {
-            let cached_value = raw
-                .and_then(|r| r.get("prompt_tokens_details"))
-                .and_then(|d| d.get("cached_tokens"));
-            let cached = cached_value
-                .and_then(|v| v.as_u64())
-                .or(u.cache_read_tokens)
-                .unwrap_or(0) as u32;
-            (cached, pt.saturating_sub(cached), cached_value.is_some())
+            if let Some(cached) = extract_prompt_details_cached() {
+                (cached, pt.saturating_sub(cached), true)
+            } else {
+                (0, 0, false)
+            }
         }
         CacheTokenField::UsageCachedTokens => {
-            let cached_value = raw.and_then(|r| r.get("cached_tokens"));
-            let cached = cached_value.and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            (cached, pt.saturating_sub(cached), cached_value.is_some())
+            if let Some(cached) = extract_usage_cached() {
+                (cached, pt.saturating_sub(cached), true)
+            } else {
+                (0, 0, false)
+            }
         }
         CacheTokenField::None => (0, 0, false),
     };
@@ -1127,6 +1146,69 @@ mod tests {
         );
         assert_eq!(none.cache_usage_reported, Some(false));
         assert_eq!(none.total_tokens, 1050);
+    }
+
+    #[test]
+    fn generic_chat_cache_field_falls_back_to_prompt_tokens_details_and_cached_tokens() {
+        let bigmodel_raw = serde_json::json!({
+            "prompt_tokens": 1075,
+            "completion_tokens": 241,
+            "prompt_tokens_details": {"cached_tokens": 1024},
+            "completion_tokens_details": {"reasoning_tokens": 18},
+            "total_tokens": 1316
+        });
+        let bigmodel_u = WireUsage {
+            input_tokens: Some(1075),
+            output_tokens: Some(241),
+            total_tokens: Some(1316),
+            cache_read_tokens: Some(1024),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(18),
+            raw: Some(bigmodel_raw),
+        };
+        let parsed = usage_to_info_chat(&CacheTokenField::PromptCacheHitTokens, &bigmodel_u);
+        assert_eq!(parsed.prompt_cache_hit_tokens, 1024);
+        assert_eq!(parsed.prompt_cache_miss_tokens, 51);
+        assert_eq!(parsed.cache_usage_reported, Some(true));
+        assert_eq!(parsed.reasoning_tokens, 18);
+
+        let zero_cached_u = WireUsage {
+            input_tokens: Some(4200),
+            output_tokens: Some(120),
+            total_tokens: Some(4320),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(0),
+            raw: Some(serde_json::json!({
+                "prompt_tokens": 4200,
+                "completion_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 0}
+            })),
+        };
+        let zero_parsed =
+            usage_to_info_chat(&CacheTokenField::PromptCacheHitTokens, &zero_cached_u);
+        assert_eq!(zero_parsed.prompt_cache_hit_tokens, 0);
+        assert_eq!(zero_parsed.prompt_cache_miss_tokens, 4200);
+        assert_eq!(zero_parsed.cache_usage_reported, Some(true));
+
+        let top_level_cached_u = WireUsage {
+            input_tokens: Some(500),
+            output_tokens: Some(40),
+            total_tokens: Some(540),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            raw: Some(serde_json::json!({
+                "prompt_tokens": 500,
+                "completion_tokens": 40,
+                "cached_tokens": 320
+            })),
+        };
+        let top_parsed =
+            usage_to_info_chat(&CacheTokenField::PromptCacheHitTokens, &top_level_cached_u);
+        assert_eq!(top_parsed.prompt_cache_hit_tokens, 320);
+        assert_eq!(top_parsed.prompt_cache_miss_tokens, 180);
+        assert_eq!(top_parsed.cache_usage_reported, Some(true));
     }
 
     #[test]

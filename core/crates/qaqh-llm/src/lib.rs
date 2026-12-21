@@ -43,7 +43,8 @@ pub use audit::{
 pub use cancel::CancellationToken;
 pub use error::{Error, ErrorKind, ProviderErrorInfo, Result};
 pub use gateway::{
-    ProviderConfig, ProviderKind, ResponsesCompat, StreamEvent, is_openrouter_endpoint,
+    ProviderConfig, ProviderKind, ResponsesCompat, StreamEvent, is_bigmodel_endpoint,
+    is_openrouter_endpoint,
 };
 pub use headers::{
     ClientInfo, HeaderInjector, HeaderPolicy, RequestOptions, SDK_USER_AGENT, TransportConfig,

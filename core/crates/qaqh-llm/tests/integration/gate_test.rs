@@ -2436,3 +2436,176 @@ async fn responses_preserves_interleaved_custom_apply_patch_and_function_call_or
         done.parts
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bigmodel_coding_plan_generic_chat_sse_reports_cache_hit_rate() {
+    let scenario = vec![
+        SseChunk::Data(json!({
+            "id": "20261221_glm_1",
+            "created": 1797860000,
+            "object": "chat.completion.chunk",
+            "model": "glm-5.3-flash",
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "reasoning_content": "先想一下"}
+            }]
+        })),
+        SseChunk::Data(json!({
+            "id": "20261221_glm_1",
+            "created": 1797860000,
+            "object": "chat.completion.chunk",
+            "model": "glm-5.3-flash",
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "content": "你好，我是 GLM。"}
+            }]
+        })),
+        SseChunk::Data(json!({
+            "id": "20261221_glm_1",
+            "created": 1797860000,
+            "object": "chat.completion.chunk",
+            "model": "glm-5.3-flash",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "delta": {"role": "assistant", "content": ""}
+            }],
+            "usage": {
+                "prompt_tokens": 4200,
+                "completion_tokens": 120,
+                "total_tokens": 4320,
+                "prompt_tokens_details": {"cached_tokens": 3072},
+                "completion_tokens_details": {"reasoning_tokens": 42}
+            }
+        })),
+        SseChunk::done(),
+    ];
+
+    let mock = MockServer::new(scenario);
+    // 模拟通配 Wire::Chat（默认 CacheTokenField::PromptCacheHitTokens）+ Coding Plan 路径前缀
+    let base_url = format!("{}/api/coding/paas/v4", mock.base_url());
+    let provider = ProviderConfig::chat(
+        &base_url,
+        "sk-glm-test",
+        "glm-5.3-flash",
+        None,
+        None,
+        qaqh_config::provider::ThinkingParamMode::OpenAi,
+        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        true,
+        None,
+    );
+
+    let events = collect_events(&provider, vec![Message::user("哇，你就是glm对吧")], None).await;
+
+    let reasoning: String = events.iter().filter_map(event_reasoning).collect();
+    let text: String = events.iter().filter_map(event_text).collect();
+    assert_eq!(reasoning, "先想一下");
+    assert_eq!(text, "你好，我是 GLM。");
+
+    let usage = events
+        .iter()
+        .find_map(|ev| match ev {
+            StreamEvent::UsageUpdate(u) => Some(u),
+            _ => None,
+        })
+        .expect("final SSE chunk must emit UsageUpdate");
+    assert_eq!(usage.prompt_tokens, 4200);
+    assert_eq!(usage.completion_tokens, 120);
+    assert_eq!(usage.prompt_cache_hit_tokens, 3072);
+    assert_eq!(usage.prompt_cache_miss_tokens, 1128);
+    assert_eq!(usage.cache_usage_reported, Some(true));
+    assert_eq!(usage.reasoning_tokens, 42);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bigmodel_chat_contract_omits_openai_stream_options_and_clamps_ultra_effort() {
+    let scenario = vec![
+        SseChunk::Data(json!({
+            "id": "20261221_glm_2",
+            "created": 1797860001,
+            "object": "chat.completion.chunk",
+            "model": "glm-5.3-flash",
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "content": "冷启动首轮"}
+            }]
+        })),
+        SseChunk::Data(json!({
+            "id": "20261221_glm_2",
+            "created": 1797860001,
+            "object": "chat.completion.chunk",
+            "model": "glm-5.3-flash",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "delta": {"role": "assistant", "content": ""}
+            }],
+            "usage": {
+                "prompt_tokens": 4200,
+                "completion_tokens": 20,
+                "total_tokens": 4220,
+                "prompt_tokens_details": {"cached_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": 0}
+            }
+        })),
+        SseChunk::done(),
+    ];
+
+    let mock = MockServer::new(scenario);
+    let base_url = format!("{}/api/coding/paas/v4", mock.base_url());
+    let mut provider = ProviderConfig::chat(
+        &base_url,
+        "sk-glm-test",
+        "glm-5.3-flash",
+        None,
+        None,
+        qaqh_config::provider::ThinkingParamMode::OpenAi,
+        qaqh_config::provider::CacheTokenField::PromptDetailsCached,
+        true,
+        None,
+    );
+    provider.include_stream_usage = false;
+    provider.effort_allowlist = Some(vec![
+        "none".into(),
+        "minimal".into(),
+        "low".into(),
+        "medium".into(),
+        "high".into(),
+        "xhigh".into(),
+        "max".into(),
+    ]);
+
+    let events = collect_events_with_effort(
+        &provider,
+        vec![Message::user("hi")],
+        None,
+        Some("ultra".into()),
+    )
+    .await;
+
+    let body = mock.last_request_json().expect("captured request JSON");
+    assert_eq!(body["model"], json!("glm-5.3-flash"));
+    assert_eq!(body["thinking"], json!({"type": "enabled"}));
+    assert_eq!(body["reasoning_effort"], json!("max"));
+    assert!(
+        body.get("stream_options").is_none(),
+        "BigModel contract must omit OpenAI stream_options.include_usage: {body}"
+    );
+
+    let usage = events
+        .iter()
+        .find_map(|ev| match ev {
+            StreamEvent::UsageUpdate(u) => Some(u),
+            _ => None,
+        })
+        .expect("UsageUpdate emitted");
+    assert_eq!(usage.prompt_tokens, 4200);
+    assert_eq!(usage.prompt_cache_hit_tokens, 0);
+    assert_eq!(usage.prompt_cache_miss_tokens, 4200);
+    assert_eq!(
+        usage.cache_usage_reported,
+        Some(true),
+        "cached_tokens=0 on first turn must still mark cache_usage_reported=true (0% instead of —)"
+    );
+}

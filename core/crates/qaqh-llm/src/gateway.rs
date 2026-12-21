@@ -145,6 +145,10 @@ pub fn is_openrouter_endpoint(base_url: &str) -> bool {
     host_matches_domain(base_url, &["openrouter.ai"])
 }
 
+pub fn is_bigmodel_endpoint(base_url: &str) -> bool {
+    host_matches_domain(base_url, &["bigmodel.cn", "z.ai"])
+}
+
 pub fn is_native_exclusive_messages_endpoint(base_url: &str) -> bool {
     host_matches_domain(
         base_url,
@@ -683,6 +687,10 @@ mod opencode_headers_tests {
         assert!(is_openrouter_endpoint("https://api.openrouter.ai/v1"));
         assert!(!is_openrouter_endpoint("https://evilopenrouter.ai/v1"));
         assert!(!is_openrouter_endpoint("https://openrouter.ai.evil.com/v1"));
+
+        assert!(is_bigmodel_endpoint("https://open.bigmodel.cn/api/coding/paas/v4"));
+        assert!(is_bigmodel_endpoint("https://open.bigmodel.cn/api/paas/v4"));
+        assert!(!is_bigmodel_endpoint("https://example.com/api/paas/v4"));
 
         assert!(is_native_exclusive_messages_endpoint(
             "https://token-plan.maas.qianwenaiapi.com/apps/anthropic"
