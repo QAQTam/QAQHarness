@@ -49,28 +49,28 @@ jobs:
       - name: Zero-warning core workspace compile
         run: |
           set -euo pipefail
-          CARGO_BUILD_WARNINGS=deny cargo check --locked -j2 --workspace --lib --bins
-          cargo check --locked -j2 --workspace --all-targets
+          CARGO_BUILD_WARNINGS=deny cargo check --locked --workspace --lib --bins
+          cargo check --locked --workspace --all-targets
 
       - name: Contract and transport regressions
-        run: cargo test --locked -j2 -p qaqh-protocol -p qaqh-transport
+        run: cargo test --locked -p qaqh-protocol -p qaqh-transport
 
       - name: Client local discovery and handshake
-        run: cargo test --locked -j2 -p qaqh-client --lib v3
+        run: cargo test --locked -p qaqh-client --lib v3
 
       - name: V3 server three-backend invariant matrix
-        run: cargo test --locked -j2 -p qaqh-core --lib v3_server -- --test-threads=1
+        run: cargo test --locked -p qaqh-core --lib v3_server -- --test-threads=1
 
       - name: Real V3 backend over local IPC
-        run: cargo test --locked -j2 -p qaqh-core --lib v3_bridge -- --test-threads=1
+        run: cargo test --locked -p qaqh-core --lib v3_bridge -- --test-threads=1
 
       - name: Lock, async content, pairing and Gitx boundaries
         run: |
           set -euo pipefail
-          cargo test --locked -j2 -p qaqh-engine --lib shell_lock_tests -- --test-threads=1
-          cargo test --locked -j2 -p qaqh-session --lib async_content -- --test-threads=1
-          cargo test --locked -j2 -p qaqh-core --lib ringing_state::pairing:: -- --test-threads=1
-          cargo test --locked -j2 -p qaqh-gitx -- --test-threads=1
+          cargo test --locked -p qaqh-engine --lib shell_lock_tests -- --test-threads=1
+          cargo test --locked -p qaqh-session --lib async_content -- --test-threads=1
+          cargo test --locked -p qaqh-core --lib ringing_state::pairing:: -- --test-threads=1
+          cargo test --locked -p qaqh-gitx -- --test-threads=1
 
   hard-standard-tests:
     name: HS-02/HS-03/HS-04/HS-06 硬标准测试 (${{ matrix.os }})
@@ -97,25 +97,25 @@ jobs:
           workspaces: core
 
       - name: HS-02 protocol fidelity E2E
-        run: cargo test --locked -j2 -p qaqh-core --lib hard_standard::e2e -- --test-threads=1
+        run: cargo test --locked -p qaqh-core --lib hard_standard::e2e -- --test-threads=1
 
       - name: HS-04 fault injection and fail-closed red lines
-        run: cargo test --locked -j2 -p qaqh-core --lib hard_standard::faults -- --test-threads=1
+        run: cargo test --locked -p qaqh-core --lib hard_standard::faults -- --test-threads=1
 
       - name: HS-03 per-root zero stall and concurrent tool waves
         run: |
           set -euo pipefail
-          cargo test --locked -j2 -p qaqh-core --lib hard_standard::concurrency -- --test-threads=1 --nocapture
-          cargo test --locked -j2 -p qaqh-core --lib hard_standard::batch -- --test-threads=1 --nocapture
+          cargo test --locked -p qaqh-core --lib hard_standard::concurrency -- --test-threads=1 --nocapture
+          cargo test --locked -p qaqh-core --lib hard_standard::batch -- --test-threads=1 --nocapture
 
       - name: HS-03 32 MiB exec flood and 100h accelerated aging
         run: |
           set -euo pipefail
-          cargo test --locked -j2 -p qaqh-core --lib hard_standard::aging -- --test-threads=1 --nocapture
-          cargo test --locked -j2 -p qaqh-core --lib hard_standard::flood -- --test-threads=1 --nocapture
+          cargo test --locked -p qaqh-core --lib hard_standard::aging -- --test-threads=1 --nocapture
+          cargo test --locked -p qaqh-core --lib hard_standard::flood -- --test-threads=1 --nocapture
 
       - name: HS-06 extensibility contract
-        run: cargo test --locked -j2 -p qaqh-engine --test hard_standard_extensibility -- --test-threads=1
+        run: cargo test --locked -p qaqh-engine --test hard_standard_extensibility -- --test-threads=1
 
   sandbox-tools-baseline:
     name: 沙箱与工具基线 (${{ matrix.os }})
@@ -150,17 +150,17 @@ jobs:
         run: bash ../scripts/sandbox-b12-guard.sh
 
       - name: qaqh-sandbox unit tests
-        run: cargo test --locked -j2 -p qaqh-sandbox --lib -- --test-threads=1
+        run: cargo test --locked -p qaqh-sandbox --lib -- --test-threads=1
 
       # Windows qaqh-tools --lib has pre-existing baseline reds (see ADR-0078);
       # it is not a blocking gate there until the tracked reds are fixed.
       - name: qaqh-tools unit tests (Linux)
         if: runner.os == 'Linux'
-        run: cargo test --locked -j2 -p qaqh-tools --lib -- --test-threads=1
+        run: cargo test --locked -p qaqh-tools --lib -- --test-threads=1
 
       - name: Linux sandbox helper integration (Landlock/seccomp + bwrap)
         if: runner.os == 'Linux'
-        run: cargo test --locked -j2 -p qaqh-sandbox --test integration linux_sandbox -- --test-threads=1 --nocapture
+        run: cargo test --locked -p qaqh-sandbox --test integration linux_sandbox -- --test-threads=1 --nocapture
 
   desktop-hs05:
     name: HS-05 桌面端联动门禁 (ubuntu-latest)
@@ -192,5 +192,5 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/check-capabilities.py
-          CARGO_BUILD_WARNINGS=deny cargo check --locked -j2 --workspace --lib --bins
-          cargo test --locked -j2 -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+          CARGO_BUILD_WARNINGS=deny cargo check --locked --workspace --lib --bins
+          cargo test --locked -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session

@@ -37,6 +37,12 @@ jobs:
             pets
       - uses: extractions/setup-just@v2
 
+      - name: Install Linux GPUI system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config
+
       - name: Import Windows code signing certificate
         if: runner.os == 'Windows'
         shell: pwsh
