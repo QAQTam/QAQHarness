@@ -1431,7 +1431,15 @@ fn responses_usage(usage: &Value) -> Usage {
         total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
         cache_read_tokens: usage
             .pointer("/input_tokens_details/cached_tokens")
-            .and_then(Value::as_u64),
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64)
+            })
+            .or_else(|| usage.get("cache_read_input_tokens").and_then(Value::as_u64))
+            .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+            .or_else(|| usage.get("cached_tokens").and_then(Value::as_u64)),
         cache_write_tokens: usage
             .get("cache_creation_input_tokens")
             .and_then(Value::as_u64),

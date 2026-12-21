@@ -2609,3 +2609,108 @@ async fn bigmodel_chat_contract_omits_openai_stream_options_and_clamps_ultra_eff
         "cached_tokens=0 on first turn must still mark cache_usage_reported=true (0% instead of —)"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_sse_reports_cache_when_proxy_uses_prompt_tokens_details() {
+    let sse = |event: &str, data: serde_json::Value| {
+        mock_server::SseChunk::Raw(format!("event: {event}\ndata: {data}\n\n"))
+    };
+    let scenario = vec![
+        sse(
+            "response.output_text.delta",
+            json!({"type": "response.output_text.delta", "delta": "ok"}),
+        ),
+        sse(
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_proxy_cache",
+                    "status": "completed",
+                    "model": "test-model",
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "ok"}]
+                    }],
+                    "usage": {
+                        "input_tokens": 4200,
+                        "output_tokens": 120,
+                        "total_tokens": 4320,
+                        "prompt_tokens_details": {"cached_tokens": 3072}
+                    }
+                }
+            }),
+        ),
+        SseChunk::done(),
+    ];
+
+    let mock = MockServer::new(scenario);
+    let provider = make_responses_provider(&mock);
+    let events = collect_events(&provider, vec![Message::user("hi")], None).await;
+
+    let usage = events
+        .iter()
+        .find_map(|ev| match ev {
+            StreamEvent::UsageUpdate(u) => Some(u),
+            _ => None,
+        })
+        .expect("Responses completed must emit UsageUpdate");
+    assert_eq!(usage.prompt_tokens, 4200);
+    assert_eq!(usage.prompt_cache_hit_tokens, 3072);
+    assert_eq!(usage.cache_usage_reported, Some(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_sse_reports_cache_when_proxy_uses_prompt_tokens_details() {
+    let frame = |v: serde_json::Value| SseChunk::Raw(format!("data: {v}\n\n"));
+    let scenario = vec![
+        frame(json!({
+            "type": "message_start",
+            "message": {
+                "id": "msg_proxy_cache",
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "model": "test-model",
+                "usage": {
+                    "input_tokens": 4200,
+                    "output_tokens": 0,
+                    "prompt_tokens_details": {"cached_tokens": 3072}
+                }
+            }
+        })),
+        frame(json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""}
+        })),
+        frame(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "ok"}
+        })),
+        frame(json!({"type": "content_block_stop", "index": 0})),
+        frame(json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 120}
+        })),
+        frame(json!({"type": "message_stop"})),
+    ];
+
+    let mock = MockServer::new(scenario);
+    let provider = make_anthropic_provider(&mock);
+    let events = collect_events_with_effort(&provider, vec![Message::user("hi")], None, None).await;
+
+    let usage = events
+        .iter()
+        .find_map(|ev| match ev {
+            StreamEvent::UsageUpdate(u) => Some(u),
+            _ => None,
+        })
+        .expect("Messages stream must emit UsageUpdate");
+    assert_eq!(usage.prompt_tokens, 4200);
+    assert_eq!(usage.prompt_cache_hit_tokens, 3072);
+    assert_eq!(usage.cache_usage_reported, Some(true));
+}

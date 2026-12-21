@@ -433,11 +433,18 @@ pub(super) fn interpret_provider_stream(
     let usage = response.get("usage").map(|u| {
         let input_tokens = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         let output_tokens = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let cached_value = u
-            .get("input_tokens_details")
-            .and_then(|d| d.get("cached_tokens"));
-        let cached = cached_value.and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let reported = cached_value.and_then(|v| v.as_u64()).is_some();
+        let cached_opt = u
+            .pointer("/input_tokens_details/cached_tokens")
+            .and_then(|v| v.as_u64())
+            .or_else(|| {
+                u.pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(|v| v.as_u64())
+            })
+            .or_else(|| u.get("cache_read_input_tokens").and_then(|v| v.as_u64()))
+            .or_else(|| u.get("prompt_cache_hit_tokens").and_then(|v| v.as_u64()))
+            .or_else(|| u.get("cached_tokens").and_then(|v| v.as_u64()));
+        let cached = cached_opt.unwrap_or(0) as u32;
+        let reported = cached_opt.is_some();
         usage::normalize(
             usage::UsageSeed {
                 prompt_tokens: input_tokens,

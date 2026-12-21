@@ -985,7 +985,22 @@ fn anthropic_merge_usage(current: &mut Option<Usage>, value: &Value) {
     if let Some(total_tokens) = value.get("total_tokens").and_then(Value::as_u64) {
         usage.total_tokens = Some(total_tokens);
     }
-    if let Some(cache_read_tokens) = value.get("cache_read_input_tokens").and_then(Value::as_u64) {
+    if let Some(cache_read_tokens) = value
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            value
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| {
+            value
+                .pointer("/input_tokens_details/cached_tokens")
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| value.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+        .or_else(|| value.get("cached_tokens").and_then(Value::as_u64))
+    {
         usage.cache_read_tokens = Some(cache_read_tokens);
     }
     if let Some(cache_write_tokens) = value

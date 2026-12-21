@@ -122,6 +122,7 @@ fn apply_endpoint_compat(
     provider.cache_usage_semantics = compat.cache_usage_semantics;
     provider.include_stream_usage = compat.include_stream_usage;
     provider.supports_thinking = compat.supports_thinking;
+    provider.thinking_budget_large = compat.thinking_budget_large;
     provider.supports_reasoning_effort = compat.supports_reasoning_effort;
     provider.effort_allowlist = compat.effort_allowlist.clone();
     provider.supports_reasoning_content = compat.supports_reasoning_content;
@@ -135,6 +136,12 @@ fn apply_endpoint_compat(
     }
     if provider.responses_path.is_none() {
         provider.responses_path = compat.path.clone();
+    }
+    if provider.anthropic_path.is_none() {
+        provider.anthropic_path = compat.path.clone();
+    }
+    if provider.gemini_path.is_none() {
+        provider.gemini_path = compat.path.clone();
     }
     provider
 }
@@ -662,6 +669,39 @@ mod tests {
                 ]
                 .as_slice()
             )
+        );
+    }
+
+    #[test]
+    fn messages_and_gemini_compat_project_path_and_thinking_budget_large() {
+        let mut msg_cfg = qaqh_config::Config::default();
+        msg_cfg.provider_id = "zcode".into();
+        msg_cfg.base_url = "https://open.bigmodel.cn".into();
+        msg_cfg.wire = qaqh_config::provider::Wire::Messages;
+        msg_cfg.model = "glm-5.3-flash".into();
+        msg_cfg.max_tokens = 4096;
+        msg_cfg.compat.path = Some("/api/anthropic/v1/messages".into());
+        msg_cfg.compat.thinking_budget_large = true;
+
+        let msg_spec = provider_spec(&msg_cfg, vec![]).expect("messages spec");
+        assert_eq!(
+            msg_spec.provider.anthropic_path.as_deref(),
+            Some("/api/anthropic/v1/messages")
+        );
+        assert!(msg_spec.provider.thinking_budget_large);
+
+        let mut gem_cfg = qaqh_config::Config::default();
+        gem_cfg.provider_id = "gemini-custom".into();
+        gem_cfg.base_url = "https://example.com".into();
+        gem_cfg.wire = qaqh_config::provider::Wire::Gemini;
+        gem_cfg.model = "gemini-2.5-pro".into();
+        gem_cfg.max_tokens = 4096;
+        gem_cfg.compat.path = Some("/v1beta/models/{model}:generateContent".into());
+
+        let gem_spec = provider_spec(&gem_cfg, vec![]).expect("gemini spec");
+        assert_eq!(
+            gem_spec.provider.gemini_path.as_deref(),
+            Some("/v1beta/models/{model}:generateContent")
         );
     }
 

@@ -480,7 +480,16 @@ fn usage_to_info(u: &WireUsage, scope: &Scope) -> ProviderUsage {
         .or(u.output_tokens.map(|v| v as u32))
         .unwrap_or(0);
 
-    let resolved = scope.resolve(uncached, created, cached);
+    let from_details_breakdown = raw.is_some_and(|r| {
+        r.get("cache_read_input_tokens").is_none()
+            && (r.pointer("/prompt_tokens_details/cached_tokens").is_some()
+                || r.pointer("/input_tokens_details/cached_tokens").is_some())
+    });
+    let resolved = if from_details_breakdown {
+        semantics::Resolved::Inclusive
+    } else {
+        scope.resolve(uncached, created, cached)
+    };
     let (miss, hit) = semantics::split(resolved, uncached, created, cached);
     let pt = hit.saturating_add(miss);
 
