@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
-use qaqh_tool_core::v2::artifact::{FileOp, SearchHit};
+use qaqh_tool_core::v2::artifact::{FileOp, SearchHit, SearchOutcomeMeta};
 use qaqh_tool_core::v2::{
     AsyncTool, BoxToolFuture, ContentRef2, ErasedAsyncTool, ResourceAccess, ResourceScope,
     ToolArtifact, ToolDomain, ToolSpec,
@@ -77,16 +77,6 @@ fn to_failure(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
     error.to_v2_failure()
 }
 
-fn read_requests(args: &crate::file::file_query::ReadArgs) -> Vec<crate::file::file_query::ReadRequest> {
-    args.requests.clone().unwrap_or_else(|| {
-        vec![crate::file::file_query::ReadRequest {
-            path: args.path.clone().unwrap_or_default(),
-            start_line: args.start_line,
-            end_line: args.end_line,
-        }]
-    })
-}
-
 impl AsyncTool for ReadTool {
     type Args = crate::file::file_query::ReadArgs;
 
@@ -94,7 +84,7 @@ impl AsyncTool for ReadTool {
         spec_of(
             "read",
             ToolDomain::File,
-            "Read file(s) with line numbers; supports batching up to 8 via `requests`.",
+            "Read a file with line numbers; pass start_line/end_line for bounded ranges (issue parallel read calls for multiple files).",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -103,17 +93,12 @@ impl AsyncTool for ReadTool {
     }
 
     fn resources(&self, args: &Self::Args) -> ResourceScope {
-        let paths: Vec<ResourceAccess> = read_requests(args)
-            .iter()
-            .filter(|request| !request.path.is_empty())
-            .map(|request| ResourceAccess::ReadPath {
-                path: request.path.clone(),
-            })
-            .collect();
-        if paths.is_empty() {
+        if args.path.is_empty() {
             ResourceScope::None
         } else {
-            ResourceScope::Declared(paths)
+            ResourceScope::Declared(vec![ResourceAccess::ReadPath {
+                path: args.path.clone(),
+            }])
         }
     }
 
@@ -131,27 +116,13 @@ fn read_artifact_of(
     args: crate::file::file_query::ReadArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
     let output = tool.execute(&ctx, args).map_err(to_failure)?;
-    let path = if output.files.len() == 1 {
-        output.files[0].path.clone()
-    } else {
-        output
-            .files
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let line_count = if output.files.len() == 1 {
-        output.files[0].total_lines.map(|count| count as u64)
-    } else {
-        None
-    };
+    let file = &output.files[0];
     Ok(ToolArtifact::FileRead {
-        path,
+        path: file.path.clone(),
         content: ContentRef2::Inline {
             text: output.body,
         },
-        line_count,
+        line_count: file.total_lines.map(|count| count as u64),
     })
 }
 
@@ -190,6 +161,13 @@ impl AsyncTool for GlobTool {
                     })
                     .collect(),
                 total_matches: Some(output.count as u64),
+                meta: SearchOutcomeMeta {
+                    truncated: output.truncated,
+                    deadline_hit: output.deadline_hit,
+                    cancelled_hit: output.cancelled_hit,
+                    files_scanned: None,
+                    files_searched: None,
+                },
             })
         })
     }
@@ -242,6 +220,13 @@ impl AsyncTool for GrepTool {
                     query,
                     hits,
                     total_matches: Some(output.count as u64),
+                    meta: SearchOutcomeMeta {
+                        truncated: output.truncated,
+                        deadline_hit: output.deadline_hit,
+                        cancelled_hit: output.cancelled_hit,
+                        files_scanned: Some(output.files_scanned as u64),
+                        files_searched: Some(output.files_searched as u64),
+                    },
                 }
             })
         })
@@ -865,5 +850,55 @@ mod tests {
             patch_scope("no headers at all"),
             ResourceScope::Opaque(qaqh_tool_core::v2::OpaqueBoundary::ProgrammaticSubcalls)
         );
+    }
+
+    #[tokio::test]
+    async fn grep_tool_preserves_filter_empty_and_truncation_meta_in_search_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "needle\nneedle\n").unwrap();
+        let tool = ErasedAsyncTool::erase(GrepTool {
+            files: FileRuntime::default(),
+        });
+
+        let filtered_out = tool
+            .run(
+                ctx(dir.path()),
+                &serde_json::json!({ "pattern": "needle", "glob": "*.py" }),
+            )
+            .expect("decode ok")
+            .await
+            .expect("run ok");
+        let ToolArtifact::SearchHits { meta, total_matches, .. } = &filtered_out else {
+            panic!("grep must produce SearchHits");
+        };
+        assert_eq!(*total_matches, Some(0));
+        assert_eq!(meta.files_scanned, Some(1));
+        assert_eq!(meta.files_searched, Some(0));
+        let rendered = qaqh_tool_core::v2::project_model(
+            &filtered_out,
+            &OutputBudget::default(),
+            &qaqh_tool_core::v2::FoldPolicy::default(),
+        );
+        assert!(rendered.text.contains("0/1 files matched filter"), "{}", rendered.text);
+
+        let truncated_out = tool
+            .run(
+                ctx(dir.path()),
+                &serde_json::json!({ "pattern": "needle", "max_results": 1 }),
+            )
+            .expect("decode ok")
+            .await
+            .expect("run ok");
+        let ToolArtifact::SearchHits { meta, total_matches, .. } = &truncated_out else {
+            panic!("grep must produce SearchHits");
+        };
+        assert_eq!(*total_matches, Some(1));
+        assert!(meta.truncated, "{meta:?}");
+        let rendered_trunc = qaqh_tool_core::v2::project_model(
+            &truncated_out,
+            &OutputBudget::default(),
+            &qaqh_tool_core::v2::FoldPolicy::default(),
+        );
+        assert!(rendered_trunc.text.contains("(truncated)"), "{}", rendered_trunc.text);
     }
 }

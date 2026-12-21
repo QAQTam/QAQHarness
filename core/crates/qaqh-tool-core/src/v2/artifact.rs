@@ -110,6 +110,15 @@ pub enum FileOp {
     Preview,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchOutcomeMeta {
+    pub truncated: bool,
+    pub deadline_hit: bool,
+    pub cancelled_hit: bool,
+    pub files_scanned: Option<u64>,
+    pub files_searched: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub path: String,
@@ -192,6 +201,8 @@ pub enum ToolArtifact {
         query: String,
         hits: Vec<SearchHit>,
         total_matches: Option<u64>,
+        #[serde(default)]
+        meta: SearchOutcomeMeta,
     },
 
     ExecOutput {
@@ -415,9 +426,35 @@ pub fn project_model(
             query,
             hits,
             total_matches,
+            meta,
         } => {
+            let mut notes: Vec<String> = Vec::new();
+            if meta.truncated {
+                notes.push("truncated".to_owned());
+            }
+            if meta.deadline_hit {
+                notes.push("deadline_hit".to_owned());
+            }
+            if meta.cancelled_hit {
+                notes.push("cancelled".to_owned());
+            }
+            let no_matches = *total_matches == Some(0) || hits.iter().all(|h| h.is_context);
+            if no_matches {
+                if let (Some(scanned), Some(searched)) = (meta.files_scanned, meta.files_searched) {
+                    if searched == 0 && scanned > 0 {
+                        notes.push(format!("0/{scanned} files matched filter"));
+                    } else if scanned == 0 {
+                        notes.push("0 files scanned".to_owned());
+                    }
+                }
+            }
+            let meta_suffix = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join(", "))
+            };
             let header = format!(
-                "[search {query}] {} hits{}",
+                "[search {query}] {} hits{}{meta_suffix}",
                 hits.len(),
                 total_matches
                     .map(|t| format!(" / {t} total"))
@@ -886,6 +923,7 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             query,
             hits,
             total_matches,
+            ..
         } => V3ToolView::SearchHits {
             query,
             hits,

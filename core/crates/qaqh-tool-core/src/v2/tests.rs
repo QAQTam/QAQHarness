@@ -243,10 +243,12 @@ fn project_model_preserves_actionable_facts_across_domains_and_respects_budget()
             },
         ],
         total_matches: Some(1),
+        meta: super::artifact::SearchOutcomeMeta::default(),
     };
     let hits_out = project_model(&hits, &budget, &fold);
     assert!(hits_out.text.contains("src/lib.rs-41- // before"), "{}", hits_out.text);
     assert!(hits_out.text.contains("src/lib.rs:42: pub fn foo() {}"), "{}", hits_out.text);
+    assert!(!hits_out.text.contains("truncated"), "{}", hits_out.text);
 
     let web = ToolArtifact::WebDocument {
         url: "https://example.test/doc".to_string(),
@@ -604,6 +606,144 @@ fn file_read_truncates_on_line_boundary_with_inline_continuation_notice() {
     assert!(
         last_line.ends_with(';'),
         "must cut at whole line boundary instead of mid-token: {last_line}"
+    );
+}
+
+#[test]
+fn search_hits_surfaces_incomplete_and_filter_empty_metadata() {
+    let fold = FoldPolicy::default();
+    let budget = OutputBudget::default();
+
+    let incomplete = ToolArtifact::SearchHits {
+        query: "needle".to_string(),
+        hits: vec![],
+        total_matches: Some(0),
+        meta: super::artifact::SearchOutcomeMeta {
+            truncated: true,
+            deadline_hit: true,
+            cancelled_hit: false,
+            files_scanned: Some(142),
+            files_searched: Some(0),
+        },
+    };
+    let out = project_model(&incomplete, &budget, &fold);
+    assert!(out.text.contains("truncated"), "{}", out.text);
+    assert!(out.text.contains("deadline_hit"), "{}", out.text);
+    assert!(out.text.contains("0/142 files matched filter"), "{}", out.text);
+
+    let no_files = ToolArtifact::SearchHits {
+        query: "needle".to_string(),
+        hits: vec![],
+        total_matches: Some(0),
+        meta: super::artifact::SearchOutcomeMeta {
+            truncated: false,
+            deadline_hit: false,
+            cancelled_hit: true,
+            files_scanned: Some(0),
+            files_searched: Some(0),
+        },
+    };
+    let out2 = project_model(&no_files, &budget, &fold);
+    assert!(out2.text.contains("cancelled"), "{}", out2.text);
+    assert!(out2.text.contains("0 files scanned"), "{}", out2.text);
+}
+
+#[test]
+fn exec_output_preserves_spill_notice_dedups_truncation_header_and_snaps_lines() {
+    let fold = FoldPolicy::default();
+    let budget = OutputBudget {
+        model_chars: Some(6_000),
+        ..OutputBudget::default()
+    };
+
+    let notice = format!(
+        "[exec 模型面泄洪 · ADR-0035]\nexecs_01TEST 累计 90000 B > 16384 B\n  路径: /tmp/very-long-spill.log\n----- 8< -----\n{}\n----->8 -----\n",
+        "tail line content\n".repeat(140)
+    );
+    assert!(notice.chars().count() > 2_000);
+    let spill_out = project_model(
+        &ToolArtifact::ExecOutput {
+            exit_code: None,
+            output: ContentRef2::Inline { text: notice.clone() },
+            exec_session_id: Some("execs_01TEST".to_string()),
+            yielded: true,
+            log_path: Some("/tmp/very-long-spill.log".to_string()),
+        },
+        &budget,
+        &fold,
+    );
+    assert!(spill_out.text.contains("[exec 模型面泄洪 · ADR-0035]"), "{}", spill_out.text);
+    assert!(spill_out.text.contains("/tmp/very-long-spill.log"), "{}", spill_out.text);
+    assert_eq!(spill_out.text.matches("[truncated:").count(), 0, "{}", spill_out.text);
+
+    let repeated_lines: String = (0..180)
+        .map(|i| format!("LINE_{i:04}: payload_segment_abcdefghijklmnopqrstuvwxyz\n"))
+        .collect();
+    let double_trunc_input = format!("[truncated: 5000 bytes omitted earlier]\n{repeated_lines}");
+    let dedup_out = project_model(
+        &ToolArtifact::ExecOutput {
+            exit_code: Some(0),
+            output: ContentRef2::Inline {
+                text: double_trunc_input,
+            },
+            exec_session_id: None,
+            yielded: false,
+            log_path: Some("/tmp/dedup.log".to_string()),
+        },
+        &budget,
+        &fold,
+    );
+    assert_eq!(
+        dedup_out.text.matches("[truncated:").count(),
+        1,
+        "must not emit double truncation headers:\n{}",
+        dedup_out.text
+    );
+    assert!(
+        dedup_out.text.contains("5000 bytes earlier"),
+        "{}",
+        dedup_out.text
+    );
+    let first_tail_line = dedup_out
+        .text
+        .lines()
+        .nth(2)
+        .expect("tail content line must exist");
+    assert!(
+        first_tail_line.starts_with("LINE_"),
+        "tail must snap to line boundary: {first_tail_line}"
+    );
+
+    let fail_lines: String = (0..220)
+        .map(|i| format!("FAIL_{i:04}: detail_payload_0123456789abcdef\n"))
+        .collect();
+    let fail_out = project_model(
+        &ToolArtifact::ExecOutput {
+            exit_code: Some(101),
+            output: ContentRef2::Inline { text: fail_lines },
+            exec_session_id: None,
+            yielded: false,
+            log_path: Some("/tmp/fail-snap.log".to_string()),
+        },
+        &budget,
+        &fold,
+    );
+    let (head_part, rest) = fail_out
+        .text
+        .split_once("\n\n[truncated: ")
+        .expect("head+tail marker must exist");
+    let (_, tail_part) = rest
+        .split_once("]\n\n")
+        .expect("tail section must follow marker");
+    let last_head_line = head_part.lines().last().expect("head line must exist");
+    let first_fail_tail_line = tail_part.lines().next().expect("tail line must exist");
+    assert!(
+        last_head_line.ends_with("0123456789abcdef"),
+        "head must snap to line boundary: {last_head_line}"
+    );
+    assert!(
+        first_fail_tail_line.starts_with("FAIL_"),
+        "fail tail must snap to line boundary: {first_fail_tail_line}"
     );
 }
 

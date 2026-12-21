@@ -227,7 +227,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
     let args_val = serde_json::json!({
         "brief": "读取并写入校验文件",
         "code": format!(
-            "const r = await tools.read({{ requests: [{{ file_path: {} }}] }}); await tools.write({{ file_path: {}, content: 'written' }}); return r;",
+            "const r = await tools.read({{ path: {} }}); await tools.write({{ file_path: {}, content: 'written' }}); return r;",
             serde_json::to_string(&sample.to_string_lossy().to_string()).unwrap(),
             serde_json::to_string(&dir.path().join("out.txt").to_string_lossy().to_string()).unwrap(),
         ),
@@ -379,7 +379,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
 
     let read_args = serde_json::json!({
         "brief": "读取不存在文件",
-        "code": "await tools.read({ requests: [{ file_path: 'missing_spec.md' }] });",
+        "code": "await tools.read({ path: 'missing_spec.md' });",
     });
     let (messages, _) = loop_
         .execute_tool_batch(

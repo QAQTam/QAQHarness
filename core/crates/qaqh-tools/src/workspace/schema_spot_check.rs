@@ -110,20 +110,25 @@ mod schema_spot_check {
 
         let read_desc = by_name("read").function.description.as_str();
         assert!(
-            read_desc.contains("requests"),
-            "read description must point at the requests field: {read_desc}"
+            !read_desc.contains("requests"),
+            "read description must not mention removed requests field: {read_desc}"
         );
-        for field in ["requests"] {
-            let f = &params("read")[field];
-            assert!(
-                f["description"].as_str().is_some_and(|d| !d.is_empty()),
-                "read.{field} missing description"
-            );
-        }
         assert!(
-            params("read")["requests"]["items"]["properties"]
-                .get("if_hash")
-                .is_none(),
+            params("read").get("requests").is_none(),
+            "read schema must not expose removed requests field"
+        );
+        assert!(
+            required_of("read").contains(&"path".to_string()),
+            "read.path must be required"
+        );
+        assert!(
+            params("read")["path"]["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty()),
+            "read.path missing description"
+        );
+        assert!(
+            params("read").get("if_hash").is_none(),
             "zombie if_hash must not remain in read schema"
         );
 

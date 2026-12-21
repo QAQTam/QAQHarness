@@ -10,36 +10,10 @@ use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolError
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReadRequest {
-    /// File path.
-    #[serde(default, alias = "file_path")]
-    pub path: String,
-    /// 1-based start line.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::file::tool_api::lenient::opt_u64"
-    )]
-    pub start_line: Option<u64>,
-    /// Inclusive end line.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::file::tool_api::lenient::opt_u64"
-    )]
-    pub end_line: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-
 pub struct ReadArgs {
-    /// Batch of 1-8 read requests.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requests: Option<Vec<ReadRequest>>,
-    /// Single-file path.
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "file_path")]
-    pub path: Option<String>,
+    /// File path.
+    #[serde(alias = "file_path")]
+    pub path: String,
     /// 1-based start line.
     #[serde(
         default,
@@ -104,72 +78,15 @@ impl ReadTool {
         ctx: &ToolCallContext,
         args: ReadArgs,
     ) -> Result<ReadOutput, ToolExecutionError> {
-        let requests = args.requests.unwrap_or_else(|| {
-            vec![ReadRequest {
-                path: args.path.unwrap_or_default(),
-                start_line: args.start_line,
-                end_line: args.end_line,
-            }]
-        });
-        if requests.is_empty() || requests.len() > 8 {
-            return Err(read_error(
-                "invalid_request_count",
-                "read accepts between 1 and 8 file requests",
-                Some("Split the read into multiple calls."),
-                json!({"max_requests": 8}),
-            ));
-        }
-
-        let is_batch = requests.len() > 1;
-        let sep_chars = 7usize; // "\n\n---\n\n"
-        let mut remaining_chars = crate::file::file_shared::READ_MAX_CHARS;
-        let mut files = Vec::with_capacity(requests.len());
-        let mut bodies = Vec::with_capacity(requests.len());
-        for (idx, request) in requests.iter().enumerate() {
-            let sep = if idx > 0 { sep_chars } else { 0 };
-            if is_batch && remaining_chars <= sep + 200 {
-                let path = resolve_read_path(ctx, &request.path);
-                let display_path = if request.path.is_empty() {
-                    path.clone()
-                } else {
-                    request.path.clone()
-                };
-                let start = request.start_line.unwrap_or(1).max(1);
-                bodies.push(format!(
-                    "[skipped due to batch budget; call read(path=\"{display_path}\", start_line={start}) to read]"
-                ));
-                files.push(ReadFileMetadata {
-                    path,
-                    start_line: Some(start as usize),
-                    end_line: Some(0),
-                    total_lines: None,
-                    hash: String::new(),
-                    truncated: Some(true),
-                    continuation: Some(json!({
-                        "path": display_path,
-                        "start_line": start,
-                    })),
-                    corrected: None,
-                    original_lines: None,
-                    line_offset: None,
-                });
-                remaining_chars = 0;
-                continue;
-            }
-            let budget_chars = if is_batch {
-                remaining_chars.saturating_sub(sep)
-            } else {
-                crate::file::file_shared::READ_MAX_CHARS
-            };
-            let part = read_one(ctx, &self.files, request, budget_chars)?;
-            let used = part.body.chars().count() + sep;
-            remaining_chars = remaining_chars.saturating_sub(used);
-            files.push(part.metadata);
-            bodies.push(part.body);
-        }
+        let part = read_one(
+            ctx,
+            &self.files,
+            &args,
+            crate::file::file_shared::READ_MAX_CHARS,
+        )?;
         Ok(ReadOutput {
-            files,
-            body: bodies.join("\n\n---\n\n"),
+            files: vec![part.metadata],
+            body: part.body,
         })
     }
 
@@ -179,7 +96,7 @@ impl ReadTool {
 fn read_one(
     ctx: &ToolCallContext,
     files: &crate::file::FileRuntime,
-    request: &ReadRequest,
+    request: &ReadArgs,
     max_model_chars: usize,
 ) -> Result<ReadPart, ToolExecutionError> {
     const MAX_LINES: usize = crate::file::file_shared::READ_MAX_LINES;
@@ -460,24 +377,14 @@ mod tests {
     fn claude_style_file_path_is_accepted_without_touching_the_schema() {
         let single: ReadArgs = serde_json::from_value(serde_json::json!({ "file_path": "a.rs" }))
             .expect("top-level file_path");
-        assert_eq!(single.path.as_deref(), Some("a.rs"));
+        assert_eq!(single.path, "a.rs");
 
-        let batched: ReadArgs = serde_json::from_value(serde_json::json!({
-            "requests": [{ "file_path": "b.rs", "start_line": 3 }]
-        }))
-        .expect("per-request file_path");
-        assert_eq!(batched.requests.unwrap()[0].path, "b.rs");
-
-        for schema in [
-            crate::file::tool_api::schema::schema_of::<ReadArgs>(),
-            crate::file::tool_api::schema::schema_of::<ReadRequest>(),
-        ] {
-            assert!(
-                schema["properties"].get("file_path").is_none(),
-                "alias 不得出现在模型面 schema: {schema}"
-            );
-            assert_eq!(schema["additionalProperties"], false);
-        }
+        let schema = crate::file::tool_api::schema::schema_of::<ReadArgs>();
+        assert!(
+            schema["properties"].get("file_path").is_none(),
+            "alias 不得出现在模型面 schema: {schema}"
+        );
+        assert_eq!(schema["additionalProperties"], false);
     }
 
     #[test]
@@ -610,15 +517,17 @@ fn out_of_range_start_still_rejects() {
 
 #[test]
 fn read_schema_is_type_generated() {
-
     let schema = crate::file::tool_api::schema::schema_of::<ReadArgs>();
     assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     assert!(
         schema.get("oneOf").is_none(),
         "generated schema must not carry oneOf"
     );
-    assert!(schema["properties"]["requests"].is_object());
     let properties = &schema["properties"];
+    assert!(
+        properties.get("requests").is_none(),
+        "requests batch shape must stay removed from read schema: {properties}"
+    );
     assert_eq!(properties["path"]["type"], serde_json::json!("string"));
     assert_eq!(properties["start_line"]["type"], serde_json::json!("integer"));
     assert_eq!(properties["end_line"]["type"], serde_json::json!("integer"));
@@ -627,32 +536,24 @@ fn read_schema_is_type_generated() {
         properties.get("if_hash").is_none(),
         "zombie if_hash must stay removed from read schema: {properties}"
     );
-    let required: Vec<&serde_json::Value> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().collect())
-        .unwrap_or_default();
-    assert!(required.is_empty(), "糖字段不得进 required：{required:?}");
+    assert_eq!(schema["required"], serde_json::json!(["path"]));
 }
 
 #[test]
-fn read_accepts_stringified_line_ranges_in_both_shapes() {
+fn read_accepts_stringified_line_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("z.txt");
     std::fs::write(&p, "one\ntwo\nthree\n").unwrap();
     let path = p.to_string_lossy().to_string();
 
-    let sugar = exec_read(&json!({"path": path, "start_line": "2", "end_line": "3"}));
-    assert!(sugar.is_success(), "{}", sugar.model_text());
-    let batch = exec_read(&json!({
-        "requests": [{"path": path, "start_line": "2", "end_line": "3"}]
+    let ok = exec_read(&json!({"path": path, "start_line": "2", "end_line": "3"}));
+    assert!(ok.is_success(), "{}", ok.model_text());
+    assert_eq!(ok.model_text(), "L2: two\nL3: three");
+
+    let rejected_batch = exec_read(&json!({
+        "requests": [{"path": path, "start_line": 2, "end_line": 3}]
     }));
-    assert!(batch.is_success(), "{}", batch.model_text());
-    assert_eq!(
-        sugar.model_text(),
-        batch.model_text(),
-        "两条形状必须解析成同一个读取窗口"
-    );
+    assert!(!rejected_batch.is_success(), "requests field must be rejected");
 
     for raw in ["3.5", "abc", "", "-1", "true"] {
         let bad = exec_read(&json!({"path": path, "end_line": raw}));
@@ -788,40 +689,6 @@ fn end_to_end_edit_then_stale_read_is_corrected() {
     assert_eq!(meta["corrected"], serde_json::json!(true));
     assert_eq!(meta["original_lines"], serde_json::json!([5, 5]));
     assert_eq!(meta["line_offset"], serde_json::json!(2));
-}
-
-#[test]
-fn batch_read_respects_shared_budget_and_marks_skipped_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let p1 = dir.path().join("f1.txt");
-    let p2 = dir.path().join("f2.txt");
-    let p3 = dir.path().join("f3.txt");
-    let chunk = (1..=300)
-        .map(|i| format!("row_{i:03}_abcdefghij"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    std::fs::write(&p1, &chunk).unwrap();
-    std::fs::write(&p2, &chunk).unwrap();
-    std::fs::write(&p3, &chunk).unwrap();
-
-    let result = exec_read(&json!({
-        "requests": [
-            { "path": p1.to_string_lossy() },
-            { "path": p2.to_string_lossy() },
-            { "path": p3.to_string_lossy() },
-        ]
-    }));
-    assert!(result.is_success(), "{}", result.model_text());
-    let text = result.model_text();
-    assert!(
-        text.chars().count() <= crate::file::file_shared::READ_MAX_CHARS + 300,
-        "batch body must stay aligned with READ_MAX_CHARS, got {}",
-        text.chars().count()
-    );
-    assert!(text.contains("truncated at line"), "{text}");
-    assert!(text.contains("skipped due to batch budget"), "{text}");
-    assert!(text.contains("f3.txt"), "skipped marker must name f3.txt: {text}");
 }
 
 #[test]

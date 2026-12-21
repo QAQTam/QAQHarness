@@ -39,12 +39,6 @@ pub fn classify_risk(
 fn extract_raw_target_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
 
-    if tool_name == "read"
-        && let Some(requests) = args.get("requests").and_then(|value| value.as_array())
-    {
-        paths.extend(requests.iter().flat_map(paths_from_args));
-    }
-
     paths.extend(paths_from_args(args));
 
     if let Some(s) = args.get("source").and_then(|v| v.as_str()) {
