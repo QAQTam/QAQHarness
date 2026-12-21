@@ -49,11 +49,15 @@ def main() -> int:
         sys.stderr.write("usage: ci-build-progress.py <command> [args...]\n")
         return 2
 
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
     cmd = sys.argv[1:]
     env = os.environ.copy()
     env.setdefault("CARGO_TERM_PROGRESS_WHEN", "always")
     env.setdefault("CARGO_TERM_PROGRESS_WIDTH", "60")
     env.setdefault("CARGO_TERM_COLOR", "always")
+    env.setdefault("CARGO_TERM_UNICODE", "false")
 
     min_interval = float(os.environ.get("CI_PROGRESS_INTERVAL_SEC", "5"))
     min_percent_step = float(os.environ.get("CI_PROGRESS_STEP_PCT", "5"))
@@ -61,6 +65,7 @@ def main() -> int:
     last_emit_time = 0.0
     last_emit_pct = -100.0
     last_progress_line = ""
+    last_printed_progress = ""
     raw_log = tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", errors="replace", suffix=".log", delete=False
     )
@@ -81,7 +86,7 @@ def main() -> int:
 
         for raw, delim in read_records(proc.stderr):
             raw_log.write(raw + (delim if delim else "\n"))
-            clean = strip_ansi(raw).strip()
+            clean = strip_ansi(raw).strip().replace("\u2026", "...")
             if not clean:
                 continue
 
@@ -96,9 +101,11 @@ def main() -> int:
                     or (pct - last_emit_pct) >= min_percent_step
                     or (now - last_emit_time) >= min_interval
                 ):
-                    print(f"[progress] {clean} ({pct:.0f}%)", flush=True)
+                    sys.stderr.write(f"[progress] {clean} ({pct:.0f}%)\n")
+                    sys.stderr.flush()
                     last_emit_time = now
                     last_emit_pct = pct
+                    last_printed_progress = clean
                 continue
 
             if NOISE_RE.match(clean):
@@ -110,8 +117,9 @@ def main() -> int:
         rc = proc.wait()
         raw_log.close()
 
-        if last_progress_line and rc == 0:
-            print(f"[progress] {last_progress_line} (done)", flush=True)
+        if last_progress_line and rc == 0 and last_progress_line != last_printed_progress:
+            sys.stderr.write(f"[progress] {last_progress_line} (done)\n")
+            sys.stderr.flush()
 
         if rc != 0:
             sys.stderr.write(
