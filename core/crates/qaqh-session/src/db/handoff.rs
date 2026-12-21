@@ -96,6 +96,12 @@ pub fn create_handoff_successor(
     }
     super::sessions::create_session(&tx, successor)?;
     set_handoff_from(&tx, &successor.session_id, from_session)?;
+    if let Some((items, state)) = super::todos::load(&tx, from_session)?
+        && !items.is_empty()
+        && !state.archived
+    {
+        super::todos::save(&tx, &successor.session_id, &items, &state)?;
+    }
     let advanced_member = if let Some(mut member) =
         super::team::member_by_head_session(&tx, from_session)?
     {

@@ -292,7 +292,7 @@ impl AsyncTool for TodoWriteTool {
         spec_of(
             "todo_write",
             ToolDomain::Todo,
-            "Replace full todo plan (full-replace): `- [ ]|~|x|- title`. Titles are identities.",
+            "Replace full todo plan (full-replace): `- [ ]|~|x|- title`. Assigns IDs 01-99.",
             ToolCategory::Write,
             ToolRisk::Write,
             SESSION_MUTATING,
@@ -336,7 +336,7 @@ impl AsyncTool for TodoUpdateTool {
         spec_of(
             "todo_update",
             ToolDomain::Todo,
-            "Update one todo item status by title.",
+            "Update one todo item status by numeric id (1-99).",
             ToolCategory::Write,
             ToolRisk::Write,
             SESSION_MUTATING,

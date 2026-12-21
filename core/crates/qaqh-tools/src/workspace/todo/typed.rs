@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::host::TodoHost;
 use super::model::{TodoItem, TodoStatus};
-use super::parse::{parse_todo_text, render_todo_text};
+use super::parse::{format_todo_id, parse_todo_text, render_todo_with_ids};
 use super::store::{count_status, normalize_current_id, status_name};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -107,8 +107,9 @@ pub struct TodoWriteArgs {
 #[serde(deny_unknown_fields)]
 
 pub struct TodoUpdateArgs {
-    /// Exact title of the target todo item.
-    pub title: String,
+    /// Item id (1-99; e.g. 1 for 01).
+    #[schemars(range(min = 1, max = 99))]
+    pub id: u8,
     /// pending | in_progress | completed | cancelled.
     pub status: TodoStatusArg,
     /// Required when completed.
@@ -276,30 +277,30 @@ pub fn todo_update_for_typed(
         crate::workspace::json_err_string(
             "invalid_input",
             format!("invalid todo_update args: {error}"),
-            "Use {\"title\", \"status\", \"evidence?\"}.",
+            "Use {\"id\": 1..99, \"status\", \"evidence?\"}.",
         )
     })?;
 
-    let title = args.title.trim().to_string();
-    if title.is_empty() {
+    if !(1..=99).contains(&args.id) {
         return Err(crate::workspace::json_err_string(
             "invalid_input",
-            "title is required",
-            "Titles are identities — use the exact title from the list.",
+            format!("todo id {} out of range", args.id),
+            "Item id must be between 1 and 99 (01-99).",
         ));
     }
+    let target_id = format_todo_id(args.id);
     if session_id.is_empty() {
         return Err("no active session".into());
     }
     let value = host.mutate_todo(
         session_id,
         Box::new(move |store| {
-            let Some(index) = store.items.iter().position(|item| item.title == title) else {
-                let available = render_todo_text(store);
+            let Some(index) = store.items.iter().position(|item| item.id == target_id) else {
+                let available = render_todo_with_ids(store);
                 return Err(crate::workspace::json_err_string(
                     "not_found",
-                    format!("no todo titled `{title}`"),
-                    format!("Exact titles only. Current list:\n{available}"),
+                    format!("no todo with id `{target_id}`"),
+                    format!("Current list:\n{available}"),
                 ));
             };
             store.items[index].status = TodoStatus::from(args.status);
@@ -317,7 +318,7 @@ pub fn todo_update_for_typed(
             let status_name = status_name(&store.items[index].status);
             let output = TodoUpdateOutput {
                 item: Some(TodoItemView::from(&store.items[index])),
-                message: format!("Todo `{title}` is now {status_name}."),
+                message: format!("Todo `{target_id}` is now {status_name}."),
                 items: store.items.iter().map(TodoItemView::from).collect(),
             };
             serde_json::to_value(&output).map_err(|error| format!("todo_update: {error}"))

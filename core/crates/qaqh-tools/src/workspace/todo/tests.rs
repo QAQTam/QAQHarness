@@ -46,14 +46,14 @@ fn write_list(host: &super::host::MemoryTodoHost, session_id: &str, text: &str) 
         .unwrap_or_else(|error| panic!("todo_write 不得失败: {error}"))
 }
 
-fn update_title(
+fn update_id(
     host: &super::host::MemoryTodoHost,
     session_id: &str,
-    title: &str,
+    id: u8,
     status: &str,
 ) -> serde_json::Value {
-    typed_update(host, session_id, serde_json::json!({ "title": title, "status": status }))
-        .unwrap_or_else(|error| panic!("todo_update {title}→{status} 不得失败: {error}"))
+    typed_update(host, session_id, serde_json::json!({ "id": id, "status": status }))
+        .unwrap_or_else(|error| panic!("todo_update {id}→{status} 不得失败: {error}"))
 }
 
 fn parse_tool_result(text: &str) -> serde_json::Value {
@@ -79,17 +79,20 @@ fn write_parses_the_full_text_block() {
         assert_eq!(items[2]["status"], "completed");
         assert_eq!(items[2]["evidence"], "verified");
 
-        assert_eq!(items[0]["id"], "alpha");
+        assert_eq!(items[0]["id"], "01");
+        assert_eq!(items[1]["id"], "02");
+        assert_eq!(items[2]["id"], "03");
     });
 }
 
 #[test]
-fn write_rejects_duplicate_titles() {
+fn write_allows_duplicate_titles_with_distinct_ids() {
     with_isolated_todo(|host, session_id| {
-        assert!(
-            typed_write(host, session_id, serde_json::json!({"list": "- [ ] same\n- [x] same"})).is_err(),
-            "重复标题必须拒绝"
-        );
+        let out = write_list(host, session_id, "- [ ] same\n- [x] same");
+        let items = out["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], "01");
+        assert_eq!(items[1]["id"], "02");
     });
 }
 
@@ -113,6 +116,8 @@ fn write_rebuild_replaces_instead_of_appending() {
         let store = load_todo_for(&**host, session_id).unwrap();
         assert_eq!(titles(&store), ["a", "c"], "未引用的 b 随覆写消失");
         assert_eq!(store.items[0].status, TodoStatus::Completed);
+        assert_eq!(store.items[0].id, "01", "全量覆写必须重置 ID 为 01..N");
+        assert_eq!(store.items[1].id, "02");
     });
 }
 
@@ -131,7 +136,7 @@ fn parallel_in_progress_is_allowed() {
             "允许多个 todo 同时处于正在工作阶段"
         );
 
-        assert_eq!(store.current_id.as_deref(), Some("a"));
+        assert_eq!(store.current_id.as_deref(), Some("01"));
     });
 }
 
@@ -139,7 +144,8 @@ fn parallel_in_progress_is_allowed() {
 fn update_output_carries_full_items() {
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [~] a\n- [ ] b");
-        let after = update_title(host, session_id, "a", "completed");
+        let after = update_id(host, session_id, 1, "completed");
+        assert_eq!(after["item"]["id"], "01");
         assert_eq!(after["item"]["status"], "completed");
         let items = after["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
@@ -149,25 +155,21 @@ fn update_output_carries_full_items() {
 }
 
 #[test]
-fn update_unknown_title_lists_the_current_list() {
+fn update_unknown_id_lists_the_current_list() {
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [ ] real-task");
         let error = typed_update(host, session_id, serde_json::json!({
-            "title": "real task", "status": "completed"
+            "id": 9, "status": "completed"
         }))
-        .expect_err("近似标题必须 not_found");
+        .expect_err("不存在的 id 必须 not_found");
         assert_eq!(error["code"], "not_found");
 
+        let message = error["message"].as_str().unwrap_or_default();
+        let hint = error["hint"].as_str().unwrap_or_default();
+        assert!(message.contains("09"), "错误消息必须包含目标 id: {error:?}");
         assert!(
-            error["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("real-task")
-                || error["hint"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("real-task"),
-            "错误面必须列出可用标题: {error:?}"
+            hint.contains("01") && hint.contains("real-task"),
+            "错误提示必须列出带 id 的当前清单: {error:?}"
         );
     });
 }
@@ -199,8 +201,8 @@ fn meta_snapshot_compact_line_names_the_active_task() {
 fn meta_snapshot_all_done_notifies_once() {
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [~] a\n- [ ] b");
-        update_title(host, session_id, "a", "completed");
-        update_title(host, session_id, "b", "cancelled");
+        update_id(host, session_id, 1, "completed");
+        update_id(host, session_id, 2, "cancelled");
 
         let cleared = todo_meta_snapshot(&**host, session_id).expect("全 done 必须回一次 cleared");
         assert!(cleared.contains("all tasks done"), "{cleared}");
@@ -238,10 +240,13 @@ fn typed_entries_reject_cross_fields() {
         );
         assert!(typed_write(host, session_id, serde_json::json!({"title": "t"})).is_err());
 
-        assert!(typed_update(host, session_id, serde_json::json!({"ids": ["x"], "status": "pending"})).is_err());
-        assert!(typed_update(host, session_id, serde_json::json!({"id": "x", "status": "pending"})).is_err());
+        assert!(typed_update(host, session_id, serde_json::json!({"ids": [1], "status": "pending"})).is_err());
+        assert!(typed_update(host, session_id, serde_json::json!({"title": "x", "status": "pending"})).is_err());
+        assert!(typed_update(host, session_id, serde_json::json!({"id": "01", "status": "pending"})).is_err());
+        assert!(typed_update(host, session_id, serde_json::json!({"id": 0, "status": "pending"})).is_err());
+        assert!(typed_update(host, session_id, serde_json::json!({"id": 100, "status": "pending"})).is_err());
         assert!(
-            typed_update(host, session_id, serde_json::json!({"updates": [{"title": "x", "status": "pending"}]}))
+            typed_update(host, session_id, serde_json::json!({"updates": [{"id": 1, "status": "pending"}]}))
                 .is_err()
         );
     });
@@ -275,7 +280,7 @@ fn session_parameterized_set_and_list_hit_explicit_session() {
         let set = parse(&todo_set_for(
             &**host,
             session_id,
-            &serde_json::json!({"title": "工具路径建项", "status": "completed", "evidence": "via CLI"}),
+            &serde_json::json!({"id": 1, "status": "completed", "evidence": "via CLI"}),
         ));
         assert_eq!(set["item"]["status"], "completed");
         let listed = parse(&super::actions::todo_list_for(
@@ -293,11 +298,11 @@ fn set_status_never_erases_metadata() {
     with_isolated_todo(|host, session_id| {
         write_list(host, session_id, "- [ ] Keep me | Keep this too");
         typed_update(host, session_id, serde_json::json!({
-            "title": "Keep me", "status": "in_progress"
+            "id": 1, "status": "in_progress"
         }))
         .unwrap();
         typed_update(host, session_id, serde_json::json!({
-            "title": "Keep me", "status": "completed", "evidence": "verified"
+            "id": 1, "status": "completed", "evidence": "verified"
         }))
         .unwrap();
         let store = load_todo_for(&**host, session_id).unwrap();
@@ -305,43 +310,19 @@ fn set_status_never_erases_metadata() {
         assert_eq!(store.items[0].description, "Keep this too");
         assert_eq!(store.items[0].evidence.as_deref(), Some("verified"));
         assert_eq!(store.items[0].status, TodoStatus::Completed);
+        assert_eq!(store.items[0].id, "01");
     });
 }
 
 #[test]
-fn legacy_t_id_store_still_loads() {
-
+fn update_by_id_keeps_duplicate_titles_isolated() {
     with_isolated_todo(|host, session_id| {
-        let legacy = TodoStore {
-            items: vec![
-                super::model::TodoItem {
-                    id: "T1".to_string(),
-                    title: "legacy-a".to_string(),
-                    description: String::new(),
-                    status: TodoStatus::Pending,
-                    evidence: None,
-                },
-                super::model::TodoItem {
-                    id: "T2".to_string(),
-                    title: "legacy-b".to_string(),
-                    description: String::new(),
-                    status: TodoStatus::Pending,
-                    evidence: None,
-                },
-            ],
-            mode: Default::default(),
-            current_id: None,
-            auto_turns: 0,
-            max_auto_turns: 24,
-            archived: false,
-            cleared_notified: false,
-        };
-        super::host::TodoHost::save_todo(&**host, session_id, &legacy).expect("seed legacy store");
-        update_title(host, session_id, "legacy-a", "in_progress");
+        write_list(host, session_id, "- [ ] dup\n- [ ] dup");
+        update_id(host, session_id, 2, "in_progress");
         let store = load_todo_for(&**host, session_id).unwrap();
-        assert_eq!(store.items[0].status, TodoStatus::InProgress);
-        assert_eq!(titles(&store), ["legacy-a", "legacy-b"]);
-        assert_eq!(store.items[0].id, "T1", "id 必须原样保留");
+        assert_eq!(store.items[0].status, TodoStatus::Pending);
+        assert_eq!(store.items[1].status, TodoStatus::InProgress);
+        assert_eq!(store.current_id.as_deref(), Some("02"));
     });
 }
 
@@ -356,12 +337,12 @@ fn concurrent_updates_all_take_effect() {
                 let sid = session_id.clone();
                 let host = std::sync::Arc::clone(host);
                 std::thread::spawn(move || {
-                    let title = format!("t{}", (worker % 4) + 1);
+                    let id = (worker % 4) + 1;
                     let status = if worker < 4 { "completed" } else { "cancelled" };
                     super::typed::todo_update_for_typed(
                         &*host,
                         &sid,
-                        &serde_json::json!({ "title": title, "status": status }),
+                        &serde_json::json!({ "id": id, "status": status }),
                     )
                 })
             })

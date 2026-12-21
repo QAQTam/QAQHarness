@@ -394,9 +394,9 @@ pub enum TodoStatus {
 /// 待办事项视图。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoItemView {
-    /// 事项 id。
+    /// 事项 id（01-99 零填充序号）。
     pub id: String,
-    /// 标题（身份标识，同名即同一件事）。
+    /// 标题。
     pub title: String,
     /// 补充说明。
     pub description: String,

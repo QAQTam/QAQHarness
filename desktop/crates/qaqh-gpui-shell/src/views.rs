@@ -22,7 +22,7 @@ use qaqh_gpui_kit::primitives::{
     nav_pill, section_card, segmented_button, setting_row, step_button,
 };
 use qaqh_gpui_kit::settings::{self, Density, MotionLevel, TerminalScheme};
-use qaqh_gpui_kit::theme::{ActiveTheme, Palette, ThemeMode, ThemePreset};
+use qaqh_gpui_kit::theme::{ActiveTheme, Palette, ThemeMode};
 use qaqh_gpui_session::store::{SessionRow, SettingsEditor};
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState};
 
@@ -414,20 +414,252 @@ pub(crate) fn settings_page(
         })
         .collect();
 
-        let preset_buttons: Vec<AnyElement> = [ThemePreset::WarmPaper, ThemePreset::PureStudio]
-            .into_iter()
-            .map(|preset| {
-                segmented_item(
-                    format!("preset-{preset:?}"),
-                    preset.label(),
-                    appearance.theme_preset == preset,
-                    &t,
-                    cx.listener(move |_, _, _, cx| {
-                        settings::update(cx, |content| content.appearance.theme_preset = preset);
-                    }),
-                )
+        let active_theme_id = appearance.effective_theme_id();
+        let eff_appearance = cx.effective_appearance();
+        let theme_cards: Vec<AnyElement> = cx
+            .theme_registry()
+            .all()
+            .iter()
+            .map(|def| {
+                let id = def.id.clone();
+                let name = def.name.clone();
+                let has_layers = def.background.has_layers();
+                let is_builtin = def.builtin;
+                let selected = id == active_theme_id;
+                let swatches = def.swatches(eff_appearance);
+                let legacy_preset = def.legacy_preset;
+                let default_opacity = def.background.default_opacity;
+                let default_blur = def.background.default_blur_px;
+                let default_scrim = def.background.default_scrim;
+
+                let swatch_row = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(swatches.into_iter().map(|color| {
+                        div()
+                            .size(px(10.))
+                            .rounded_full()
+                            .bg(color)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                    }));
+
+                let badge_text = if !is_builtin {
+                    Some("自定义")
+                } else if has_layers {
+                    Some("贴图")
+                } else {
+                    None
+                };
+
+                div()
+                    .id(SharedString::from(format!("theme-pack-{id}")))
+                    .px_2p5()
+                    .py_2()
+                    .rounded(px(RADIUS_CONTROL))
+                    .border_1()
+                    .border_color(if selected { t.accent } else { t.border_subtle })
+                    .bg(if selected { t.selected } else { t.surface_subtle })
+                    .hover(|s| s.bg(t.card_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .min_w(px(124.))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let id = id.clone();
+                        settings::update(cx, |content| {
+                            content.appearance.theme_id = id.clone();
+                            if let Some(preset) = legacy_preset {
+                                content.appearance.theme_preset = preset;
+                            }
+                            if has_layers {
+                                content.appearance.background_opacity = default_opacity;
+                                content.appearance.background_blur = default_blur;
+                                content.appearance.background_scrim = default_scrim;
+                            }
+                        });
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(t.text)
+                                    .child(SharedString::from(name)),
+                            )
+                            .children(badge_text.map(|badge| {
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(6.))
+                                    .bg(t.accent_soft)
+                                    .text_xs()
+                                    .text_color(t.dim)
+                                    .child(badge)
+                            })),
+                    )
+                    .child(swatch_row)
+                    .into_any_element()
             })
             .collect();
+
+        let reload_themes_btn = button(
+            cx,
+            BtnKind::Ghost,
+            "reload-theme-packs",
+            "重扫外部主题",
+            &t,
+            cx.listener(|_, _, window, cx| {
+                qaqh_gpui_kit::theme::reload_themes(cx);
+                let count = cx.theme_registry().all().len();
+                window.push_notification(
+                    gpui_kit::component::notification::Notification::success(format!(
+                        "已载入 {count} 套主题"
+                    )),
+                    cx,
+                );
+            }),
+        );
+
+        let theme_picker = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .children(theme_cards),
+            )
+            .child(reload_themes_btn);
+
+        let bg_opacity_display =
+            SharedString::from(format!("{:.0}%", appearance.background_opacity * 100.0));
+        let bg_opacity_stepper = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(step_button(
+                "bg-opacity-minus",
+                IconName::Minus,
+                &t,
+                cx.listener(|_, _, _, cx| {
+                    settings::update(cx, |content| {
+                        content.appearance.background_opacity =
+                            ((content.appearance.background_opacity - 0.10) * 100.0).round()
+                                / 100.0;
+                    });
+                }),
+            ))
+            .child(
+                div()
+                    .min_w(px(48.))
+                    .text_center()
+                    .text_xs()
+                    .text_color(t.text)
+                    .child(bg_opacity_display),
+            )
+            .child(step_button(
+                "bg-opacity-plus",
+                IconName::Plus,
+                &t,
+                cx.listener(|_, _, _, cx| {
+                    settings::update(cx, |content| {
+                        content.appearance.background_opacity =
+                            ((content.appearance.background_opacity + 0.10) * 100.0).round()
+                                / 100.0;
+                    });
+                }),
+            ));
+
+        let bg_blur_display = SharedString::from(format!("{:.0} px", appearance.background_blur));
+        let bg_blur_stepper = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(step_button(
+                "bg-blur-minus",
+                IconName::Minus,
+                &t,
+                cx.listener(|_, _, _, cx| {
+                    settings::update(cx, |content| {
+                        content.appearance.background_blur =
+                            (content.appearance.background_blur - 2.0).max(0.0);
+                    });
+                }),
+            ))
+            .child(
+                div()
+                    .min_w(px(48.))
+                    .text_center()
+                    .text_xs()
+                    .text_color(t.text)
+                    .child(bg_blur_display),
+            )
+            .child(step_button(
+                "bg-blur-plus",
+                IconName::Plus,
+                &t,
+                cx.listener(|_, _, _, cx| {
+                    settings::update(cx, |content| {
+                        content.appearance.background_blur =
+                            (content.appearance.background_blur + 2.0).min(36.0);
+                    });
+                }),
+            ));
+
+        let bg_scrim_display =
+            SharedString::from(format!("{:.0}%", appearance.background_scrim * 100.0));
+        let bg_scrim_stepper = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(step_button(
+                "bg-scrim-minus",
+                IconName::Minus,
+                &t,
+                cx.listener(|_, _, _, cx| {
+                    settings::update(cx, |content| {
+                        content.appearance.background_scrim =
+                            ((content.appearance.background_scrim - 0.04) * 100.0).round()
+                                / 100.0;
+                    });
+                }),
+            ))
+            .child(
+                div()
+                    .min_w(px(48.))
+                    .text_center()
+                    .text_xs()
+                    .text_color(t.text)
+                    .child(bg_scrim_display),
+            )
+            .child(step_button(
+                "bg-scrim-plus",
+                IconName::Plus,
+                &t,
+                cx.listener(|_, _, _, cx| {
+                    settings::update(cx, |content| {
+                        content.appearance.background_scrim =
+                            ((content.appearance.background_scrim + 0.04) * 100.0).round()
+                                / 100.0;
+                    });
+                }),
+            ));
 
         let motion_buttons: Vec<AnyElement> = [
             MotionLevel::Full,
@@ -698,13 +930,16 @@ pub(crate) fn settings_page(
             .flex()
             .flex_col()
             .gap_5()
-            .child(section_card(
-                "外观与材质",
-                vec![
+            .child({
+                let themes_hint = format!(
+                    "支持自定义主题目录：{}",
+                    qaqh_gpui_kit::theme_pack::themes_dir().display()
+                );
+                let mut appearance_rows = vec![
                     setting_row(
-                        "界面风格",
-                        "",
-                        segmented_strip(preset_buttons, &t).into_any_element(),
+                        "主题包",
+                        &themes_hint,
+                        theme_picker.into_any_element(),
                         &t,
                     ),
                     setting_row(
@@ -713,6 +948,28 @@ pub(crate) fn settings_page(
                         segmented_strip(theme_buttons, &t).into_any_element(),
                         &t,
                     ),
+                ];
+                if cx.active_theme().background.has_layers() {
+                    appearance_rows.push(setting_row(
+                        "背景贴图强度",
+                        "调节 SVG/PNG 分层贴图可见度",
+                        bg_opacity_stepper.into_any_element(),
+                        &t,
+                    ));
+                    appearance_rows.push(setting_row(
+                        "背景模糊度",
+                        "离屏预模糊半径（不影响渲染帧率）",
+                        bg_blur_stepper.into_any_element(),
+                        &t,
+                    ));
+                    appearance_rows.push(setting_row(
+                        "文字保护遮罩",
+                        "越高正文对比度越清晰",
+                        bg_scrim_stepper.into_any_element(),
+                        &t,
+                    ));
+                }
+                appearance_rows.extend([
                     setting_row(
                         "界面动效",
                         "",
@@ -731,9 +988,9 @@ pub(crate) fn settings_page(
                         segmented_strip(terminal_buttons, &t).into_any_element(),
                         &t,
                     ),
-                ],
-                &t,
-            ))
+                ]);
+                section_card("外观与材质", appearance_rows, &t)
+            })
             .child(section_card(
                 "阅读与排版",
                 vec![

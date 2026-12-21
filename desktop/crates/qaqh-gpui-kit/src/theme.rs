@@ -52,14 +52,6 @@ impl ThemeMode {
             Self::Dark => "暗色",
         }
     }
-
-    fn resolve(self, system: Appearance, preset: ThemePreset) -> Palette {
-        match self {
-            Self::System => Palette::for_appearance(system, preset),
-            Self::Light => Palette::light(preset),
-            Self::Dark => Palette::dark(preset),
-        }
-    }
 }
 
 /// 外观风格预设:WarmPaper(默认,暖米白纸感舞台) / PureStudio(纯白极简舞台)。
@@ -311,22 +303,53 @@ impl Palette {
 
 struct ThemeState {
     appearance: Appearance,
-    preset: ThemePreset,
+    registry: crate::theme_pack::ThemeRegistry,
+    active_theme_id: String,
     palette: Palette,
 }
 
 impl Global for ThemeState {}
 
+fn effective_appearance(mode: ThemeMode, system: Appearance) -> Appearance {
+    match mode {
+        ThemeMode::System => system,
+        ThemeMode::Light => Appearance::Light,
+        ThemeMode::Dark => Appearance::Dark,
+    }
+}
+
+/// 依据注册表、外观模式与文字保护遮罩计算最终生效色板。
+/// 当主题包含背景贴图层且贴图强度 > 0 时,自动按 `background_scrim` 调制 `stage`/`chrome` 透明度,
+/// 让分层 SVG/PNG 柔和透出且不伤正文可读性;无贴图主题保持 `stage` 100% 不透明。
+fn resolve_palette_for_settings(
+    registry: &crate::theme_pack::ThemeRegistry,
+    system: Appearance,
+    settings: &crate::settings::AppearanceContent,
+) -> (String, Palette) {
+    let theme_id = settings.effective_theme_id();
+    let def = registry.resolve(&theme_id);
+    let eff_app = effective_appearance(settings.theme_mode, system);
+    let mut palette = def.resolve_palette(eff_app);
+    if def.background.has_layers() && settings.background_opacity > 0.005 {
+        let scrim = settings.background_scrim.clamp(0.55, 1.0);
+        palette.stage.a = scrim;
+        palette.chrome.a = (scrim - 0.16).clamp(0.38, 0.90);
+    }
+    (def.id.clone(), palette)
+}
+
 /// 启动初始化(须在 settings::init 与 gpui_kit::init 之后)。
 pub fn init(cx: &mut App) {
     let appearance = Appearance::from(cx.window_appearance());
-    let app_settings = &crate::settings::get(cx).appearance;
-    let mode = app_settings.theme_mode;
-    let preset = app_settings.theme_preset;
+    let app_settings = crate::settings::get(cx).appearance.clone();
+    let registry = crate::theme_pack::ThemeRegistry::load_default();
+    let (active_theme_id, palette) =
+        resolve_palette_for_settings(&registry, appearance, &app_settings);
     cx.set_global(ThemeState {
         appearance,
-        preset,
-        palette: mode.resolve(appearance, preset),
+        registry,
+        active_theme_id,
+        palette,
     });
     crate::fonts::init(cx);
     sync_component_theme(cx);
@@ -334,16 +357,40 @@ pub fn init(cx: &mut App) {
 
 /// 设置的 theme_mode 变化时重选色板并刷新窗口。
 pub fn apply_mode(mode: ThemeMode, cx: &mut App) {
-    let preset = crate::settings::get(cx).appearance.theme_preset;
-    apply_appearance(mode, preset, cx);
+    let mut appearance_settings = crate::settings::get(cx).appearance.clone();
+    appearance_settings.theme_mode = mode;
+    apply_settings(&appearance_settings, cx);
 }
 
-/// 主题模式或风格预设变化时统一重算色板、同步组件库与动效偏好并刷新窗口。
+/// 兼容入口:主题模式或风格预设变化时统一重算色板。
 pub fn apply_appearance(mode: ThemeMode, preset: ThemePreset, cx: &mut App) {
-    let appearance = cx.global::<ThemeState>().appearance;
-    let palette = mode.resolve(appearance, preset);
+    let mut appearance_settings = crate::settings::get(cx).appearance.clone();
+    appearance_settings.theme_mode = mode;
+    appearance_settings.theme_preset = preset;
+    apply_settings(&appearance_settings, cx);
+}
+
+/// 外观设置变化时统一重算色板、同步组件库与动效偏好并刷新窗口。
+pub fn apply_settings(appearance_settings: &crate::settings::AppearanceContent, cx: &mut App) {
     let state = cx.global_mut::<ThemeState>();
-    state.preset = preset;
+    let (active_theme_id, palette) =
+        resolve_palette_for_settings(&state.registry, state.appearance, appearance_settings);
+    state.active_theme_id = active_theme_id;
+    state.palette = palette;
+    sync_component_theme(cx);
+    cx.refresh_windows();
+}
+
+/// 重扫本地外部主题目录并清空离屏贴图缓存。
+pub fn reload_themes(cx: &mut App) {
+    crate::backdrop::clear_cache();
+    let appearance_settings = crate::settings::get(cx).appearance.clone();
+    let registry = crate::theme_pack::ThemeRegistry::load_default();
+    let state = cx.global_mut::<ThemeState>();
+    state.registry = registry;
+    let (active_theme_id, palette) =
+        resolve_palette_for_settings(&state.registry, state.appearance, &appearance_settings);
+    state.active_theme_id = active_theme_id;
     state.palette = palette;
     sync_component_theme(cx);
     cx.refresh_windows();
@@ -351,15 +398,13 @@ pub fn apply_appearance(mode: ThemeMode, preset: ThemePreset, cx: &mut App) {
 
 /// 系统外观变化:更新快照;设置模式为 System 时重选色板。
 pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App) {
-    let app_settings = &crate::settings::get(cx).appearance;
-    let mode = app_settings.theme_mode;
-    let preset = app_settings.theme_preset;
+    let app_settings = crate::settings::get(cx).appearance.clone();
     let state = cx.global_mut::<ThemeState>();
     state.appearance = appearance.into();
-    state.preset = preset;
-    if mode == ThemeMode::System {
-        state.palette = Palette::for_appearance(state.appearance, preset);
-    }
+    let (active_theme_id, palette) =
+        resolve_palette_for_settings(&state.registry, state.appearance, &app_settings);
+    state.active_theme_id = active_theme_id;
+    state.palette = palette;
     sync_component_theme(cx);
     cx.refresh_windows();
 }
@@ -463,6 +508,9 @@ pub trait ActiveTheme {
     fn colors(&self) -> &Palette;
     fn theme_mode(&self) -> ThemeMode;
     fn theme_preset(&self) -> ThemePreset;
+    fn active_theme(&self) -> &crate::theme_pack::ThemeDefinition;
+    fn theme_registry(&self) -> &crate::theme_pack::ThemeRegistry;
+    fn effective_appearance(&self) -> Appearance;
 }
 
 impl ActiveTheme for App {
@@ -476,6 +524,21 @@ impl ActiveTheme for App {
 
     fn theme_preset(&self) -> ThemePreset {
         crate::settings::get(self).appearance.theme_preset
+    }
+
+    fn active_theme(&self) -> &crate::theme_pack::ThemeDefinition {
+        let state = self.global::<ThemeState>();
+        state.registry.resolve(&state.active_theme_id)
+    }
+
+    fn theme_registry(&self) -> &crate::theme_pack::ThemeRegistry {
+        &self.global::<ThemeState>().registry
+    }
+
+    fn effective_appearance(&self) -> Appearance {
+        let state = self.global::<ThemeState>();
+        let mode = crate::settings::get(self).appearance.theme_mode;
+        effective_appearance(mode, state.appearance)
     }
 }
 
@@ -571,5 +634,39 @@ pub fn terminal_palette(
             selection_bg: hsla(0.58, 0.72, 0.50, 0.20),
             ansi16: ANSI16_LIGHT_READABLE,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::AppearanceContent;
+    use crate::theme_pack::{BUILTIN_CHRISTMAS_HEARTH, BUILTIN_WARM_PAPER, ThemeRegistry};
+
+    #[test]
+    fn scrim_modulates_layered_theme_without_affecting_plain_presets() {
+        let reg = ThemeRegistry::default();
+
+        // 无贴图主题保持 stage 完全不透明
+        let plain = AppearanceContent {
+            theme_id: BUILTIN_WARM_PAPER.to_owned(),
+            background_scrim: 0.80,
+            ..AppearanceContent::default()
+        };
+        let (id, p_plain) = resolve_palette_for_settings(&reg, Appearance::Dark, &plain);
+        assert_eq!(id, BUILTIN_WARM_PAPER);
+        assert!((p_plain.stage.a - 1.0).abs() < 0.001);
+
+        // 圣诞分层贴图主题按 scrim 调制 stage 与 chrome 透明度,保护正文可读性
+        let xmas = AppearanceContent {
+            theme_id: BUILTIN_CHRISTMAS_HEARTH.to_owned(),
+            background_opacity: 0.65,
+            background_scrim: 0.84,
+            ..AppearanceContent::default()
+        };
+        let (id, p_xmas) = resolve_palette_for_settings(&reg, Appearance::Dark, &xmas);
+        assert_eq!(id, BUILTIN_CHRISTMAS_HEARTH);
+        assert!((p_xmas.stage.a - 0.84).abs() < 0.001);
+        assert!(p_xmas.chrome.a < p_xmas.stage.a);
     }
 }

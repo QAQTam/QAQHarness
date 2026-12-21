@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800">
+  <defs>
+    <radialGradient id="hearthGlow" cx="82%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#E6B96E" stop-opacity="0.42"/>
+      <stop offset="45%" stop-color="#B96B3A" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#141917" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pineDepth" cx="16%" cy="84%" r="60%">
+      <stop offset="0%" stop-color="#225B47" stop-opacity="0.44"/>
+      <stop offset="55%" stop-color="#16392D" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#141917" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="berrySpark" cx="68%" cy="76%" r="36%">
+      <stop offset="0%" stop-color="#A6343F" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#141917" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="800" fill="url(#hearthGlow)"/>
+  <rect width="1280" height="800" fill="url(#pineDepth)"/>
+  <rect width="1280" height="800" fill="url(#berrySpark)"/>
+  <circle cx="1040" cy="150" r="90" fill="#F2D091" fill-opacity="0.16"/>
+  <circle cx="960" cy="240" r="46" fill="#E6B96E" fill-opacity="0.14"/>
+  <circle cx="210" cy="640" r="110" fill="#2D745B" fill-opacity="0.18"/>
+</svg>

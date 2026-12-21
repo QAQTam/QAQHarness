@@ -22,8 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_SETFOREGROUND, MB_TOPMOST, MB_YESNOCANCEL, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
-    WINDOW_STYLE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WINDOW_STYLE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WM_USER,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW,
 };
 use windows_core::{HSTRING, PCWSTR};
 
@@ -267,7 +267,8 @@ unsafe extern "system" fn tray_wnd_proc(
         if msg == WM_TRAY_CALLBACK {
             let event = (lparam.0 as u32) & 0xFFFF;
             match event {
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_SELECT | NIN_KEYSELECT => {
+                // NOTIFYICON_VERSION_4 下单击左键会同时发送 WM_LBUTTONUP 和 NIN_SELECT；只监听 NIN_SELECT 避免连发两次 ShowWindow。
+                WM_LBUTTONDBLCLK | NIN_SELECT | NIN_KEYSELECT => {
                     let _ = state.sender.unbounded_send(TrayCommand::ShowWindow);
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => {

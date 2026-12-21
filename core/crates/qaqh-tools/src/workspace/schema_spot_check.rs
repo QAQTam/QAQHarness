@@ -197,8 +197,8 @@ mod schema_spot_check {
         );
         let tu = params("todo_update");
         assert!(
-            tu["title"].is_object() && tu["status"].is_object(),
-            "todo_update title/status missing: {tu}"
+            tu["id"].is_object() && tu["status"].is_object(),
+            "todo_update id/status missing: {tu}"
         );
 
         let _ = by_name("skill_list");

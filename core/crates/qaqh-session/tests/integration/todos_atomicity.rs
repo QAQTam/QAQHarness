@@ -73,3 +73,108 @@ fn failing_closure_rolls_back_without_touching_stored_list() {
     assert_eq!(items.len(), 1, "rollback lost or kept the wrong rows");
     assert_eq!(items[0].todo_id, "keep");
 }
+
+fn new_session(session_id: &str) -> qaqh_session::db::sessions::NewSession {
+    qaqh_session::db::sessions::NewSession {
+        session_id: session_id.to_string(),
+        parent_session_id: None,
+        title: session_id.to_string(),
+        title_source: None,
+        cwd: None,
+        model: None,
+        tool_mode: None,
+        model_selection: None,
+        custom_tools: None,
+        frozen_annotation: None,
+        ephemeral: false,
+        backend_kind: "native".into(),
+        acp_agent_id: None,
+    }
+}
+
+#[test]
+fn handoff_successor_inherits_full_unarchived_todos_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Db::open(dir.path().join("qaqh.db")).expect("open db");
+
+    db.write_blocking(|conn| {
+        qaqh_session::db::sessions::create_session(conn, &new_session("root-open"))?;
+        qaqh_session::db::todos::save(
+            conn,
+            "root-open",
+            &[
+                todos::TodoRow {
+                    todo_id: "01".into(),
+                    title: "done step".into(),
+                    description: "already finished".into(),
+                    status: "completed".into(),
+                    evidence: Some("ok".into()),
+                },
+                todos::TodoRow {
+                    todo_id: "02".into(),
+                    title: "active step".into(),
+                    description: String::new(),
+                    status: "in_progress".into(),
+                    evidence: None,
+                },
+            ],
+            &todos::TodoStateRow {
+                current_id: Some("02".into()),
+                archived: false,
+                ..Default::default()
+            },
+        )?;
+        let outcome = qaqh_session::db::handoff::create_handoff_successor(
+            conn,
+            &new_session("succ-open"),
+            "root-open",
+            "root-open",
+        )?;
+        assert!(outcome.is_some());
+
+        qaqh_session::db::sessions::create_session(conn, &new_session("root-done"))?;
+        qaqh_session::db::todos::save(
+            conn,
+            "root-done",
+            &[todos::TodoRow {
+                todo_id: "01".into(),
+                title: "old completed".into(),
+                description: String::new(),
+                status: "completed".into(),
+                evidence: Some("done".into()),
+            }],
+            &todos::TodoStateRow {
+                archived: true,
+                ..Default::default()
+            },
+        )?;
+        let outcome = qaqh_session::db::handoff::create_handoff_successor(
+            conn,
+            &new_session("succ-done"),
+            "root-done",
+            "root-done",
+        )?;
+        assert!(outcome.is_some());
+        Ok::<_, qaqh_session::db::DbError>(())
+    })
+    .expect("seed handoff");
+
+    let (items, state) = todos::load_todo(&db, "succ-open")
+        .expect("load succ-open")
+        .expect("unarchived todos must be inherited");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].todo_id, "01");
+    assert_eq!(items[0].status, "completed");
+    assert_eq!(items[0].evidence.as_deref(), Some("ok"));
+    assert_eq!(items[1].todo_id, "02");
+    assert_eq!(items[1].status, "in_progress");
+    assert_eq!(state.current_id.as_deref(), Some("02"));
+    assert!(!state.archived);
+
+    assert!(
+        todos::load_todo(&db, "succ-done")
+            .expect("load succ-done")
+            .is_none(),
+        "archived todos must not be inherited"
+    );
+}

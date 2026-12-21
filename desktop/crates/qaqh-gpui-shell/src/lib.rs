@@ -18,6 +18,7 @@ pub mod mcp_state;
 pub mod mcp_ui;
 pub mod plugins_ui;
 pub mod pages;
+pub mod pet_panel;
 pub mod sandbox_ui;
 pub mod settings_ui;
 pub mod shell_panel;

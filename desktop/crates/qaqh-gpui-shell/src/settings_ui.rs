@@ -1820,6 +1820,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
 
     let integration_rows =
         crate::mcp_panel::settings_rows(config.mcp.enabled, config.mcp.import_external, cx, t);
+    let pet_row = crate::pet_panel::settings_row(daemon, cx, t);
 
     div()
         .flex()
@@ -1829,6 +1830,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
         .child(crate::sandbox_ui::render_card(daemon, cx, t))
         .child(goal_section)
         .child(section_card("工具集成", integration_rows, t))
+        .child(section_card("桌面宠物", vec![pet_row], t))
 }
 
 fn provider_form(

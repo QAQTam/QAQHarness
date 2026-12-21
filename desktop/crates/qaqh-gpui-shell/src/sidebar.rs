@@ -713,14 +713,28 @@ impl Render for DaemonStore {
                 )
         });
 
+        let appearance_cfg = qaqh_gpui_kit::settings::get(cx).appearance.clone();
+        let backdrop_layer = qaqh_gpui_kit::backdrop::render_backdrop(
+            cx.active_theme(),
+            cx.effective_appearance(),
+            appearance_cfg.background_opacity,
+            appearance_cfg.background_blur,
+            t.bg,
+        );
+        let has_backdrop = backdrop_layer.is_some();
+
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(t.chrome)
+            .bg(if has_backdrop { t.bg } else { t.chrome })
             .text_color(t.text)
             .font(root_font)
+            .children(backdrop_layer)
+            .when(has_backdrop, |root| {
+                root.child(div().absolute().inset_0().bg(t.chrome))
+            })
             .on_key_down(cx.listener(|daemon, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if daemon.ctx_menu.is_some() {

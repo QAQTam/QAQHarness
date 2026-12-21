@@ -45,9 +45,11 @@ pub fn path() -> PathBuf {
     let root = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local")
+                .join("state")
         });
-    root.join("qaqh-gpui/events.jsonl")
+    root.join("qaqh-gpui").join("events.jsonl")
 }
 pub fn record(event: &str, session: Option<&str>, command: Option<&str>, seq: Option<u64>) {
     let Ok(_guard) = LOG.lock() else {

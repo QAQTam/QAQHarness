@@ -67,14 +67,18 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
         "todo_write description must advertise full-replace semantics"
     );
     assert!(
-        write.function.description.contains("Titles are identities"),
-        "todo_write description must document title-as-identity"
+        write.function.description.contains("01-99"),
+        "todo_write description must document 01-99 IDs"
     );
 
     let update = find("todo_update");
     assert_eq!(
         update.function.parameters["required"],
-        json!(["title", "status"])
+        json!(["id", "status"])
+    );
+    assert_eq!(
+        update.function.parameters["properties"]["id"]["type"],
+        json!("integer")
     );
     assert_eq!(
         update.function.parameters["properties"]["status"]["enum"],
@@ -85,8 +89,8 @@ fn public_schema_exposes_todo_write_update_with_no_legacy_names() {
         json!(false)
     );
     assert!(
-        update.function.parameters["properties"]["id"].is_null(),
-        "title-as-identity: todo_update must not take an id"
+        update.function.parameters["properties"]["title"].is_null(),
+        "id-based updates: todo_update must not take a title"
     );
 }
 
@@ -118,7 +122,7 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
 
     let working = qaqh_tools::workspace::execution::execute_with_context(
         "todo_update",
-        r#"{"title":"Working","status":"in_progress"}"#,
+        r#"{"id":1,"status":"in_progress"}"#,
         "todo-working",
         None,
         &ctx,
@@ -132,7 +136,7 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
 
     let completed = qaqh_tools::workspace::execution::execute_with_context(
         "todo_update",
-        r#"{"title":"Done","status":"completed","evidence":"verified"}"#,
+        r#"{"id":2,"status":"completed","evidence":"verified"}"#,
         "todo-completed",
         None,
         &ctx,
@@ -146,7 +150,7 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
 
     let cancelled = qaqh_tools::workspace::execution::execute_with_context(
         "todo_update",
-        r#"{"title":"Cancelled","status":"cancelled"}"#,
+        r#"{"id":3,"status":"cancelled"}"#,
         "todo-cancelled",
         None,
         &ctx,
@@ -164,7 +168,7 @@ async fn manual_status_transitions_round_trip_to_the_frontend_contract() {
     .expect("parse status JSON");
     assert_eq!(status["mode"], "manual");
 
-    assert_eq!(status["current_id"], "Working");
+    assert_eq!(status["current_id"], "01");
     assert_eq!(status["current_title"], "Working");
     assert_eq!(status["pending"], 1);
     assert_eq!(status["in_progress"], 1);

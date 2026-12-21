@@ -10,6 +10,7 @@
 
 mod app;
 mod crash_guard;
+mod single_instance;
 mod tray;
 #[cfg(feature = "acceptance")]
 mod acceptance;
@@ -30,6 +31,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [] => {
+            let _instance_guard = match single_instance::InstanceGuard::acquire() {
+                Ok(Some(guard)) => guard,
+                Ok(None) => return,
+                Err(err) => {
+                    eprintln!("warning: desktop single-instance lock unavailable: {err}");
+                    crash_guard::install(true);
+                    app::launch(true);
+                    return;
+                }
+            };
             crash_guard::install(true);
             app::launch(true);
         }

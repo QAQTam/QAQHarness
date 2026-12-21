@@ -28,12 +28,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
     GetCursorPos, GetMessageW, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT, HWND_NOTOPMOST,
-    HWND_TOPMOST, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SPI_GETWORKAREA,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassW, SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::Ui;
@@ -81,7 +82,7 @@ pub fn run(mut ui: Ui, receiver: EventReceiver) -> Result<(), BackendError> {
             cbWndExtra: 0,
             hInstance: instance,
             hIcon: std::ptr::null_mut(),
-            hCursor: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
             lpszClassName: class_name.as_ptr(),
@@ -384,6 +385,8 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             ctx.dirty = true;
+            ctx.tick_and_draw(Instant::now());
+            ctx.arm_timer();
             0
         }
         WM_MOUSEMOVE => {
@@ -392,6 +395,8 @@ unsafe extern "system" fn wnd_proc(
             let cursor = cursor_position();
             if let Some(origin) = ctx.ui.pointer_motion(local, cursor, work_area()) {
                 ctx.move_window(origin);
+                ctx.tick_and_draw(Instant::now());
+                ctx.arm_timer();
             }
             0
         }
@@ -407,6 +412,9 @@ unsafe extern "system" fn wnd_proc(
             if let Some(origin) = ctx.ui.pointer_release(local, Instant::now()) {
                 ctx.move_window(origin);
             }
+            ctx.dirty = true;
+            ctx.tick_and_draw(Instant::now());
+            ctx.arm_timer();
             0
         }
         WM_RBUTTONUP => {
@@ -418,7 +426,21 @@ unsafe extern "system" fn wnd_proc(
             {
                 ctx.handle_command(command);
             }
+            ctx.dirty = true;
+            ctx.tick_and_draw(Instant::now());
+            ctx.arm_timer();
             0
+        }
+        WM_SETCURSOR => {
+            // 明确重置为普通箭头，避免启动时 Explorer 的 IDC_APPSTARTING 圆圈残留。
+            if (lparam & 0xFFFF) as u16 == HTCLIENT as u16 {
+                unsafe {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
+                }
+                1
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
         }
         WM_NCHITTEST => {
             // 与 Wayland set_input_region 语义对齐：透明区域一律穿透到背后窗口。

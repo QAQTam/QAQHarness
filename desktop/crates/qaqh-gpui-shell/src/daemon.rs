@@ -212,6 +212,8 @@ pub struct DaemonStore {
     pub hooks: crate::hooks_state::HooksWorkbench,
     /// 沙箱环境分步自检状态(渲染在 sandbox_ui)。
     pub sandbox: crate::sandbox_ui::SandboxPreflightState,
+    /// 桌面宠物（qaqh-pet）本地子进程启停状态(渲染在 pet_panel)。
+    pub pet: crate::pet_panel::PetController,
     /// 窗口内开屏覆层状态(渲染在 splash_ui,就绪退场后卸载)。
     pub splash: crate::splash_ui::SplashState,
     pub requests: UnboundedSender<BridgeRequest>,
@@ -360,6 +362,7 @@ impl DaemonStore {
             mcp: crate::mcp_state::McpWorkbench::default(),
             hooks: crate::hooks_state::HooksWorkbench::default(),
             sandbox: crate::sandbox_ui::SandboxPreflightState::default(),
+            pet: crate::pet_panel::PetController::default(),
             splash: crate::splash_ui::SplashState::default(),
             requests,
         }

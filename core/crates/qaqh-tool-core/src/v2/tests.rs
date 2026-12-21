@@ -284,7 +284,7 @@ fn project_model_preserves_actionable_facts_across_domains_and_respects_budget()
     let todos = ToolArtifact::TodoSnapshot {
         items: vec![
             super::artifact::TodoItemView {
-                id: "t1".into(),
+                id: "01".into(),
                 status: super::artifact::TodoStatus::InProgress,
                 title: "fix project_model".to_string(),
                 description: "keep full items".to_string(),
@@ -292,7 +292,7 @@ fn project_model_preserves_actionable_facts_across_domains_and_respects_budget()
                 owner: None,
             },
             super::artifact::TodoItemView {
-                id: "t2".into(),
+                id: "02".into(),
                 status: super::artifact::TodoStatus::Completed,
                 title: "freeze contracts".to_string(),
                 description: String::new(),
@@ -302,8 +302,8 @@ fn project_model_preserves_actionable_facts_across_domains_and_respects_budget()
         ],
     };
     let todos_out = project_model(&todos, &budget, &fold);
-    assert!(todos_out.text.contains("- [~] fix project_model | keep full items"));
-    assert!(todos_out.text.contains("- [x] freeze contracts"));
+    assert!(todos_out.text.contains("- 01 [~] fix project_model | keep full items"));
+    assert!(todos_out.text.contains("- 02 [x] freeze contracts"));
 
     let tight_budget = OutputBudget {
         model_chars: Some(24),

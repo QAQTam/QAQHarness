@@ -94,11 +94,32 @@ impl TerminalScheme {
     }
 }
 
+fn default_bg_opacity() -> f32 {
+    0.65
+}
+
+fn default_bg_blur() -> f32 {
+    10.0
+}
+
+fn default_bg_scrim() -> f32 {
+    0.86
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceContent {
     pub theme_mode: ThemeMode,
     pub theme_preset: ThemePreset,
+    /// 可扩展主题 ID(内置如 `warm-paper`/`pure-studio`/`christmas-hearth` 或外部目录名)。
+    /// 留空时自动从旧字段 `theme_preset` 无损迁移。
+    pub theme_id: String,
+    /// 全局背景贴图强度(0.0..=1.0)。
+    pub background_opacity: f32,
+    /// 全局背景模糊度(px, 0.0..=40.0)。
+    pub background_blur: f32,
+    /// 正文舞台文字保护遮罩不透明度(0.55..=1.0),值越高文字对比度越强。
+    pub background_scrim: f32,
     pub motion_level: MotionLevel,
     pub density: Density,
     pub terminal_scheme: TerminalScheme,
@@ -109,9 +130,26 @@ impl Default for AppearanceContent {
         Self {
             theme_mode: ThemeMode::default(),
             theme_preset: ThemePreset::default(),
+            theme_id: String::new(),
+            background_opacity: default_bg_opacity(),
+            background_blur: default_bg_blur(),
+            background_scrim: default_bg_scrim(),
             motion_level: MotionLevel::default(),
             density: Density::default(),
             terminal_scheme: TerminalScheme::default(),
+        }
+    }
+}
+
+impl AppearanceContent {
+    /// 解析生效的主题 ID:优先 `theme_id`,旧配置缺省时自动映射 `theme_preset`。
+    pub fn effective_theme_id(&self) -> String {
+        if !self.theme_id.trim().is_empty() {
+            return crate::theme_pack::normalize_theme_id(&self.theme_id);
+        }
+        match self.theme_preset {
+            ThemePreset::WarmPaper => crate::theme_pack::BUILTIN_WARM_PAPER.to_owned(),
+            ThemePreset::PureStudio => crate::theme_pack::BUILTIN_PURE_STUDIO.to_owned(),
         }
     }
 }
@@ -239,12 +277,19 @@ pub fn get(cx: &App) -> &SettingsContent {
 
 /// 唯一写入口:改内存 → 原子落盘 → 应用主题副作用(内部已 refresh_windows)。
 pub fn update(cx: &mut App, f: impl FnOnce(&mut SettingsContent)) {
-    let state = cx.global_mut::<SettingsState>();
-    f(&mut state.content);
-    save(&state.path, &state.content);
-    let mode = state.content.appearance.theme_mode;
-    let preset = state.content.appearance.theme_preset;
-    crate::theme::apply_appearance(mode, preset, cx);
+    let appearance = {
+        let state = cx.global_mut::<SettingsState>();
+        f(&mut state.content);
+        state.content.appearance.background_opacity =
+            state.content.appearance.background_opacity.clamp(0.0, 1.0);
+        state.content.appearance.background_blur =
+            state.content.appearance.background_blur.clamp(0.0, 40.0);
+        state.content.appearance.background_scrim =
+            state.content.appearance.background_scrim.clamp(0.55, 1.0);
+        save(&state.path, &state.content);
+        state.content.appearance.clone()
+    };
+    crate::theme::apply_settings(&appearance, cx);
 }
 
 /// tmp + rename 原子写,防半截文件。
@@ -283,10 +328,31 @@ mod tests {
         let parsed: SettingsContent = serde_json::from_str(legacy).expect("legacy parse");
         assert_eq!(parsed, default, "缺字段未落默认");
         assert_eq!(parsed.typography.exec_font_size, 10.0);
+        assert_eq!(
+            parsed.appearance.effective_theme_id(),
+            crate::theme_pack::BUILTIN_WARM_PAPER
+        );
 
         let partial = r#"{"typography": {"ui_font_size": 18.0}}"#;
         let parsed: SettingsContent = serde_json::from_str(partial).expect("partial parse");
         assert_eq!(parsed.typography.ui_font_size, 18.0);
         assert_eq!(parsed.typography.prose_line_height, 1.55, "未提字段应落默认");
+
+        // 旧版本只存 theme_preset = PureStudio 时应无损映射到 pure-studio。
+        let legacy_pure = r#"{"appearance": {"theme_preset": "PureStudio"}}"#;
+        let parsed: SettingsContent = serde_json::from_str(legacy_pure).expect("legacy pure");
+        assert_eq!(
+            parsed.appearance.effective_theme_id(),
+            crate::theme_pack::BUILTIN_PURE_STUDIO
+        );
+
+        // 新版本指定 theme_id 时优先于 theme_preset。
+        let xmas = r#"{"appearance": {"theme_preset": "WarmPaper", "theme_id": "christmas-hearth", "background_blur": 16.0}}"#;
+        let parsed: SettingsContent = serde_json::from_str(xmas).expect("xmas parse");
+        assert_eq!(
+            parsed.appearance.effective_theme_id(),
+            crate::theme_pack::BUILTIN_CHRISTMAS_HEARTH
+        );
+        assert_eq!(parsed.appearance.background_blur, 16.0);
     }
 }

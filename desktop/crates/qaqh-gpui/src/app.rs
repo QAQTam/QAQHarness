@@ -63,7 +63,15 @@ struct MainWindow {
     daemon: Entity<DaemonStore>,
 }
 
-type MainWindowSlot = Rc<RefCell<Option<MainWindow>>>;
+#[derive(Clone, Default)]
+enum MainWindowState {
+    #[default]
+    Empty,
+    Opening,
+    Open(MainWindow),
+}
+
+type MainWindowSlot = Rc<RefCell<MainWindowState>>;
 
 fn capture_window_state(daemon: &mut DaemonStore, window: &Window, cx: &App) {
     let bounds = window.bounds();
@@ -78,7 +86,10 @@ fn capture_window_state(daemon: &mut DaemonStore, window: &Window, cx: &App) {
 }
 
 fn persist_main_window(slot: &MainWindowSlot, cx: &mut App) {
-    let current = slot.borrow().clone();
+    let current = match &*slot.borrow() {
+        MainWindowState::Open(main) => Some(main.clone()),
+        _ => None,
+    };
     if let Some(main) = current {
         let _ = main.window.update(cx, |_, window, cx| {
             main.daemon.update(cx, |daemon, cx| {
@@ -93,7 +104,13 @@ fn open_or_focus_main_window(
     cx: &mut App,
     on_ready: impl FnOnce(MainWindow, &mut App) + 'static,
 ) {
-    if let Some(existing) = slot.borrow().clone()
+    let existing = match &*slot.borrow() {
+        MainWindowState::Open(main) => Some(main.clone()),
+        // 已有开窗任务在途时直接丢弃重复触发，防止连击或双消息拉起双窗口。
+        MainWindowState::Opening => return,
+        MainWindowState::Empty => None,
+    };
+    if let Some(existing) = existing
         && existing
             .window
             .update(cx, |_, window, _cx| {
@@ -106,12 +123,13 @@ fn open_or_focus_main_window(
         return;
     }
 
+    *slot.borrow_mut() = MainWindowState::Opening;
     let slot = Rc::clone(slot);
     let open_task = spawn_main_window(cx);
     cx.spawn(async move |cx| {
         let created = open_task.await;
         cx.update(|cx| {
-            *slot.borrow_mut() = Some(created.clone());
+            *slot.borrow_mut() = MainWindowState::Open(created.clone());
             cx.activate(true);
             on_ready(created, cx);
         });
@@ -334,14 +352,18 @@ pub fn launch(tray_enabled: bool) {
         gpui_kit::init(cx);
         qaqh_gpui_kit::theme::init(cx);
 
-        let main_window: MainWindowSlot = Rc::new(RefCell::new(None));
+        let main_window: MainWindowSlot = Rc::new(RefCell::new(MainWindowState::Empty));
         cx.on_window_closed({
             let main_window = Rc::clone(&main_window);
             move |cx, closed_id| {
                 let main = {
                     let mut slot = main_window.borrow_mut();
-                    if slot.as_ref().is_some_and(|m| m.window.window_id() == closed_id) {
-                        slot.take()
+                    if matches!(&*slot, MainWindowState::Open(m) if m.window.window_id() == closed_id)
+                    {
+                        match std::mem::replace(&mut *slot, MainWindowState::Empty) {
+                            MainWindowState::Open(m) => Some(m),
+                            _ => None,
+                        }
                     } else {
                         None
                     }
@@ -431,7 +453,7 @@ pub fn launch(tray_enabled: bool) {
                                         ExitDecision::DialogUnavailable => {
                                             prompt_active.set(false);
                                             let main = tray_window.borrow().clone();
-                                            if let Some(main) = main {
+                                            if let MainWindowState::Open(main) = main {
                                                 let _ = main.window.update(cx, |_, window, cx| {
                                                     window.push_notification(
                                                         gpui_kit::component::notification::Notification::error(

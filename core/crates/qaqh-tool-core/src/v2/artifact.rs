@@ -646,7 +646,7 @@ fn summary_line(artifact: &ToolArtifact) -> String {
                     TodoStatus::Completed => "[x]",
                     TodoStatus::Cancelled => "[-]",
                 };
-                out.push_str(&format!("\n- {marker} {}", item.title));
+                out.push_str(&format!("\n- {} {marker} {}", item.id, item.title));
                 if !item.description.is_empty() {
                     out.push_str(&format!(" | {}", item.description));
                 }

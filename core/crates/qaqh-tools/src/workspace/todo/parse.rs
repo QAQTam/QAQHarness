@@ -24,7 +24,7 @@ fn status_name(status: &TodoStatus) -> &'static str {
     }
 }
 
-fn parse_line(line: &str, line_no: usize) -> Result<TodoItem, String> {
+fn parse_line(line: &str, line_no: usize, id: String) -> Result<TodoItem, String> {
     let invalid = |reason: String| {
         Err(json_err_string(
             "invalid_input",
@@ -77,12 +77,16 @@ fn parse_line(line: &str, line_no: usize) -> Result<TodoItem, String> {
         return invalid("too many `|` fields (title | description | evidence)".into());
     }
     Ok(TodoItem {
-        id: title.clone(),
+        id,
         title,
         description,
         status,
         evidence,
     })
+}
+
+pub(crate) fn format_todo_id(id: u8) -> String {
+    format!("{id:02}")
 }
 
 pub(crate) fn parse_todo_text(text: &str) -> Result<Vec<TodoItem>, String> {
@@ -92,33 +96,39 @@ pub(crate) fn parse_todo_text(text: &str) -> Result<Vec<TodoItem>, String> {
         if line.is_empty() {
             continue;
         }
-        let item = parse_line(line, offset + 1)?;
-        if items
-            .iter()
-            .any(|existing: &TodoItem| existing.title == item.title)
-        {
+        if items.len() >= MAX_LIST_ITEMS {
             return Err(json_err_string(
                 "invalid_input",
-                format!(
-                    "todo list line {}: duplicate title `{}`",
-                    offset + 1,
-                    item.title
-                ),
-                "Titles are identities — each title may appear at most once.",
+                format!("todo list max {MAX_LIST_ITEMS} entries per call"),
+                "Reduce the plan to its essential steps.",
             ));
         }
+        let id = format_todo_id((items.len() + 1) as u8);
+        let item = parse_line(line, offset + 1, id)?;
         items.push(item);
-    }
-    if items.len() > MAX_LIST_ITEMS {
-        return Err(json_err_string(
-            "invalid_input",
-            format!("todo list max {MAX_LIST_ITEMS} entries per call"),
-            "Reduce the plan to its essential steps.",
-        ));
     }
     Ok(items)
 }
 
+pub(crate) fn render_todo_with_ids(store: &TodoStore) -> String {
+    store
+        .items
+        .iter()
+        .map(|item| {
+            let mut line = format!("- {} {} {}", item.id, status_name(&item.status), item.title);
+            if !item.description.is_empty() {
+                line.push_str(&format!(" | {}", item.description));
+            }
+            if let Some(evidence) = &item.evidence {
+                line.push_str(&format!(" | evidence: {evidence}"));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
 pub(crate) fn render_todo_text(store: &TodoStore) -> String {
     store
         .items
@@ -155,13 +165,20 @@ mod tests {
         assert_eq!(items[2].description, "");
         assert_eq!(items[3].status, TodoStatus::Cancelled);
 
-        assert_eq!(items[0].id, "a");
+        assert_eq!(items[0].id, "01");
+        assert_eq!(items[1].id, "02");
+        assert_eq!(items[2].id, "03");
+        assert_eq!(items[3].id, "04");
     }
 
     #[test]
-    fn duplicate_titles_are_rejected() {
-        let error = parse_todo_text("- [ ] same\n- [x] same").unwrap_err();
-        assert!(error.contains("duplicate title"), "{error}");
+    fn duplicate_titles_receive_distinct_sequential_ids() {
+        let items = parse_todo_text("- [ ] same\n- [x] same").unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "01");
+        assert_eq!(items[1].id, "02");
+        assert_eq!(items[0].title, "same");
+        assert_eq!(items[1].title, "same");
     }
 
     #[test]

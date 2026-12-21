@@ -188,7 +188,8 @@ fn crash_log_path() -> PathBuf {
         }
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
             return PathBuf::from(home)
-                .join(".local/state")
+                .join(".local")
+                .join("state")
                 .join("qaqh-gpui")
                 .join("crash.log");
         }

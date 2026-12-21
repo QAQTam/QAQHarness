@@ -200,8 +200,23 @@ impl RootDirectory {
             ));
         }
 
+        let inherited_todos = self
+            .owners
+            .db()
+            .read_blocking({
+                let successor = successor_id.clone();
+                move |conn| qaqh_session::db::todos::load(conn, &successor)
+            })
+            .map_err(|error| format!("load inherited todos for {successor_id}: {error}"))?;
+        let mut text = snapshot.doc.clone();
+        if let Some((items, state)) = inherited_todos
+            && !items.is_empty()
+            && !state.archived
+        {
+            text.push_str(&format_inherited_todos(&items));
+        }
         let mut input = crate::session_input::SessionTurnInput {
-            text: snapshot.doc.clone(),
+            text,
             message_id: Some(format!("handoff-doc:{}:{}", snapshot.sealed, snapshot.turn_id)),
             input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
             as_system: false,
@@ -350,5 +365,61 @@ impl RootDirectory {
         self.exec_sessions.shutdown();
 
         self.owners.shutdown_checkpoint();
+    }
+}
+
+fn format_inherited_todos(items: &[qaqh_session::db::todos::TodoRow]) -> String {
+    let mut out = String::from(
+        "\n\n## Inherited todo list (system state; update via `todo_update` with numeric `id`)\n",
+    );
+    for item in items {
+        let marker = match item.status.as_str() {
+            "in_progress" => "[~]",
+            "completed" => "[x]",
+            "cancelled" => "[-]",
+            _ => "[ ]",
+        };
+        out.push_str(&format!("- {} {marker} {}", item.todo_id, item.title));
+        if !item.description.is_empty() {
+            out.push_str(&format!(" | {}", item.description));
+        }
+        if let Some(evidence) = item
+            .evidence
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            out.push_str(&format!(" | evidence: {evidence}"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_inherited_todos_renders_ids_status_and_evidence() {
+        let rendered = format_inherited_todos(&[
+            qaqh_session::db::todos::TodoRow {
+                todo_id: "01".into(),
+                title: "first".into(),
+                description: "desc".into(),
+                status: "completed".into(),
+                evidence: Some("verified".into()),
+            },
+            qaqh_session::db::todos::TodoRow {
+                todo_id: "02".into(),
+                title: "second".into(),
+                description: String::new(),
+                status: "in_progress".into(),
+                evidence: None,
+            },
+        ]);
+        assert!(rendered.contains("## Inherited todo list"));
+        assert!(rendered.contains("- 01 [x] first | desc | evidence: verified"));
+        assert!(rendered.contains("- 02 [~] second"));
     }
 }
