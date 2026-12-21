@@ -339,6 +339,14 @@ fn desktop_system_prompt(
 
 fn read_agents_instructions(cwd: &Path) -> Option<String> {
     let path = cwd.join("AGENTS.md");
+    // C-06（v27.0.1）：`AGENTS.md` 是仓库可控文件，符号链接会把任意宿主文件
+    // （secrets.toml / 私钥）注入系统提示词；只接受根目录内的真实文件。
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return None;
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return None;
+    }
     let bytes = std::fs::read(&path).ok()?;
     if bytes.is_empty() {
         return None;
@@ -354,6 +362,37 @@ fn read_agents_instructions(cwd: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_agents_md_is_not_injected() {
+        // C-06：恶意仓库 `AGENTS.md -> ~/.config/qaqh/secrets.toml` 曾被首轮
+        // 直接读入系统提示词（零点击外泄）。
+        let ws = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("secret.txt"), "TOP SECRET").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), ws.path().join("AGENTS.md"))
+            .expect("create symlink");
+        assert_eq!(read_agents_instructions(ws.path()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn symlinked_agents_md_is_not_injected_windows() {
+        let ws = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("secret.txt"), "TOP SECRET").unwrap();
+        // Windows 符号链接需要开发者模式/特权：无权限时跳过（不伪造绿）。
+        if std::os::windows::fs::symlink_file(
+            outside.path().join("secret.txt"),
+            ws.path().join("AGENTS.md"),
+        )
+        .is_err()
+        {
+            return;
+        }
+        assert_eq!(read_agents_instructions(ws.path()), None);
+    }
 
     struct StubTaskHost;
     impl qaqh_subagent::TaskBoardHost for StubTaskHost {

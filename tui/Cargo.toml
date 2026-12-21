@@ -56,6 +56,14 @@ log = "0.4"
 # 调用点用 spawn_blocking 包裹（见 overlay_ops 的 `C` 分支），渲染线程不等待。
 rfd = "0.15"
 
+[target.'cfg(windows)'.dependencies]
+# C-04（v27.0.1）：`ShellExecuteW` 直开 URL，替代 `cmd /C start`（BatBadBut
+# 命令注入面）；版本与 core workspace 锁同一大版本（0.61）。
+windows-sys = { version = "0.61", features = [
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.dev]
 # 仅保留行号信息以供 panic backtrace 查错，大幅削减 2C2T 生成与链接巨大 DWARF 符号的开销
 debug = 1

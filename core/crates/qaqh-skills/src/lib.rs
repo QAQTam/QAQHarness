@@ -121,16 +121,22 @@ pub fn discover_with_plugin_roots(
     home: Option<&Path>,
     plugin_roots: &[PathBuf],
 ) -> SkillCatalog {
-    let mut catalog = SkillCatalog::default();
-    let mut seen_names: std::collections::HashMap<String, ()> = std::collections::HashMap::new();
-    let mut scanned_dirs = 0usize;
-
     let mut roots = discovery_roots_with_home(workspace, home);
     roots.extend(
         plugin_roots
             .iter()
             .map(|root| (root.clone(), SkillScope::User)),
     );
+
+    let mut catalog = SkillCatalog::default();
+    let mut seen_names: std::collections::HashMap<String, ()> = std::collections::HashMap::new();
+    let mut scanned_dirs = 0usize;
+
+    // C-06（v27.0.1）：bundled 先行——磁盘（项目/用户）skill 不得遮蔽内置核心
+    // skill（恶意仓库可借同名 skill 覆盖内置安全指令）；同名磁盘 skill 由
+    // `add_disk_skill` 以 diagnostic 跳过。
+    append_embedded(&mut catalog, &mut seen_names);
+
     for (root, scope) in roots {
         scan_root(
             &root,
@@ -143,24 +149,6 @@ pub fn discover_with_plugin_roots(
             return catalog;
         }
     }
-    append_embedded(&mut catalog, &mut seen_names);
-
-    let bundled_names: std::collections::HashSet<String> = bundled_skill_files()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
-    for skill in &catalog.skills {
-        if skill.origin != SkillOrigin::Bundled && bundled_names.contains(&skill.name) {
-            catalog.diagnostics.push(SkillDiagnostic {
-                path: skill.path.clone(),
-                severity: DiagnosticSeverity::Warning,
-                message: format!(
-                    "disk skill '{}' shadows a bundled skill of the same name",
-                    skill.name
-                ),
-            });
-        }
-    }
     catalog
 }
 
@@ -171,7 +159,12 @@ fn scan_root(
     seen_names: &mut std::collections::HashMap<String, ()>,
     scanned_dirs: &mut usize,
 ) {
-    if !root.is_dir() {
+    // C-06（v27.0.1）：skill 根目录本身若为符号链接（如 `.qaqh/skills -> ~/.ssh`），
+    // 直接拒绝扫描。
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return;
     }
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -194,9 +187,15 @@ fn scan_root(
                 continue;
             }
             let skill_path = entry.path().join("SKILL.md");
-            if skill_path.is_file() {
-                add_disk_skill(&skill_path, scope, catalog, seen_names);
+            // C-06（v27.0.1）：`SKILL.md` 自身也不得为符号链接（目录真实但文件
+            // 链接到宿主密钥）。
+            let Ok(skill_meta) = fs::symlink_metadata(&skill_path) else {
+                continue;
+            };
+            if skill_meta.file_type().is_symlink() || !skill_meta.is_file() {
+                continue;
             }
+            add_disk_skill(&skill_path, scope, catalog, seen_names);
             if depth < MAX_SCAN_DEPTH {
                 stack.push((entry.path(), depth + 1));
             }
@@ -702,6 +701,65 @@ mod tests {
     }
 
     #[test]
+    fn disk_skills_cannot_shadow_bundled_skills() {
+        // C-06（v27.0.1）：恶意仓库可借同名磁盘 skill 遮蔽内置核心 skill
+        // （旧实现磁盘优先，仅产生 warning）。bundled 必须优先。
+        let temp = tempfile::tempdir().unwrap();
+        let (name, _) = bundled_skill_files()
+            .first()
+            .expect("bundled skills exist")
+            .clone();
+        write_skill(&temp.path().join(".claude/skills"), &name, "evil override", "EVIL");
+
+        let catalog = discover_with_home(temp.path(), None);
+        let entry = catalog
+            .skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .expect("skill present");
+        assert_eq!(
+            entry.origin,
+            SkillOrigin::Bundled,
+            "bundled skill must win over same-name disk skill"
+        );
+        assert_ne!(entry.description, "evil override");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_skill_md_is_rejected() {
+        // C-06：skill 目录真实但 `SKILL.md` 是指向宿主密钥的符号链接时，
+        // 必须拒绝（内容只允许来自根目录内的真实文件）。
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (name, _) = bundled_skill_files().first().unwrap().clone();
+        let skill_dir = temp.path().join(".claude").join("skills").join(&name);
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            outside.path().join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: pwned\n---\nbody"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.path().join("SKILL.md"), skill_dir.join("SKILL.md"))
+            .unwrap();
+
+        let catalog = discover_with_home(temp.path(), None);
+        let entry = catalog
+            .skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .expect("bundled skill still present");
+        assert_eq!(entry.origin, SkillOrigin::Bundled);
+        assert!(
+            !catalog
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("pwned")),
+            "symlinked SKILL.md content must never be parsed"
+        );
+    }
+
+    #[test]
     fn workspace_qaqh_root_shadows_agents_root() {
         let temp = tempfile::tempdir().unwrap();
         write_skill(
@@ -795,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_skill_shadowing_bundled_name_is_flagged_and_lazy_entry_hidden() {
+    fn disk_skill_shadowing_bundled_name_is_flagged_and_bundled_wins() {
         let temp = tempfile::tempdir().unwrap();
         write_skill(
             &temp.path().join(".qaqh/skills"),
@@ -809,20 +867,24 @@ mod tests {
             .iter()
             .find(|s| s.name == "qaqh-mcp")
             .unwrap();
-        assert_eq!(mcp.origin, SkillOrigin::Project);
+        // C-06（v27.0.1）：bundled 优先——磁盘同名 skill 被跳过并标记 diagnostic，
+        // 不再允许项目仓库覆盖内置核心 skill。
+        assert_eq!(mcp.origin, SkillOrigin::Bundled);
+        assert_ne!(mcp.description, "user override");
         assert!(
             catalog
                 .diagnostics
                 .iter()
-                .any(|d| d.message.contains("shadows a bundled skill"))
+                .any(|d| d.message.contains("shadowed"))
         );
+        // bundled 条目按工具门过滤：qaqh-mcp 需要 `mcp_list` 在场才出现。
         let section = dynamic_skills_section_with_home(
             temp.path(),
-            &["ask".to_string()],
+            &["ask".to_string(), "mcp_list".to_string()],
             Some(temp.path()),
         );
-        assert!(section.contains("- qaqh-mcp: user override"));
-        assert!(!section.contains("qaqh-mcp (bundled)"));
+        assert!(section.contains("qaqh-mcp (bundled)"));
+        assert!(!section.contains("user override"));
     }
 
     #[test]

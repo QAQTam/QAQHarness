@@ -30,29 +30,58 @@ pub fn open(url: &str) -> Result<(), String> {
         return Err(format!("拒绝打开非 http(s) 链接：{url}"));
     }
     #[cfg(target_os = "windows")]
-    let mut command = {
-        // `start` 的第一个带引号参数是窗口标题：必须显式给空串，
-        // 否则 URL 会被当成标题吞掉（Windows 上最经典的「点了没反应」）。
-        let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", ""]);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("open");
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = std::process::Command::new("xdg-open");
+    {
+        // C-04（v27.0.1）：`cmd /C start ""` 会把 URL 重新交给 cmd.exe 解析，
+        // `&` / `|` / `^` / `%` 等元字符构成命令注入面（BatBadBut）。改走
+        // `ShellExecuteW`（见 `open_windows`），URL 作为单个值直达 Shell 跳表。
+        return open_windows(url);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut command = std::process::Command::new("open");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = std::process::Command::new("xdg-open");
 
-    let mut child = command
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("启动浏览器失败：{e}"))?;
-    // 不阻塞界面：回收句柄交给一个短线程，避免僵尸进程（Unix）与句柄泄漏。
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+        let mut child = command
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动浏览器失败：{e}"))?;
+        // 不阻塞界面：回收句柄交给一个短线程，避免僵尸进程（Unix）与句柄泄漏。
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+}
+
+/// Windows：`ShellExecuteW("open")` 直接把 URL 交给 Shell 跳表（默认浏览器
+/// 注册处），全程不创建 shell 进程；返回值 ≤ 32 按失败处理（Shell 跳表约定）。
+#[cfg(target_os = "windows")]
+fn open_windows(url: &str) -> Result<(), String> {
+    // SAFETY：`ShellExecuteW` 的全部字符串参数均为本函数构造的 NUL 结尾
+    // UTF-16 缓冲区，调用期间无别名引用，无额外不变量。
+    let result = unsafe {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) <= 32 {
+        return Err(format!("启动浏览器失败：ShellExecuteW = {result:?}"));
+    }
     Ok(())
 }
 

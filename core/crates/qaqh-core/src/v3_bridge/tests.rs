@@ -8,8 +8,8 @@ use crate::ringing_state::{DeviceRegistry, PendingCommandStore, pairing::Pairing
 use qaqh_session::RingingHub;
 use qaqh_protocol::{
     ClientKind, ControlRequest, ControlResponse, ErrorCode, FsRequest, PairingRequest,
-    PairingResponse, SessionEvent, SessionRequest, SessionResponse, SystemRequest, SystemResponse,
-    WorkspaceRequest,
+    PairingResponse, SessionEvent, SessionRequest, SessionResponse, ShellRequest, SystemRequest,
+    SystemResponse, WorkspaceRequest,
 };
 use qaqh_engine::QaqhService;
 use qaqh_transport::bind_local_ipc;
@@ -1086,4 +1086,104 @@ async fn daemon_events_are_scoped_to_device_authorized_sessions() {
     drop(owner);
     device_server.await.expect("device server task").expect("device server loop");
     owner_server.await.expect("owner server task").expect("owner server loop");
+}
+
+#[tokio::test]
+async fn paired_device_cannot_open_a_host_pty_shell() {
+    // C-07（v27.0.1）：宿主 PTY 属主设备管理面能力；Scope::Device（含被降级
+    // 合并的 View/Interact）即使能访问会话，也不得拉起继承 daemon 全量环境
+    // 变量的无沙箱 PTY。
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = QaqhService::init(temp.path().to_path_buf());
+    let session_id = "01JSHELLSCOPE000000000000";
+    let cwd = temp.path().to_string_lossy().into_owned();
+    service
+        .owners()
+        .db()
+        .write_blocking(move |conn| {
+            qaqh_session::db::sessions::create_session(
+                conn,
+                &qaqh_session::db::sessions::NewSession {
+                    session_id: session_id.to_string(),
+                    parent_session_id: None,
+                    title: "shell scope".to_string(),
+                    title_source: Some("user".to_string()),
+                    cwd: Some(cwd),
+                    model: None,
+                    tool_mode: Some("standard".to_string()),
+                    model_selection: None,
+                    custom_tools: None,
+                    frozen_annotation: None,
+                    ephemeral: false,
+                    backend_kind: "native".into(),
+                    acp_agent_id: None,
+                },
+            )
+        })
+        .expect("create persisted session");
+
+    let hub = Arc::new(RingingHub::with_database(
+        "test-epoch",
+        Arc::clone(service.owners().db()),
+    ));
+    let devices = Arc::new(DeviceRegistry::new(Arc::clone(service.owners().db())));
+    let config = ServerConfig {
+        build_id: "shell-scope-test".to_string(),
+        server_instance_id: "shell-scope-instance".to_string(),
+        channel: "dev".to_string(),
+        ..Default::default()
+    };
+    let os_user =
+        std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("local OS user");
+    let state = ServerState::new(config, os_user);
+    let backend = RealBackend::new(
+        service.clone(),
+        Arc::clone(&state),
+        Arc::clone(&hub),
+        Arc::new(Mutex::new(PairingTable::new())),
+        Arc::clone(&devices),
+        watch::channel(false).0,
+        Arc::new(Mutex::new(PendingCommandStore::new(Arc::clone(
+            service.owners().db(),
+        )))),
+    )
+    .await
+    .expect("real backend");
+
+    let persisted_id = SessionId::new(session_id).expect("valid session id");
+    let runtime = backend
+        .ensure_session_runtime(&persisted_id)
+        .await
+        .expect("session runtime lookup")
+        .expect("session runtime");
+    let device_key = "device:shell-scope".to_string();
+    runtime.allow_device(&device_key);
+    let (_revoked, revoked_rx) = watch::channel(false);
+    let (blob_pushes, _blob_rx) = tokio::sync::mpsc::unbounded_channel();
+    let device_context = CallContext {
+        identity: Arc::new(ConnectionIdentity {
+            device: device_key,
+            device_id: "shell-scope-device".into(),
+            scope: Scope::Device,
+            client_instance_id: "test-instance".into(),
+            revoked: revoked_rx,
+        }),
+        blob_pushes,
+        attached_sessions: Arc::new(Mutex::new(BTreeSet::new())),
+    };
+
+    let error = super::shell::handle(
+        &backend,
+        &device_context,
+        ShellRequest::Open {
+            session_id: Some(persisted_id),
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            shell: None,
+        },
+    )
+    .await
+    .expect_err("paired device must not open a host PTY shell");
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
 }

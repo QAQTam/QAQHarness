@@ -23,9 +23,10 @@ pub(crate) async fn handle(
             cwd,
             shell,
         } => {
-            if session_id.is_none() {
-                context.identity.require_owner("Shell::Open")?;
-            }
+            // C-07（v27.0.1）：宿主 PTY 属主设备管理面能力——Scope::Device（含被
+            // 降级合并的 View/Interact）即使能访问会话，也不得拉起继承 daemon
+            // 全量环境变量的无沙箱 PTY。
+            context.identity.require_owner("Shell::Open")?;
             if let Some(session_id) = &session_id {
                 backend.session_for(context, session_id).await?;
             }
