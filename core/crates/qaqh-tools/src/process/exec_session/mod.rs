@@ -23,8 +23,5 @@ pub use tool::{
     ExecCommandArgs, ExecCommandTool, ExecSessionToolOutput, WriteStdinArgs, WriteStdinTool,
 };
 
-#[cfg(test)]
-pub(crate) use tool::ShellName;
-
 #[cfg(all(test, windows))]
 mod mxc_tests;

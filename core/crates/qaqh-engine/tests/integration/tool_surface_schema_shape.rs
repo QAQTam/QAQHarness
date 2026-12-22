@@ -166,21 +166,65 @@ fn full_surface_schemas_are_object_shaped_without_composition_keys() {
                 "{name}: composition/wire-tax key {key} leaked into generated schema"
             );
         }
+        assert!(
+            schema.get("title").is_none(),
+            "{name}: wire-tax root title leaked into generated schema"
+        );
     }
-    let exec_shell = &defs
+    let exec_props = defs
         .iter()
         .find(|def| def.function.name == "exec_command")
         .expect("exec_command tool must exist")
         .function
-        .parameters["properties"]["shell"];
-    assert_eq!(exec_shell["type"], "string", "{exec_shell}");
-    let shell_enum = exec_shell["enum"]
-        .as_array()
-        .expect("exec_command.shell must keep string enum list");
-    assert!(
-        shell_enum.iter().all(|item| item.is_string()),
-        "exec_command.shell enum must not contain null: {exec_shell}"
+        .parameters["properties"]
+        .as_object()
+        .expect("exec_command properties must be an object");
+    assert_eq!(
+        exec_props.len(),
+        5,
+        "exec_command must stay slim (cmd/workdir/timeout_ms/escalate_reason/description): {exec_props:?}"
     );
+    for retired in [
+        "shell",
+        "login",
+        "tty",
+        "yield_time_ms",
+        "max_output_chars",
+        "with_escalated_permissions",
+        "justification",
+        "brief",
+    ] {
+        assert!(
+            !exec_props.contains_key(retired),
+            "retired knob {retired} leaked into exec_command schema"
+        );
+    }
+    let grep_props = defs
+        .iter()
+        .find(|def| def.function.name == "grep")
+        .expect("grep tool must exist")
+        .function
+        .parameters["properties"]
+        .as_object()
+        .expect("grep properties must be an object");
+    assert_eq!(
+        grep_props.len(),
+        6,
+        "grep must stay slim (pattern/path/glob/context/files_only/description): {grep_props:?}"
+    );
+    for retired in [
+        "paths",
+        "case_sensitive",
+        "context_before",
+        "context_after",
+        "max_results",
+        "brief",
+    ] {
+        assert!(
+            !grep_props.contains_key(retired),
+            "retired knob {retired} leaked into grep schema"
+        );
+    }
 }
 
 #[test]
@@ -249,10 +293,9 @@ fn schema_descriptions_are_clean_and_telegraphic() {
         "ADR-", "dsh", "同律", "legacy", "in-repo", "serde", "journal", "[`",
     ];
 
-    const LENGTH_EXEMPT: [(&str, &str); 3] = [
+    const LENGTH_EXEMPT: [(&str, &str); 2] = [
         ("apply_patch", "patch 格式六条规则必须随工具声明，无法拆薄"),
         ("handoff", "交接契约（占用页脚/终止语义）必须整段在场"),
-        ("a2ui", "A2UI v1.0 原生 surface 契约需要完整展开"),
     ];
     let defs = full_session_surface();
     assert!(

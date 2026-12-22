@@ -1815,20 +1815,28 @@ fn model_requested_legacy_windows_shells_are_rejected() {
 }
 
 #[test]
-fn exec_command_shell_arg_whitelist_is_enum_enforced() {
-    use crate::process::exec_session::{ExecCommandArgs, ShellName};
-    let ok: ExecCommandArgs =
-        serde_json::from_value(serde_json::json!({ "cmd": "x", "shell": "pwsh" }))
-            .expect("pwsh is whitelisted");
-    assert!(matches!(ok.shell, Some(ShellName::Pwsh)));
-    for rejected in ["node", "python", "powershell", "cmd"] {
+fn exec_command_rejects_retired_knobs() {
+    use crate::process::exec_session::ExecCommandArgs;
+    let ok: ExecCommandArgs = serde_json::from_value(serde_json::json!({
+        "cmd": "x",
+        "workdir": ".",
+        "timeout_ms": 5000,
+        "escalate_reason": "need host network"
+    }))
+    .expect("slim exec_command args decode");
+    assert_eq!(ok.escalate_reason.as_deref(), Some("need host network"));
+    for retired in [
+        serde_json::json!({ "cmd": "x", "shell": "bash" }),
+        serde_json::json!({ "cmd": "x", "login": true }),
+        serde_json::json!({ "cmd": "x", "tty": false }),
+        serde_json::json!({ "cmd": "x", "yield_time_ms": 1000 }),
+        serde_json::json!({ "cmd": "x", "max_output_chars": 4000 }),
+        serde_json::json!({ "cmd": "x", "with_escalated_permissions": true }),
+        serde_json::json!({ "cmd": "x", "justification": "legacy" }),
+    ] {
         assert!(
-            serde_json::from_value::<ExecCommandArgs>(serde_json::json!({
-                "cmd": "x",
-                "shell": rejected
-            }))
-            .is_err(),
-            "{rejected} must fail schema validation"
+            serde_json::from_value::<ExecCommandArgs>(retired.clone()).is_err(),
+            "retired knob must fail closed: {retired}"
         );
     }
 }

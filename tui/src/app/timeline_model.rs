@@ -1395,7 +1395,7 @@ fn tool_from_view(
         } else {
             tool_state(call.status)
         },
-        summary: call.brief.clone(),
+        summary: call.description.clone(),
         args_json: content_text_opt(&call.args, cache),
         output: content_text_opt(&call.output, cache),
         diff: content_text_opt(&call.diff, cache),

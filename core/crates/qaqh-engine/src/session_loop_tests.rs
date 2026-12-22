@@ -494,8 +494,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let tool_args = serde_json::json!({
             "cmd": "echo permission-cancel-smoke",
-            "with_escalated_permissions": true,
-            "justification": "test turn cancel during permission wait"
+            "escalate_reason": "test turn cancel during permission wait"
         });
         let tool_call = serde_json::json!({
             "choices": [{
@@ -1226,8 +1225,7 @@ mod handoff_tests {
                             "name": "exec_command",
                             "arguments": serde_json::json!({
                                 "cmd": "echo activity-emission-smoke",
-                                "with_escalated_permissions": true,
-                                "justification": "activity emission coverage"
+                                "escalate_reason": "activity emission coverage"
                             }).to_string()
                         }
                     }]
@@ -3928,8 +3926,7 @@ mod p3_0_fail_closed_tests {
                             "name": "exec_command",
                             "arguments": serde_json::json!({
                                 "cmd": format!("echo ghost > {}", marker.display()),
-                                "with_escalated_permissions": true,
-                                "justification": "test interaction_resolved fail-closed"
+                                "escalate_reason": "test interaction_resolved fail-closed"
                             }).to_string()
                         }
                     }]

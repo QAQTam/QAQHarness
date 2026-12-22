@@ -84,11 +84,11 @@ impl ProofCoverage {
 }
 
 /// `exec_command` 是否显式请求升级到沙箱外执行（与执行层 `tool_execute.rs` /
-/// `exec_session/tool.rs` 的 `with_escalated_permissions` 语义一致）。
+/// `exec_session/tool.rs` 的 `escalate_reason` 语义一致）。
 fn requests_escalated_execution(args: &Value) -> bool {
-    args.get("with_escalated_permissions")
-        .and_then(Value::as_bool)
-        == Some(true)
+    args.get("escalate_reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| !reason.trim().is_empty())
 }
 
 /// 放行分类：只有 POSIX 白名单正向判定能进入 `ReadOnly`；
@@ -312,8 +312,8 @@ mod tests {
             }
         }
         assert!(!sandbox_exec_auto(false, true, "   ", ExecShellKind::Posix, covered()));
-        assert!(requests_escalated_execution(&json!({ "with_escalated_permissions": true })));
-        assert!(!requests_escalated_execution(&json!({ "with_escalated_permissions": false })));
+        assert!(requests_escalated_execution(&json!({ "escalate_reason": "need network" })));
+        assert!(!requests_escalated_execution(&json!({ "escalate_reason": "   " })));
         assert!(!requests_escalated_execution(&json!({})));
     }
 

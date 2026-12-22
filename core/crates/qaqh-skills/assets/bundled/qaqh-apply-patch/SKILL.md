@@ -26,5 +26,4 @@ Rules:
 2. `*** Add File:` refuses existing targets (use `*** Update File:` or `write`); duplicate/alias headers or Delete+Add on the same path are rejected.
 3. Context-only `*** Update File:` hunks without `+`/`-` changes (unless `*** Move to:`) are rejected.
 4. First matching context wins; copy leading indentation and Unicode verbatim.
-5. `dry_run: true` returns `pending_id` for `confirm_apply` (callable via `tool_call`).
-6. `*** Delete File:` targeting paths outside the workspace is blocked.
+5. `*** Delete File:` targeting paths outside the workspace is blocked.

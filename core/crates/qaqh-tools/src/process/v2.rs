@@ -302,7 +302,7 @@ mod tests {
         let failure = tool
             .run(
                 ctx(dir.path()),
-                &serde_json::json!({ "cmd": "echo hi", "tty": false }),
+                &serde_json::json!({ "cmd": "echo hi" }),
             )
             .expect("decode ok")
             .await
@@ -387,7 +387,7 @@ mod tests {
         let failure = ErasedAsyncTool::erase(ExecCommandTool)
             .run(
                 ctx_with_host(dir.path()),
-                &serde_json::json!({ "cmd": "cargo build", "tty": false }),
+                &serde_json::json!({ "cmd": "cargo build" }),
             )
             .expect("decode ok")
             .await

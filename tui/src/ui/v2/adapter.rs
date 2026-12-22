@@ -735,7 +735,6 @@ fn artifact_header(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> Opti
                 ToolFileOp::Patched => PathOp::Patch,
                 ToolFileOp::Deleted => PathOp::Delete,
                 ToolFileOp::RangeCopy => PathOp::Edit,
-                ToolFileOp::Preview => PathOp::Read,
             },
         }),
         ToolArtifactView::ExecOutput { yielded, .. } => Some(ToolHeader::Shell {
@@ -1136,7 +1135,6 @@ mod tests {
                 diff: crate::protocol::ContentRef::Inline {
                     text: "@@ -1 +1 @@\n-a\n+b".into(),
                 },
-                pending_id: None,
             },
             "apply_patch",
         );

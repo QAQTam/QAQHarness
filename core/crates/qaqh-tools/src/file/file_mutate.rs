@@ -134,12 +134,6 @@ pub struct WriteArgs {
     /// Append (default false)
     #[serde(default)]
     pub append: bool,
-    /// Preview only
-    #[serde(default)]
-    pub dry_run: bool,
-    /// Hash from prior read (optional)
-    #[serde(default)]
-    pub expected_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -155,9 +149,6 @@ pub struct WriteOutput {
     pub first_changed_line: Option<u32>,
     pub created: bool,
     pub no_changes: bool,
-    pub dry_run: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pending_id: Option<String>,
 }
 
 pub struct WriteTool {
@@ -177,8 +168,6 @@ impl WriteTool {
             path: raw_path,
             content,
             append,
-            dry_run,
-            expected_hash,
         } = args;
         let path = resolve_mutation_path(ctx, &raw_path);
         if let Err(guard) = crate::file::file_shared::ensure_writable_regular_target(&path) {
@@ -194,7 +183,7 @@ impl WriteTool {
             ));
         }
 
-        if !dry_run && let Some(parent) = Path::new(&path).parent() {
+        if let Some(parent) = Path::new(&path).parent() {
             let _ = std::fs::create_dir_all(parent);
         }
 
@@ -206,27 +195,8 @@ impl WriteTool {
             .map(normalize_newlines)
             .map(|(content, _)| content)
             .unwrap_or_default();
-        let expected_hash = expected_hash.as_deref().unwrap_or("");
 
-        if !expected_hash.is_empty() {
-            let actual_hash = content_hash(&normalized_old);
-            if actual_hash != expected_hash {
-                return Err(mutation_error(
-                    "stale_file",
-                    "stale_file: File content changed since the referenced read",
-                    Some("Use read to obtain current content and hash, then retry the edit."),
-                    json!({
-                        "path": &path,
-                        "expected_hash": expected_hash,
-                        "actual_hash": actual_hash,
-                    }),
-                ));
-            }
-        }
-
-        if expected_hash.is_empty()
-            && let Some(known) = self.files.last_hash(&path)
-        {
+        if let Some(known) = self.files.last_hash(&path) {
             let disk_lf_hash = content_hash(&normalized_old);
             if known != disk_lf_hash {
                 return Err(mutation_error(
@@ -251,40 +221,6 @@ impl WriteTool {
         let (new_norm, _) = normalize_newlines(&preview);
         let diff = unified_diff(&old_norm, &new_norm, &path);
         let no_changes = old_content.is_some() && diff.is_empty();
-
-        if dry_run {
-            let mut pending_args = serde_json::Map::new();
-            pending_args.insert("path".to_string(), json!(raw_path));
-            pending_args.insert("content".to_string(), json!(content));
-            if append {
-                pending_args.insert("append".to_string(), json!(true));
-            }
-            pending_args.insert(
-                "expected_hash".to_string(),
-                json!(content_hash(&normalized_old)),
-            );
-            let pending_id = crate::file::pending::store("write", &Value::Object(pending_args));
-            let (lines_added, lines_removed, first_changed_line) = if diff.is_empty() {
-                (0, 0, None)
-            } else {
-                let (added, removed, first_line) = diff_stats_between(&old_norm, &new_norm);
-                (added, removed, Some(first_line))
-            };
-            return Ok(WriteOutput {
-                status: "ok".to_string(),
-                path,
-                operation: "dry_run".to_string(),
-                bytes,
-                lines,
-                lines_added,
-                lines_removed,
-                first_changed_line,
-                created: old_content.is_none(),
-                no_changes,
-                dry_run: true,
-                pending_id: Some(pending_id),
-            });
-        }
 
         if append {
             use std::io::Write;
@@ -337,8 +273,6 @@ impl WriteTool {
                         first_changed_line,
                         created: old_content.is_none(),
                         no_changes,
-                        dry_run: false,
-                        pending_id: None,
                     });
                 }
                 Err(error) => return Err(write_io_error(&path, &error)),
@@ -383,8 +317,6 @@ impl WriteTool {
                     first_changed_line,
                     created: old_content.is_none(),
                     no_changes,
-                    dry_run: false,
-                    pending_id: None,
                 })
             }
             Err(error) => Err(write_io_error(&path, &error)),
@@ -696,10 +628,6 @@ mod tests {
         }
     }
 
-    fn execute_write(root: &Path, args: Value) -> crate::file::support::test_wire::TestToolResult {
-        execute_write_with(&crate::file::FileRuntime::default(), root, args)
-    }
-
     fn execute_write_with(
         files: &crate::file::FileRuntime,
         root: &Path,
@@ -734,19 +662,19 @@ mod tests {
     }
 
     #[test]
-    fn typed_dry_run_carries_pending_id_in_canonical_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dry-run.txt");
-        std::fs::write(&path, "old\n").unwrap();
-        let result = execute_write(
-            dir.path(),
-            json!({"path": path, "content": "new\n", "dry_run": true}),
-        );
-        assert!(result.is_success());
-        assert_eq!(result.output["status"], json!("ok"));
-        assert_eq!(result.output["dry_run"], json!(true));
-        assert!(result.output["pending_id"].as_str().is_some());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+    fn write_rejects_retired_expected_hash_and_dry_run_fields() {
+        for retired in [
+            json!({"path": "a.txt", "content": "x", "expected_hash": "abc"}),
+            json!({"path": "a.txt", "content": "x", "dry_run": true}),
+        ] {
+            assert!(
+                serde_json::from_value::<WriteArgs>(retired.clone()).is_err(),
+                "retired field must be rejected fail-closed: {retired}"
+            );
+        }
+        let schema = crate::file::tool_api::schema::schema_of::<WriteArgs>();
+        assert!(schema["properties"].get("expected_hash").is_none());
+        assert!(schema["properties"].get("dry_run").is_none());
     }
 
     #[test]
@@ -790,22 +718,24 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_reports_a_preview_without_writing() {
+    fn write_stale_ledger_is_rejected_without_caller_hash() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("b.txt");
+        let path = dir.path().join("stale.txt");
         std::fs::write(&path, "old\n").unwrap();
-        let out = write(json!({
-            "path": path, "content": "new\n", "dry_run": true
-        }));
-        assert_eq!(out["dry_run"], json!(true), "got: {out}");
-        assert_eq!(out["operation"], json!("dry_run"));
-        assert_eq!(out["lines_added"], json!(1));
-        assert_eq!(out["lines_removed"], json!(1));
-        assert!(
-            out["pending_id"].as_str().is_some_and(|id| !id.is_empty()),
-            "dry_run must expose a pending_id: {out}"
+        let raw_path = path.to_string_lossy().to_string();
+
+        let files = crate::file::FileRuntime::default();
+        files.record_read(&raw_path, "old\n", 1);
+        std::fs::write(&path, "changed outside\n").unwrap();
+
+        let result = execute_write_with(
+            &files,
+            dir.path(),
+            json!({"path": raw_path, "content": "new\n"}),
         );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+        assert!(!result.is_success());
+        assert_eq!(result.payload.error.as_ref().unwrap().code, "stale_file");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed outside\n");
     }
 
     #[test]

@@ -68,7 +68,7 @@ object ToolFormatter {
             "read_image" -> Icons.Outlined.Image
             "grep", "search", "grep_search", "glob", "ls", "find", "list_dir", "find_by_name", "tool_search" ->
                 Icons.Outlined.Search
-            "write", "write_file", "edit", "edit_file", "apply_patch", "confirm_apply", "copy_range" ->
+            "write", "write_file", "edit", "edit_file", "apply_patch", "copy_range" ->
                 Icons.Outlined.EditNote
             "delete" -> Icons.Outlined.DeleteOutline
             "todo_write", "todo_update", "todo_list" -> Icons.Outlined.Checklist
@@ -174,7 +174,7 @@ object ToolFormatter {
         "grep", "search", "grep_search", "tool_search" -> "搜索"
         "glob", "ls", "find", "list_dir", "find_by_name" -> "查找"
         "write", "write_file" -> "写入"
-        "edit", "edit_file", "apply_patch", "confirm_apply" -> "编辑"
+        "edit", "edit_file", "apply_patch" -> "编辑"
         "delete" -> "删除"
         "copy_range" -> "复制"
         "web_fetch" -> "获取网页"

@@ -86,7 +86,7 @@ class SessionTimelineOrderingTest {
         startedAtMs = 1_000uL,
         finishedAtMs = if (status.lowercase() in listOf("completed", "failed")) 1_250uL else null,
         argsPreview = args,
-        brief = null,
+        description = null,
     )
 
     private fun block(id: String, kind: String, order: Int) = TimelineBlock(

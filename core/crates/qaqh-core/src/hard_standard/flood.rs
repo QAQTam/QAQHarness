@@ -105,9 +105,7 @@ async fn drain_turn_census(events: &mut super::Events, budget: Duration) -> Cens
 async fn hs03_32mib_exec_flood_spill_gate_bounds_rss_and_preserves_full_log() {
     let exec_args = serde_json::json!({
         "cmd": "yes HS03-32MIB-FLOOD-PATTERN | head -c 33554432",
-        "tty": false,
         "timeout_ms": 120_000,
-        "max_output_chars": 200_000,
     })
     .to_string();
     let tool_frames = vec![

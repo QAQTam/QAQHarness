@@ -475,7 +475,7 @@ async fn run_turn_on_session(
                             "tool_call_id": call.tool_call_id.to_string(),
                             "tool_name": call.tool_name,
                             "status": call.status,
-                            "brief": call.brief,
+                            "description": call.description,
                             "failure": call.failure,
                         }));
                     }

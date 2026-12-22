@@ -79,8 +79,8 @@ fn big_fixture(needle: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hs03_concurrent_tool_batch_read_parallel_write_serial_and_cancel_shortcircuit() {
-    let read_args_a = serde_json::json!({ "pattern": "hs03-needle-a", "paths": ["batch-scan-a.txt"] });
-    let read_args_b = serde_json::json!({ "pattern": "hs03-needle-b", "paths": ["batch-scan-b.txt"] });
+    let read_args_a = serde_json::json!({ "pattern": "hs03-needle-a", "path": "batch-scan-a.txt" });
+    let read_args_b = serde_json::json!({ "pattern": "hs03-needle-b", "path": "batch-scan-b.txt" });
     let sleep_args_a = serde_json::json!({
         "cmd": "sleep 0.2 && printf hs03-write-a",
         "tty": false,
@@ -151,9 +151,7 @@ async fn hs03_concurrent_tool_batch_read_parallel_write_serial_and_cancel_shortc
                         "exec_command",
                         serde_json::json!({
                             "cmd": format!("sleep {}", CANCEL_EXEC_SLEEP_MS as f64 / 1000.0),
-                            "tty": true,
                             "timeout_ms": 60_000,
-                            "yield_time_ms": 30_000,
                         }),
                     ),
                     (

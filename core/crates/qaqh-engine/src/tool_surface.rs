@@ -26,6 +26,26 @@ pub(crate) fn effective_allowlist(
     }
 }
 
+pub(crate) fn filter_defs_for_sandbox(
+    defs: &mut [qaqh_tool_core::ToolDef],
+    sandbox_enabled: bool,
+) {
+    if sandbox_enabled {
+        return;
+    }
+    for def in defs {
+        if def.function.name == "exec_command"
+            && let Some(props) = def
+                .function
+                .parameters
+                .get_mut("properties")
+                .and_then(|v| v.as_object_mut())
+        {
+            props.remove("escalate_reason");
+        }
+    }
+}
+
 pub(crate) fn apply_mode_allowlists_for_mode(
     manager: &mut qaqh_tools::workspace::ToolManager,
     tool_mode: &str,
@@ -93,13 +113,20 @@ impl WorkspaceToolPort {
                     diagnostic.message
                 );
             }
-            let defs = {
+            let mut defs = {
                 let manager = self
                     .manager
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 manager.filtered_defs()
             };
+            let sandbox_enabled = self
+                .policy
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .sandbox_spec
+                .enabled;
+            filter_defs_for_sandbox(&mut defs, sandbox_enabled);
             Arc::new(FrozenSurfaceState { surface, defs })
         });
         Some(Arc::clone(&state.surface))
@@ -171,12 +198,22 @@ impl WorkspaceToolPort {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reason);
             return state.defs.clone();
         }
-        let mut manager = self
-            .manager
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        apply_mode_allowlists_for_mode(&mut manager, tool_mode, allowed_tools, global_allowed_tools);
-        manager.filtered_defs()
+        let mut defs = {
+            let mut manager = self
+                .manager
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            apply_mode_allowlists_for_mode(&mut manager, tool_mode, allowed_tools, global_allowed_tools);
+            manager.filtered_defs()
+        };
+        let sandbox_enabled = self
+            .policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .sandbox_spec
+            .enabled;
+        filter_defs_for_sandbox(&mut defs, sandbox_enabled);
+        defs
     }
 
     pub fn ptc_instructions(&self, tool_mode: &str) -> Option<String> {
@@ -349,5 +386,41 @@ mod tests {
         let refusal = port.surface_refusal().expect("refusal recorded");
         assert!(refusal.contains(&expected_surface), "refusal={refusal}");
         assert!(!refusal.contains(&double_surface), "refusal={refusal}");
+    }
+
+    #[test]
+    fn filter_defs_for_sandbox_hides_escalate_reason_when_disabled() {
+        let mut defs = vec![qaqh_tool_core::ToolDef {
+            call_type: "function".to_string(),
+            function: qaqh_tool_core::ToolFunction {
+                name: "exec_command".to_string(),
+                description: "run".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "cmd": { "type": "string" },
+                        "escalate_reason": { "type": "string" }
+                    },
+                    "required": ["cmd"]
+                }),
+            },
+        }];
+
+        super::filter_defs_for_sandbox(&mut defs, true);
+        assert!(
+            defs[0].function.parameters["properties"]
+                .get("escalate_reason")
+                .is_some(),
+            "sandbox-enabled session must expose escalate_reason"
+        );
+
+        super::filter_defs_for_sandbox(&mut defs, false);
+        assert!(
+            defs[0].function.parameters["properties"]
+                .get("escalate_reason")
+                .is_none(),
+            "unsandboxed session must hide escalate_reason"
+        );
+        assert!(defs[0].function.parameters["properties"].get("cmd").is_some());
     }
 }

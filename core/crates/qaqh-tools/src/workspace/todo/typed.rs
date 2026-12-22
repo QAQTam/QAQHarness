@@ -16,7 +16,6 @@ use super::store::{count_status, normalize_current_id, status_name};
 #[serde(deny_unknown_fields)]
 
 pub struct TodoListArgs {
-    /// pending | in_progress | completed | cancelled.
     #[serde(default)]
     pub status: Option<TodoStatusArg>,
 }
@@ -33,10 +32,10 @@ pub struct TodoCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(rename_all = "snake_case")]
-/// 模型入参状态词（`TodoStatusView` 更名，D1-1 §3.1）：仅供 `TodoUpdateArgs`
-/// 等模型入参宽容解析（`complete`/`canceled` 别名 + JsonSchema）；输出面
-/// 一律持有 core-vocab 权威 [`qaqh_protocol::TodoStatus`]，严禁把
-/// `schemars`/`serde(alias)` 污染进 `qaqh-core-vocab`。
+// 模型入参状态词（`TodoStatusView` 更名，D1-1 §3.1）：仅供 `TodoUpdateArgs`
+// 等模型入参宽容解析（`complete`/`canceled` 别名 + JsonSchema）；输出面
+// 一律持有 core-vocab 权威 [`qaqh_protocol::TodoStatus`]，严禁把
+// `schemars`/`serde(alias)` 污染进 `qaqh-core-vocab`。
 pub enum TodoStatusArg {
 
     Pending,
@@ -110,7 +109,6 @@ pub struct TodoUpdateArgs {
     /// Item id (1-99; e.g. 1 for 01).
     #[schemars(range(min = 1, max = 99))]
     pub id: u8,
-    /// pending | in_progress | completed | cancelled.
     pub status: TodoStatusArg,
     /// Required when completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

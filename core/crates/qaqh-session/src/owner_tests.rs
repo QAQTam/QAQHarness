@@ -154,7 +154,6 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
                 diff: qaqh_protocol::ContentRef::Inline {
                     text: "@@ -1,7 +1,42 @@".to_string(),
                 },
-                pending_id: None,
             }),
             None,
         );
@@ -190,7 +189,6 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
         lines_added,
         lines_removed,
         diff,
-        pending_id,
     } = call_ok
         .view
         .as_ref()
@@ -208,7 +206,6 @@ fn tool_call_view_and_failure_roundtrip_through_sqlite_snapshot() {
             text: "@@ -1,7 +1,42 @@".to_string()
         }
     );
-    assert!(pending_id.is_none());
     assert!(matches!(
         call_ok.code_delta,
         Some(qaqh_protocol::CodeDeltaView { .. })
@@ -304,7 +301,7 @@ fn tool_event(index: u64) -> SessionEvent {
                 .expect("call id"),
             turn_id: None,
             tool_name: "read".to_string(),
-            brief: None,
+            description: None,
             status: qaqh_protocol::ToolCallStatus::Running,
             started_at_ms: index,
             finished_at_ms: None,

@@ -16,9 +16,6 @@ use super::compile::{A2uiEntryError, decode_surface_json};
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct A2uiToolArgs {
-    /// A2UI v1.0 JSON op object (`CreateSurface`, `UpdateComponents`, `UpdateDataModel`, or
-    /// `DeleteSurface`). Load the `qaqh-a2ui` skill via `skill_list` for full component fields
-    /// and a minimal valid example.
     pub op: serde_json::Map<String, Value>,
 }
 
@@ -41,7 +38,7 @@ impl AsyncTool for A2uiTool {
         ToolSpec {
             name: ToolName::new("a2ui").expect("static tool name must be valid"),
             domain: ToolDomain::Visualization,
-            description: "Mount/update a native A2UI v1.0 surface via `op` (CreateSurface with catalogId=\"qaqh.a2ui.v1\", UpdateComponents, UpdateDataModel, DeleteSurface). Pure catalog components with {\"path\":\"/...\"} bindings; no HTML/CSS. Load `qaqh-a2ui` via skill_list first."
+            description: "Render or update generative UI. See the `qaqh-a2ui` skill for details."
                 .to_string(),
             category: ToolCategory::Read,
             risk: ToolRisk::ReadOnly,

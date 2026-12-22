@@ -171,4 +171,19 @@ fn tool_call_and_a2ui_schemas_declare_object_types() {
         "a2ui.op must declare type=object, got: {}",
         a2ui.input_schema
     );
+    assert!(
+        a2ui.input_schema["properties"]["op"]
+            .get("description")
+            .is_none(),
+        "a2ui.op should not carry redundant protocol prose: {}",
+        a2ui.input_schema
+    );
+    assert!(
+        a2ui.description.len() <= 100
+            && a2ui.description.contains("qaqh-a2ui")
+            && !a2ui.description.contains("CreateSurface")
+            && !a2ui.description.contains("catalogId"),
+        "a2ui description must stay a single-sentence pointer to qaqh-a2ui: {}",
+        a2ui.description
+    );
 }

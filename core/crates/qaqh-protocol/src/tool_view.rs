@@ -21,8 +21,6 @@ pub enum ToolFileOp {
     Deleted,
     /// 行区间拷贝。
     RangeCopy,
-    /// dry_run 预览（未落盘）。
-    Preview,
 }
 
 /// 单条搜索命中视图。
@@ -126,8 +124,6 @@ pub enum ToolArtifactView {
         lines_removed: u64,
         /// unified diff 引用。
         diff: ContentRef,
-        /// 关联的待确认补丁 id（dry_run 预览等场景）。
-        pending_id: Option<String>,
     },
     /// 图片产物。
     ImageArtifact {

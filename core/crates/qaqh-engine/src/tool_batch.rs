@@ -445,7 +445,7 @@ impl SessionLoop {
         if name != qaqh_tools::workspace::manager::TOOL_CALL_NAME {
             return Ok((name.to_owned(), outer_input.clone(), false));
         }
-        let cleaned = qaqh_tool_core::v2::strip_brief(outer_input);
+        let cleaned = qaqh_tool_core::v2::strip_description(outer_input);
         let parsed: qaqh_tools::workspace::manager::ToolCallArgs =
             serde_json::from_value(cleaned)
                 .map_err(|error| format!("invalid tool_call arguments: {error}"))?;
@@ -1086,7 +1086,7 @@ mod tests {
         );
 
         let c1 = format!("c-proxy-ok-{}", ulid::Ulid::generate());
-        let c1b = format!("c-proxy-brief-{}", ulid::Ulid::generate());
+        let c1b = format!("c-proxy-desc-{}", ulid::Ulid::generate());
         let c2 = format!("c-proxy-rec-{}", ulid::Ulid::generate());
         let c3 = format!("c-proxy-bad-{}", ulid::Ulid::generate());
         let c4 = format!("c-proxy-str-{}", ulid::Ulid::generate());
@@ -1102,7 +1102,7 @@ mod tests {
                 serde_json::json!({
                     "name": "deferred_probe",
                     "arguments": { "k": 1 },
-                    "brief": "调用延迟探针"
+                    "description": "调用延迟探针"
                 }),
             ),
             (

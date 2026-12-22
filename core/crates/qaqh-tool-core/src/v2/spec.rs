@@ -33,25 +33,31 @@ where
     })
 }
 
-pub fn inject_brief_property(schema: &mut serde_json::Value) {
+pub fn inject_description_property(schema: &mut serde_json::Value, with_hint: bool) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
     let Some(props) = obj.get_mut("properties").and_then(|p| p.as_object_mut()) else {
         return;
     };
-    props.entry("brief".to_string()).or_insert_with(|| {
-        serde_json::json!({
-            "type": "string",
-            "description": "Optional short summary (<=30 chars) of what this call is doing, shown in the UI."
-        })
+    props.entry("description".to_string()).or_insert_with(|| {
+        if with_hint {
+            serde_json::json!({
+                "type": "string",
+                "description": "Short summary of what this call does."
+            })
+        } else {
+            serde_json::json!({
+                "type": "string"
+            })
+        }
     });
 }
 
-pub fn strip_brief(raw: &serde_json::Value) -> serde_json::Value {
+pub fn strip_description(raw: &serde_json::Value) -> serde_json::Value {
     let mut cleaned = raw.clone();
     if let Some(obj) = cleaned.as_object_mut() {
-        obj.remove("brief");
+        obj.remove("description");
     }
     cleaned
 }
@@ -253,7 +259,7 @@ impl ErasedAsyncTool {
         };
         let resources: ErasedResources = {
             let tool = Arc::clone(&tool);
-            Arc::new(move |raw| match serde_json::from_value::<T::Args>(strip_brief(raw)) {
+            Arc::new(move |raw| match serde_json::from_value::<T::Args>(strip_description(raw)) {
                 Ok(args) => tool.resources(&args),
 
                 Err(_) => ResourceScope::Opaque(OpaqueBoundary::ProgrammaticSubcalls),
@@ -261,7 +267,7 @@ impl ErasedAsyncTool {
         };
         let permission_category: ErasedPermissionCategory = {
             let tool = Arc::clone(&tool);
-            Arc::new(move |raw| match serde_json::from_value::<T::Args>(strip_brief(raw)) {
+            Arc::new(move |raw| match serde_json::from_value::<T::Args>(strip_description(raw)) {
                 Ok(args) => tool.permission_category(&args),
                 Err(_) => fallback_category,
             })
@@ -321,7 +327,7 @@ impl ErasedAsyncTool {
 }
 
 fn decode_args<A: DeserializeOwned>(raw: &serde_json::Value) -> Result<A, ToolFailure> {
-    serde_json::from_value::<A>(strip_brief(raw)).map_err(|error| {
+    serde_json::from_value::<A>(strip_description(raw)).map_err(|error| {
         ToolFailure::new(
             ErrorStage::ArgsDecode,
             ToolErrorCode::field_violation(),
@@ -433,15 +439,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn erased_decode_accepts_injected_brief_with_deny_unknown_fields() {
+    fn erased_decode_accepts_injected_description_with_deny_unknown_fields() {
         struct StrictTool;
         impl AsyncTool for StrictTool {
             type Args = StrictArgs;
             fn spec(&self) -> ToolSpec {
                 ToolSpec {
-                    name: ToolName::new("strict_brief").expect("valid"),
+                    name: ToolName::new("strict_description").expect("valid"),
                     domain: ToolDomain::ControlPlane,
-                    description: "strict decoder brief stub".to_string(),
+                    description: "strict decoder description stub".to_string(),
                     category: crate::permission::ToolCategory::Read,
                     risk: ToolRisk::ReadOnly,
                     capabilities: ToolCapabilities::default(),
@@ -455,7 +461,7 @@ pub(crate) mod tests {
             fn run(&self, _ctx: Arc<ToolCallContext>, _args: Self::Args) -> BoxToolFuture {
                 Box::pin(async {
                     Ok(ToolArtifact::ControlAck {
-                        tool: "strict_brief".to_string(),
+                        tool: "strict_description".to_string(),
                         message: "ok".to_string(),
                     })
                 })
@@ -469,14 +475,20 @@ pub(crate) mod tests {
         }
 
         let tool = ErasedAsyncTool::erase(StrictTool);
-        let mut schema = tool.input_schema().clone();
-        inject_brief_property(&mut schema);
-        assert!(schema["properties"]["brief"].is_object());
-        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+        let mut bare_schema = tool.input_schema().clone();
+        inject_description_property(&mut bare_schema, false);
+        assert_eq!(
+            bare_schema["properties"]["description"],
+            serde_json::json!({ "type": "string" })
+        );
+        let mut hinted_schema = tool.input_schema().clone();
+        inject_description_property(&mut hinted_schema, true);
+        assert!(hinted_schema["properties"]["description"]["description"].is_string());
+        assert_eq!(bare_schema["additionalProperties"], serde_json::json!(false));
         assert!(
             tool.run(
                 Arc::new(crate::v2::tests::stub_context()),
-                &serde_json::json!({ "expected": "ok", "brief": "测试摘要" }),
+                &serde_json::json!({ "expected": "ok", "description": "测试摘要" }),
             )
             .is_ok()
         );

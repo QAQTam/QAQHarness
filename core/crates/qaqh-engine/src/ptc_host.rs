@@ -12,7 +12,8 @@ mod enabled {
     use qaqh_session::owner::ToolSettlement;
     use qaqh_tool_core::ToolImage;
     use qaqh_tool_core::v2::{
-        ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure, project_model_failure, strip_brief,
+        ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure, project_model_failure,
+        strip_description,
     };
     use qaqh_tools::ptc::{
         PtcEngine, PtcToolDecl, RunCodeArgs, RunFailureKind, RunOptions, RunOutcome, RunReport,
@@ -251,7 +252,7 @@ mod enabled {
                         },
                     ));
                 }
-                let args = strip_brief(&args);
+                let args = strip_description(&args);
                 let args_bytes = serde_json::to_vec(&args).map_err(|error| {
                     ToolFailure::new(
                         ErrorStage::ArgsDecode,
@@ -624,7 +625,7 @@ mod enabled {
         let run = loop_
             .lifecycle
             .started(call_id, qaqh_tool_core::PTC_TOOL_NAME, args_json.clone());
-        let clean = strip_brief(input);
+        let clean = strip_description(input);
         let parsed: RunCodeArgs = match serde_json::from_value(clean) {
             Ok(args) => args,
             Err(error) => {

@@ -108,7 +108,7 @@ pub fn tool_view(call: &str, turn: &str, name: &str, status: ToolCallStatus) -> 
         tool_call_id: tool_call_id(call),
         turn_id: Some(turn_id(turn)),
         tool_name: name.to_string(),
-        brief: None,
+        description: None,
         status,
         started_at_ms: 1_757_800_000_000,
         finished_at_ms: None,

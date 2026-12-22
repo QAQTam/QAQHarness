@@ -77,7 +77,6 @@ mod tests {
                 "a2ui",
                 "apply_patch",
                 "ask",
-                "confirm_apply",
                 "copy_range",
                 "delete",
                 "edit",
@@ -142,7 +141,6 @@ mod tests {
         assert_eq!(
             reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL).unwrap(),
             vec![
-                "confirm_apply",
                 "edit",
                 "exec_command",
                 "glob",
@@ -155,7 +153,6 @@ mod tests {
         assert_eq!(
             reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL_B).unwrap(),
             vec![
-                "confirm_apply",
                 "edit",
                 "exec_command",
                 "glob",
@@ -167,7 +164,6 @@ mod tests {
         assert_eq!(
             reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL_C).unwrap(),
             vec![
-                "confirm_apply",
                 "edit",
                 "exec_command",
                 "glob",

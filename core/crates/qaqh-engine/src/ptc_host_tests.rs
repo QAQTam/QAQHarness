@@ -51,8 +51,8 @@ fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
     let sdk = crate::ptc_host::ptc_instructions("ptc", &manager).expect("sdk instructions");
     assert!(sdk.contains("declare const tools:"));
     assert!(
-        !sdk.contains("brief?:"),
-        "brief belongs on outer JSON schema, not internal JS SDK"
+        !sdk.contains("description?:"),
+        "description belongs on outer JSON schema, not internal JS SDK"
     );
 
     apply_mode_allowlists_for_mode(&mut manager, "standard", Vec::new(), None);
@@ -226,7 +226,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         .unwrap();
 
     let args_val = serde_json::json!({
-        "brief": "读取并写入校验文件",
+        "description": "读取并写入校验文件",
         "code": format!(
             "const r = await tools.read({{ path: {} }}); await tools.write({{ file_path: {}, content: 'written' }}); return r;",
             serde_json::to_string(&sample.to_string_lossy().to_string()).unwrap(),
@@ -288,7 +288,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         .iter()
         .find(|t| t.tool_call_id.as_str() == "C-PTC-1")
         .unwrap();
-    assert_eq!(row.brief.as_deref(), Some("读取并写入校验文件"));
+    assert_eq!(row.description.as_deref(), Some("读取并写入校验文件"));
 }
 
 #[tokio::test]
@@ -324,8 +324,9 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         apply_mode_allowlists_for_mode(&mut manager, "ptc", Vec::new(), None);
         let sdk = crate::ptc_host::ptc_instructions("ptc", &manager).expect("sdk instructions");
         assert!(
-            sdk.contains("Wait ms (250..=30000)."),
-            "SDK must preserve exec_command yield_time_ms range doc:\n{sdk}"
+            sdk.contains("Wait ms (5000..=300000 poll; 250..=30000 send).")
+                && sdk.contains("Hard timeout in ms."),
+            "SDK must preserve write_stdin yield_time_ms and exec_command timeout_ms docs:\n{sdk}"
         );
         assert!(
             sdk.contains("Aggregate aggressively") && sdk.contains("did you forget to return?"),
@@ -379,7 +380,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
     let cwd_str = dir.path().to_string_lossy().to_string();
 
     let read_args = serde_json::json!({
-        "brief": "读取不存在文件",
+        "description": "读取不存在文件",
         "code": "await tools.read({ path: 'missing_spec.md' });",
     });
     let (messages, _) = loop_
@@ -410,8 +411,8 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
     );
 
     let exec_args = serde_json::json!({
-        "brief": "测试超界 yield_time_ms",
-        "code": "await tools.exec_command({ cmd: 'echo hi', yield_time_ms: 120000 });",
+        "description": "测试无效空命令",
+        "code": "await tools.exec_command({ cmd: '   ' });",
     });
     let (messages, _) = loop_
         .execute_tool_batch(
@@ -440,8 +441,8 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         "must preserve field_violation code: {rendered}"
     );
     assert!(
-        rendered.contains("yield_time_ms must be between 250 and 30000"),
-        "must preserve exact range error detail: {rendered}"
+        rendered.contains("cmd must not be empty"),
+        "must preserve exact validation error detail: {rendered}"
     );
 }
 

@@ -782,14 +782,14 @@ mod tests {
             "ledger key still holds the pre-copy fingerprint"
         );
 
+        std::fs::write(dir.path().join(raw_tgt), "external edit\n").unwrap();
         let stale = crate::file::file_mutate::exec_write_file_with(&files, &serde_json::json!({
             "path": abs_tgt,
             "content": "clobbered\n",
-            "expected_hash": baseline.clone(),
         }));
         assert!(
             !stale.is_success(),
-            "write with the pre-copy fingerprint must be rejected as STALE_FILE"
+            "write after external change must be rejected as STALE_FILE via refreshed ledger"
         );
         assert!(
             stale.model_text().contains("stale_file"),

@@ -1,10 +1,8 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
-pub use crate::file::confirm_apply;
 pub use crate::file::copy_range;
 pub use crate::permission::conflict;
 pub use crate::file::grep_tool;
-pub use crate::file::pending;
 #[cfg(feature = "local-exec")]
 pub use crate::process::exec;
 

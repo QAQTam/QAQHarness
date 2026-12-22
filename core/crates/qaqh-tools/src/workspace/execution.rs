@@ -552,7 +552,7 @@ pub async fn dispatch_authorized_v2_with_causal(
                     lines_added,
                     lines_removed,
                     ..
-                } if *op != qaqh_tool_core::v2::artifact::FileOp::Preview => {
+                } => {
                     let timestamp = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
@@ -1102,44 +1102,25 @@ mod tests {
 
     #[tokio::test]
     async fn file_mutation_populates_code_delta_and_preview_does_not() {
-        let manager = mgr_with(vec![
-            custom_tool(
-                "mut_real",
-                crate::workspace::permission::ToolCategory::Read,
-                || {
-                    Ok(ToolArtifact::FileMutation {
-                        path: "src/lib.rs".to_string(),
-                        op: qaqh_tool_core::v2::artifact::FileOp::Created,
-                        lines_added: 12,
-                        lines_removed: 3,
-                        diff: qaqh_tool_core::v2::ContentRef2::Inline {
-                            text: "+abc".to_string(),
-                        },
-                        pending_id: None,
-                    })
-                },
-            ),
-            custom_tool(
-                "mut_preview",
-                crate::workspace::permission::ToolCategory::Read,
-                || {
-                    Ok(ToolArtifact::FileMutation {
-                        path: "src/lib.rs".to_string(),
-                        op: qaqh_tool_core::v2::artifact::FileOp::Preview,
-                        lines_added: 12,
-                        lines_removed: 3,
-                        diff: qaqh_tool_core::v2::ContentRef2::Inline {
-                            text: "+abc".to_string(),
-                        },
-                        pending_id: Some("p1".to_string()),
-                    })
-                },
-            ),
-        ]);
+        let manager = mgr_with(vec![custom_tool(
+            "mut_real",
+            crate::workspace::permission::ToolCategory::Read,
+            || {
+                Ok(ToolArtifact::FileMutation {
+                    path: "src/lib.rs".to_string(),
+                    op: qaqh_tool_core::v2::artifact::FileOp::Created,
+                    lines_added: 12,
+                    lines_removed: 3,
+                    diff: qaqh_tool_core::v2::ContentRef2::Inline {
+                        text: "+abc".to_string(),
+                    },
+                })
+            },
+        )]);
         let ws = std::env::temp_dir().join("qaqh-exec-delta");
         let real = dispatch_authorized_v2(
             invocation_for("s1", "c1", "mut_real", serde_json::json!({}), &ws),
-            ctx("s1", ws.clone()),
+            ctx("s1", ws),
             &manager,
         )
         .await
@@ -1150,15 +1131,6 @@ mod tests {
         assert_eq!(delta.files_created, 1);
         assert_eq!(delta.files_deleted, 0);
         assert_eq!(delta.file.as_deref(), Some("src/lib.rs"));
-
-        let preview = dispatch_authorized_v2(
-            invocation_for("s1", "c2", "mut_preview", serde_json::json!({}), &ws),
-            ctx("s1", ws),
-            &manager,
-        )
-        .await
-        .expect("preview mutation");
-        assert!(preview.code_delta.is_none());
     }
 
     #[tokio::test]

@@ -253,7 +253,7 @@ mod tests {
                 tool_call_id: ToolCallId::new(format!("CALL-{index}")).unwrap(),
                 turn_id: None,
                 tool_name: "exec_command".to_string(),
-                brief: None,
+                description: None,
                 status: ToolCallStatus::Succeeded,
                 started_at_ms: 0,
                 finished_at_ms: None,

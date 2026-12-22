@@ -574,8 +574,8 @@ fn exec_command_tool_routes_enabled_windows_spec_to_mxc_not_prepare_pty_launch()
         permission_level: qaqh_tool_core::permission::PermissionLevel::ReadOnly,
         sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: enabled_spec(ws.path()),
-        exec_default_shell: None,
-        exec_max_output_chars: None,
+        exec_default_shell: Some("pwsh".to_string()),
+        exec_max_output_chars: Some(4000),
         timeout: Duration::from_secs(60),
         cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
         exec_progress: None,
@@ -589,14 +589,8 @@ fn exec_command_tool_routes_enabled_windows_spec_to_mxc_not_prepare_pty_launch()
             super::ExecCommandArgs {
                 cmd: "Write-Output tool-session-ok".to_string(),
                 workdir: Some(ws.path().to_string_lossy().into_owned()),
-                shell: Some(super::ShellName::Pwsh),
-                login: false,
-                tty: true,
-                yield_time_ms: Some(10_000),
                 timeout_ms: None,
-                max_output_chars: Some(4000),
-                with_escalated_permissions: None,
-                justification: None,
+                escalate_reason: None,
             },
         )
         .expect("exec_command with enabled Windows spec must use the MXC piped session");
@@ -632,8 +626,8 @@ fn exec_command_tool_escalated_flag_keeps_conpty_outside_sandbox() {
         permission_level: qaqh_tool_core::permission::PermissionLevel::ReadOnly,
         sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: enabled_spec(ws.path()),
-        exec_default_shell: None,
-        exec_max_output_chars: None,
+        exec_default_shell: Some("pwsh".to_string()),
+        exec_max_output_chars: Some(4000),
         timeout: Duration::from_secs(60),
         cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
         exec_progress: None,
@@ -647,14 +641,8 @@ fn exec_command_tool_escalated_flag_keeps_conpty_outside_sandbox() {
             super::ExecCommandArgs {
                 cmd: "Write-Output escalated-pty-ok".to_string(),
                 workdir: Some(ws.path().to_string_lossy().into_owned()),
-                shell: Some(super::ShellName::Pwsh),
-                login: false,
-                tty: true,
-                yield_time_ms: Some(10_000),
                 timeout_ms: None,
-                max_output_chars: Some(4000),
-                with_escalated_permissions: Some(true),
-                justification: Some("mxc test".to_string()),
+                escalate_reason: Some("mxc test".to_string()),
             },
         )
         .expect("explicit escalated session must keep the non-sandbox ConPTY path");

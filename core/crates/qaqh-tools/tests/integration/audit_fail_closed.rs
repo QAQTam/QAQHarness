@@ -108,7 +108,7 @@ async fn audit_intent_failure_blocks_exec_before_side_effect() {
 
     let result = call(
         "exec_command",
-        serde_json::json!({"cmd": format!("touch {}", target.display()), "tty": false}),
+        serde_json::json!({"cmd": format!("touch {}", target.display())}),
         "call-exec-intent-block",
         &ctx,
     )

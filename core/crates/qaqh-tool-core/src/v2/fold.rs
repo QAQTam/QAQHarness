@@ -1,7 +1,6 @@
-use super::artifact::{Continuation, FileOp};
+use super::artifact::Continuation;
 
 const CONTINUATION_RESERVE_CHARS: usize = 160;
-const PREVIEW_DIFF_MAX_CHARS: usize = 4_000;
 const MAX_HUNK_HEADERS: usize = 6;
 
 pub(crate) fn fold_text(
@@ -68,20 +67,14 @@ fn parse_last_numbered_line(text: &str) -> Option<u64> {
 }
 
 pub(crate) fn project_mutation_diff(
-    op: FileOp,
     path: &str,
     diff: &str,
     budget: usize,
 ) -> (String, Option<Continuation>) {
-    if op != FileOp::Preview && is_unified_diff(diff) {
+    if is_unified_diff(diff) {
         return (summarize_unified_diff_hunks(diff), None);
     }
-    let effective_budget = if op == FileOp::Preview {
-        budget.min(PREVIEW_DIFF_MAX_CHARS)
-    } else {
-        budget
-    };
-    fold_text(diff, effective_budget, |_| Continuation::ReadPath {
+    fold_text(diff, budget, |_| Continuation::ReadPath {
         path: path.to_owned(),
         offset_line: 1,
     })

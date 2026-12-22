@@ -3,7 +3,6 @@
 pub mod apply_patch;
 pub mod apply_patch_engine;
 pub mod arg_estimate;
-pub mod confirm_apply;
 pub mod copy_range;
 pub mod edit;
 pub mod file_glob;
@@ -14,7 +13,6 @@ pub mod file_state;
 pub mod grep_tool;
 pub mod journal;
 pub(crate) mod match_diag;
-pub mod pending;
 pub mod read_image;
 pub mod support;
 pub mod v2;

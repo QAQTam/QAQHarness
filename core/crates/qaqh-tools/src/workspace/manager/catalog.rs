@@ -205,18 +205,12 @@ mod tests {
             Some(ToolUnavailableReason::ModelLacksImageInput),
             "read_image 会返回图像，模型不吃图时必须标不可用"
         );
-        assert_eq!(
-            reason(&catalog, "confirm_apply"),
-            Some(ToolUnavailableReason::ModelLacksImageInput),
-            "confirm_apply 会把既有产图结果带回模型"
-        );
         for name in ["read", "grep", "exec_command", "write"] {
             assert_eq!(reason(&catalog, name), None, "{name} 不该被视觉能力牵连");
         }
 
         let sighted = standard_catalog(&manager, &sighted_model());
         assert_eq!(reason(&sighted, "read_image"), None);
-        assert_eq!(reason(&sighted, "confirm_apply"), None);
     }
 
     #[test]

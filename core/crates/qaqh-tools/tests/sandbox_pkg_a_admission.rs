@@ -295,13 +295,12 @@ fn admission_order_and_unclassified_proof_end_to_end() {
             json!({
                 "cmd": "rg foo > out.txt",
                 "shell": "bash",
-                "with_escalated_permissions": true,
-                "justification": "pkg-a admission counterproof",
+                "escalate_reason": "pkg-a admission counterproof",
             }),
         );
         assert_asks(
             escalated,
-            "with-proof with_escalated_permissions=true runs outside the sandbox",
+            "with-proof escalate_reason runs outside the sandbox",
         );
         let mut disabled_context = context(ws, PermissionLevel::WorkspaceWrite);
         disabled_context.sandbox_spec = SandboxSpec::disabled();

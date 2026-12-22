@@ -127,7 +127,7 @@ impl ToolManager {
             };
             let spec = tool.spec();
             let mut input_schema = tool.input_schema().clone();
-            qaqh_tool_core::v2::inject_brief_property(&mut input_schema);
+            qaqh_tool_core::v2::inject_description_property(&mut input_schema, name == "exec_command");
             let descriptor = ToolDescriptor {
                 name: ToolName::new(name).expect("registry names are validated at build"),
                 display_name: None,

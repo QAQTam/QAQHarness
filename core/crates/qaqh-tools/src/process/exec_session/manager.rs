@@ -1922,8 +1922,6 @@ mod tests {
                 context.clone(),
                 &serde_json::json!({
                     "cmd": "X=$(dd if=/dev/zero bs=1048576 count=192 2>/dev/null | tr '\\0' 'x'); sleep 30",
-                    "tty": false,
-                    "yield_time_ms": 10000,
                 }),
             )
             .expect("args decode ok")
@@ -1951,7 +1949,7 @@ mod tests {
         let survivor = qaqh_tool_core::v2::ErasedAsyncTool::erase(crate::process::exec_session::ExecCommandTool)
             .run(
                 context,
-                &serde_json::json!({ "cmd": "printf alive", "tty": false, "yield_time_ms": 1000 }),
+                &serde_json::json!({ "cmd": "printf alive" }),
             )
             .expect("args decode ok")
             .await

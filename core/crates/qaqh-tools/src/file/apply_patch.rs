@@ -14,20 +14,7 @@ use crate::file::tool_api::{ToolCallContext, ToolExecutionError};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyPatchArgs {
-
     /// Codex patch text.
-    #[serde(alias = "patch")]
-    pub input: String,
-    /// Preview only.
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ApplyPatchPreviewArgs {
-
-    /// Codex patch text to preflight without writing files.
     #[serde(alias = "patch")]
     pub input: String,
 }
@@ -37,7 +24,6 @@ pub struct ApplyPatchOutput {
     pub timeis: String,
     pub status: String,
     pub format: String,
-    pub dry_run: bool,
     pub files: usize,
     pub insertions: usize,
     pub deletions: usize,
@@ -48,8 +34,6 @@ pub struct ApplyPatchOutput {
     pub overwritten: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pending_id: Option<String>,
 }
 
 pub struct ApplyPatchTool {
@@ -65,7 +49,7 @@ impl ApplyPatchTool {
         ctx: &ToolCallContext,
         args: ApplyPatchArgs,
     ) -> Result<ApplyPatchOutput, ToolExecutionError> {
-        use crate::file::apply_patch_engine::{apply_patch_engine, dry_run_patch_engine};
+        use crate::file::apply_patch_engine::apply_patch_engine;
 
         if args.input.is_empty() {
             return Err(mutation_error(
@@ -79,13 +63,7 @@ impl ApplyPatchTool {
         }
 
         let patch = args.input;
-        let dry_run = args.dry_run;
-        let outcome = if dry_run {
-            dry_run_patch_engine(&patch, &ctx.workspace_root)
-        } else {
-            apply_patch_engine(&patch, &ctx.workspace_root)
-        };
-        let outcome = match outcome {
+        let outcome = match apply_patch_engine(&patch, &ctx.workspace_root) {
             Ok(outcome) => outcome,
             Err(error) => {
                 let (code, hint) = error_code_and_hint(&error);
@@ -121,48 +99,35 @@ impl ApplyPatchTool {
             insertions += added;
             deletions += removed;
 
-            if !dry_run {
-                if let Some(new) = &delta.new {
-
-                    self.files.record_write(&delta.resolved_path, new);
-                }
-                crate::file::journal::record_change(
-                    &ctx.session_id,
-                    "",
-                    "apply_patch",
-                    &delta.path,
-                    operation,
-                    delta.old.as_deref(),
-                    delta.new.as_deref(),
-                    "ok",
-                );
+            if let Some(new) = &delta.new {
+                self.files.record_write(&delta.resolved_path, new);
             }
+            crate::file::journal::record_change(
+                &ctx.session_id,
+                "",
+                "apply_patch",
+                &delta.path,
+                operation,
+                delta.old.as_deref(),
+                delta.new.as_deref(),
+                "ok",
+            );
         }
 
         let files = outcome.affected.added.len()
             + outcome.affected.modified.len()
             + outcome.affected.deleted.len();
         let overwritten: Vec<String> = Vec::new();
-        let touched: Vec<String> = if dry_run {
-            outcome
-                .deltas
-                .iter()
-                .map(|delta| delta.path.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let pending_id = if dry_run {
-            Some(crate::file::pending::store("apply_patch", &json!({"input": patch})))
-        } else {
-            None
-        };
+        let touched: Vec<String> = outcome
+            .deltas
+            .iter()
+            .map(|delta| delta.path.clone())
+            .collect();
 
         Ok(ApplyPatchOutput {
             timeis: crate::file::now_utc8(),
             status: "ok".to_string(),
             format: "codex".to_string(),
-            dry_run,
             files,
             insertions,
             deletions,
@@ -171,7 +136,6 @@ impl ApplyPatchTool {
             deleted: outcome.affected.deleted,
             overwritten,
             touched,
-            pending_id,
         })
     }
 }
@@ -249,12 +213,12 @@ pub(super) fn exec_apply_patch_in_ws(
 }
 
     #[cfg(test)]
-    fn apply_result_in(workspace: &str, patch: &str, dry_run: bool) -> crate::file::support::test_wire::TestToolResult {
-        let mut args = serde_json::json!({ "patch": patch });
-        if dry_run {
-            args["dry_run"] = serde_json::json!(true);
-        }
-        exec_apply_patch_in_ws(&crate::file::FileRuntime::default(), workspace, &args)
+    fn apply_result_in(workspace: &str, patch: &str) -> crate::file::support::test_wire::TestToolResult {
+        exec_apply_patch_in_ws(
+            &crate::file::FileRuntime::default(),
+            workspace,
+            &serde_json::json!({ "patch": patch }),
+        )
     }
 
 #[cfg(test)]
@@ -382,26 +346,14 @@ mod tests {
     }
 
     #[test]
-    fn codex_format_dry_run_prechecks_without_writing() {
-        let (dir, ws) = repo_with_commit(&[("a.txt", "line1\nline2\n")]);
-        let patch = "\
-*** Begin Patch
-*** Update File: a.txt
-@@
--line2
-++LINE2
-*** End Patch
-";
-        let out = run_in(&crate::file::FileRuntime::default(), &ws, patch, serde_json::json!({ "dry_run": true }));
-        assert_eq!(out["status"], "ok", "got: {out}");
-        assert_eq!(out["dry_run"], true);
-        assert_eq!(out["files"], 1);
-        assert!(out["touched"][0].as_str().unwrap().ends_with("a.txt"));
-
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "line1\nline2\n"
-        );
+    fn retired_dry_run_field_is_rejected_fail_closed() {
+        let parsed = serde_json::from_value::<ApplyPatchArgs>(serde_json::json!({
+            "input": "*** Begin Patch\n*** End Patch\n",
+            "dry_run": true,
+        }));
+        assert!(parsed.is_err(), "retired dry_run field must be rejected");
+        let schema = crate::file::tool_api::schema::schema_of::<ApplyPatchArgs>();
+        assert!(schema["properties"].get("dry_run").is_none());
     }
 
     #[test]
@@ -433,7 +385,7 @@ mod tests {
 +clobbered
 *** End Patch
 ";
-        let out = run_in(&crate::file::FileRuntime::default(), &ws, patch, serde_json::json!({ "dry_run": true }));
+        let out = run_in(&crate::file::FileRuntime::default(), &ws, patch, serde_json::json!({}));
         assert_eq!(out["status"], "error", "got: {out}");
         assert_eq!(out["code"], "would_overwrite", "got: {out}");
         let hint = out["hint"].as_str().unwrap_or_default();
@@ -441,8 +393,6 @@ mod tests {
             hint.contains("overwrite"),
             "hint must state the overwrite: {out}"
         );
-
-        assert!(out.get("pending_id").is_none(), "got: {out}");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "one\ntwo\nthree\nfour\nfive\n"
@@ -610,7 +560,7 @@ mod tests {
 *** Delete File: c.txt
 *** End Patch
 ";
-        let result = apply_result_in(&workspace, patch, false);
+        let result = apply_result_in(&workspace, patch);
         assert!(result.is_success(), "{}", result.model_text());
         assert_eq!(
             result.output["added"],
@@ -635,30 +585,10 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_preview_writes_nothing_and_returns_a_pending_id() {
-        let (dir, workspace) = repo_with_commit(&[("a.txt", "line1\nline2\n")]);
-        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-line2\n+LINE2\n*** End Patch\n";
-        let result = apply_result_in(&workspace, patch, true);
-        assert!(result.is_success(), "{}", result.model_text());
-        assert!(
-            result.output["pending_id"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty()),
-            "dry_run must expose a pending_id: {}",
-            result.output
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "line1\nline2\n",
-            "预览不落盘"
-        );
-    }
-
-    #[test]
     fn crlf_file_keeps_its_line_endings_and_only_the_edited_line_changes() {
         let (dir, workspace) = repo_with_commit(&[("w.txt", "line1\r\nline2\r\nline3\r\n")]);
         let patch = "*** Begin Patch\n*** Update File: w.txt\n@@\n-line2\n+LINE2\n*** End Patch\n";
-        let result = apply_result_in(&workspace, patch, false);
+        let result = apply_result_in(&workspace, patch);
         assert!(result.is_success(), "{}", result.model_text());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("w.txt")).unwrap(),

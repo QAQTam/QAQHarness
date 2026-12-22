@@ -12,7 +12,6 @@ use qaqh_tool_core::v2::{
 use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 
 use crate::file::apply_patch::ApplyPatchTool;
-use crate::file::confirm_apply::ConfirmApplyTool;
 use crate::file::copy_range::CopyRangeTool;
 use crate::file::edit::handler::EditTool;
 use crate::file::file_glob::GlobTool;
@@ -45,11 +44,6 @@ const MUTATING: ToolCapabilities = ToolCapabilities {
     workspace_bound: true,
     interactive: false,
     image_output: false,
-};
-
-const MUTATING_IMAGE: ToolCapabilities = ToolCapabilities {
-    image_output: true,
-    ..MUTATING
 };
 
 fn spec_of(
@@ -210,7 +204,7 @@ impl AsyncTool for GrepTool {
         spec_of(
             "grep",
             ToolDomain::Search,
-            "Search file contents using ripgrep regex; pass context_before/context_after to avoid a follow-up read.",
+            "Search file contents using ripgrep regex (smart-case); pass context to avoid a follow-up read.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -244,8 +238,12 @@ impl AsyncTool for GrepTool {
                     .iter()
                     .map(|hit| SearchHit {
                         path: hit.path.clone(),
-                        line: Some(hit.line),
-                        excerpt: hit.content.clone(),
+                        line: (!output.files_only).then_some(hit.line),
+                        excerpt: if output.files_only {
+                            String::new()
+                        } else {
+                            hit.content.clone()
+                        },
                         is_context: false,
                     })
                     .chain(output.context_lines.iter().map(|hit| SearchHit {
@@ -328,7 +326,6 @@ impl AsyncTool for EditTool {
                         .clone()
                         .unwrap_or_else(|| output.model_text.clone()),
                 },
-                pending_id: None,
             })
         })
     }
@@ -387,9 +384,7 @@ fn write_artifact_of(
     args: crate::file::file_mutate::WriteArgs,
 ) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
     let output = tool.execute(&ctx, args).map_err(to_failure)?;
-    let op = if output.dry_run {
-        FileOp::Preview
-    } else if output.created {
+    let op = if output.created {
         FileOp::Created
     } else {
         FileOp::Updated
@@ -406,7 +401,6 @@ fn write_artifact_of(
                 output.lines_removed,
             ),
         },
-        pending_id: output.pending_id.clone(),
     })
 }
 
@@ -456,7 +450,6 @@ impl AsyncTool for DeleteTool {
                 diff: ContentRef2::Inline {
                     text: output.trash_path.clone(),
                 },
-                pending_id: None,
             })
         })
     }
@@ -545,11 +538,7 @@ fn patch_artifact_of(
     };
     Ok(ToolArtifact::FileMutation {
         path,
-        op: if output.dry_run {
-            FileOp::Preview
-        } else {
-            FileOp::Patched
-        },
+        op: FileOp::Patched,
         lines_added: output.insertions as u64,
         lines_removed: output.deletions as u64,
         diff: ContentRef2::Inline {
@@ -559,7 +548,6 @@ fn patch_artifact_of(
                 output.deleted
             ),
         },
-        pending_id: output.pending_id.clone(),
     })
 }
 
@@ -628,103 +616,9 @@ impl AsyncTool for CopyRangeTool {
                         output.source_range[1], output.target_path, output.insert_at
                     ),
                 },
-                pending_id: None,
             })
         })
     }
-}
-
-impl AsyncTool for ConfirmApplyTool {
-    type Args = crate::file::confirm_apply::ConfirmApplyArgs;
-
-    fn spec(&self) -> ToolSpec {
-        spec_of(
-            "confirm_apply",
-            ToolDomain::File,
-            "Apply or discard a dry_run pending_id.",
-            ToolCategory::Write,
-            ToolRisk::Write,
-            MUTATING_IMAGE,
-            Duration::from_secs(60),
-        )
-    }
-
-    fn search_tags(&self) -> &'static [&'static str] {
-        &["patch", "dry_run", "preview", "confirm", "pending_id"]
-    }
-
-    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
-        qaqh_tool_core::v2::ToolDisplayMeta::new(
-            qaqh_protocol::ToolIcon::Edit,
-            "确认应用改动",
-            "已确认应用",
-        )
-    }
-
-    fn mode_membership(&self) -> ToolModeMembership {
-        ToolModeMembership {
-            ptc_wrapped: false,
-            standard_direct: false,
-            minimal: true,
-            minimal_b: true,
-            minimal_c: true,
-        }
-    }
-
-    fn resources(&self, _args: &Self::Args) -> ResourceScope {
-
-        ResourceScope::Opaque(qaqh_tool_core::v2::OpaqueBoundary::ProgrammaticSubcalls)
-    }
-
-    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        let tool = ConfirmApplyTool {
-            files: self.files.clone(),
-        };
-        qaqh_tool_core::v2::spawn_blocking_tool(move || confirm_apply_artifact_of(&tool, &ctx, args))
-    }
-}
-
-fn confirm_apply_artifact_of(
-    tool: &ConfirmApplyTool,
-    ctx: &Arc<ToolCallContext>,
-    args: crate::file::confirm_apply::ConfirmApplyArgs,
-) -> Result<ToolArtifact, qaqh_tool_core::v2::ToolFailure> {
-    let output = tool.execute(&ctx, args).map_err(to_failure)?;
-    if !output.applied {
-        return Ok(ToolArtifact::ControlAck {
-            tool: "confirm_apply".to_string(),
-            message: output.status,
-        });
-    }
-    let result = output.result.unwrap_or(serde_json::Value::Null);
-    let created = result
-        .get("created")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    Ok(ToolArtifact::FileMutation {
-        path: result
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        op: if created {
-            FileOp::Created
-        } else {
-            FileOp::Updated
-        },
-        lines_added: result
-            .get("lines_added")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or_default(),
-        lines_removed: result
-            .get("lines_removed")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or_default(),
-        diff: ContentRef2::Inline {
-            text: output.status,
-        },
-        pending_id: Some(output.pending_id),
-    })
 }
 
 impl AsyncTool for ReadImageTool {
@@ -820,9 +714,6 @@ pub fn v2_tools(files: &FileRuntime) -> Vec<ErasedAsyncTool> {
         ErasedAsyncTool::erase(CopyRangeTool {
             files: files.clone(),
         }),
-        ErasedAsyncTool::erase(ConfirmApplyTool {
-            files: files.clone(),
-        }),
         read_image_tool(),
     ]
 }
@@ -867,16 +758,16 @@ mod tests {
     }
 
     #[test]
-    fn all_ten_specs_are_declared_and_match_capability_table() {
+    fn all_nine_specs_are_declared_and_match_capability_table() {
         let files = FileRuntime::default();
         let tools = v2_tools(&files);
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 9);
         let mut names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
         names.sort();
         assert_eq!(
             names,
             vec![
-                "apply_patch", "confirm_apply", "copy_range", "delete", "edit", "glob", "grep",
+                "apply_patch", "copy_range", "delete", "edit", "glob", "grep",
                 "read", "read_image", "write",
             ]
         );
@@ -1003,7 +894,8 @@ mod tests {
     #[tokio::test]
     async fn grep_tool_preserves_filter_empty_and_truncation_meta_in_search_hits() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "needle\nneedle\n").unwrap();
+        let many: String = (0..220).map(|i| format!("needle {i}\n")).collect();
+        std::fs::write(dir.path().join("a.rs"), many).unwrap();
         let tool = ErasedAsyncTool::erase(GrepTool {
             files: FileRuntime::default(),
         });
@@ -1032,7 +924,7 @@ mod tests {
         let truncated_out = tool
             .run(
                 ctx(dir.path()),
-                &serde_json::json!({ "pattern": "needle", "max_results": 1 }),
+                &serde_json::json!({ "pattern": "needle" }),
             )
             .expect("decode ok")
             .await
@@ -1040,7 +932,7 @@ mod tests {
         let ToolArtifact::SearchHits { meta, total_matches, .. } = &truncated_out else {
             panic!("grep must produce SearchHits");
         };
-        assert_eq!(*total_matches, Some(1));
+        assert_eq!(*total_matches, Some(200));
         assert!(meta.truncated, "{meta:?}");
         let rendered_trunc = qaqh_tool_core::v2::project_model(
             &truncated_out,
@@ -1048,5 +940,21 @@ mod tests {
             &qaqh_tool_core::v2::FoldPolicy::default(),
         );
         assert!(rendered_trunc.text.contains("(truncated)"), "{}", rendered_trunc.text);
+
+        let files_only_out = tool
+            .run(
+                ctx(dir.path()),
+                &serde_json::json!({ "pattern": "needle", "files_only": true }),
+            )
+            .expect("decode ok")
+            .await
+            .expect("run ok");
+        let ToolArtifact::SearchHits { hits, total_matches, .. } = &files_only_out else {
+            panic!("grep must produce SearchHits");
+        };
+        assert_eq!(*total_matches, Some(1));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].line, None);
+        assert!(hits[0].excerpt.is_empty());
     }
 }

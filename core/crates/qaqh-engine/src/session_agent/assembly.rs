@@ -365,24 +365,6 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
             global_allowed_tools,
         );
     }
-    let (defs, ptc_instructions) = {
-        let manager = tool_manager
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (
-            tool_defs(&manager),
-            crate::ptc_host::ptc_instructions(&tool_mode, &manager),
-        )
-    };
-    let mut provider = provider_spec(config, defs)?.with_ptc_instructions(ptc_instructions);
-
-    if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
-        let (title, source) = owner.title_state();
-        if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
-            crate::session_title::ensure_declared(&mut provider.tools);
-        }
-    }
-
     let persisted_trusted_dirs = trusted_store
         .as_ref()
         .map(|store| store.snapshot())
@@ -394,6 +376,25 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         persisted_trusted_dirs,
         config.sandbox.enabled,
     );
+
+    let (mut defs, ptc_instructions) = {
+        let manager = tool_manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            tool_defs(&manager),
+            crate::ptc_host::ptc_instructions(&tool_mode, &manager),
+        )
+    };
+    crate::tool_surface::filter_defs_for_sandbox(&mut defs, policy.sandbox_spec.enabled);
+    let mut provider = provider_spec(config, defs)?.with_ptc_instructions(ptc_instructions);
+
+    if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
+        let (title, source) = owner.title_state();
+        if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
+            crate::session_title::ensure_declared(&mut provider.tools);
+        }
+    }
 
     let port = Arc::new(WorkspaceToolPort::new(
         session_id,

@@ -8,16 +8,15 @@ allowed-tools: exec_command write_stdin
 
 # Execution Sessions
 
-`cmd` is wrapped by the selected shell; `workdir` defaults to the workspace
+`cmd` runs in the host's default shell; `workdir` defaults to the workspace
 root. The child environment is minimal — pass required variables explicitly.
 
-- A command that outlives its initial wait returns an `exec_session_id`; use
-  `write_stdin` to read output or send terminal input.
+- A command that outlives its 10s initial wait returns an `exec_session_id`;
+  use `write_stdin` to read output or send terminal input.
 - Wait out long builds with one long poll: `write_stdin` with empty `chars`
   and a large `yield_time_ms` (≤ 300000); it returns as soon as the process
   exits. Repeat only if the window expires.
 - `timeout_ms` is a hard deadline: reaching it stops the process tree.
-- Ordinary commands keep stdout/stderr as separate streams; `tty: true` only
-  for interactive terminal semantics.
+- Commands run with PTY enabled by default (except sandboxed Windows pipes).
 - Never use `exec_command` to bypass a typed file tool's permission or
   stale-file checks.

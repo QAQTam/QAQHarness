@@ -13,18 +13,13 @@ use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecu
 use crate::file::walk_limit::{WalkLimit, WalkStop};
 
 const DEFAULT_MAX_RESULTS: usize = 500;
-const MAX_RESULTS_CAP: usize = 10_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GlobArgs {
-    #[serde(default)]
     pub pattern: String,
     #[serde(default)]
     pub path: Option<String>,
-    /// Max results (default 500)
-    #[serde(default)]
-    pub max_results: Option<u64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -60,10 +55,7 @@ impl GlobTool {
             ));
         }
 
-        let max_results = args
-            .max_results
-            .unwrap_or(DEFAULT_MAX_RESULTS as u64)
-            .clamp(1, MAX_RESULTS_CAP as u64) as usize;
+        let max_results = DEFAULT_MAX_RESULTS;
 
         let glob = globset::GlobBuilder::new(pattern)
             .literal_separator(true)
@@ -324,10 +316,18 @@ mod tests {
         .expect_err("invalid glob must error");
         assert_eq!(error_code(invalid), "execution");
 
-        let missing = GlobTool
-            .execute(&ctx(dir.path()), parse_args(serde_json::json!({})))
-            .expect_err("missing pattern must error");
-        assert_eq!(error_code(missing), "execution");
+        let blank = GlobTool
+            .execute(
+                &ctx(dir.path()),
+                parse_args(serde_json::json!({ "pattern": "   " })),
+            )
+            .expect_err("blank pattern must error");
+        assert_eq!(error_code(blank), "execution");
+
+        assert!(
+            serde_json::from_value::<GlobArgs>(serde_json::json!({})).is_err(),
+            "missing pattern must fail schema decode"
+        );
 
         let none = run(dir.path(), serde_json::json!({ "pattern": "*.toml" }))
             .expect("empty match is success");
@@ -352,30 +352,29 @@ mod tests {
     }
 
     #[test]
-    fn glob_respects_max_results() {
-        let dir = fixture();
-        let output = run(
-            dir.path(),
-            serde_json::json!({ "pattern": "**/*", "max_results": 2 }),
-        )
-        .expect("glob succeeds");
-        assert!(output.truncated);
-        assert_eq!(output.matches.len(), 2);
-        assert_eq!(output.count, 2);
+    fn glob_rejects_retired_max_results_and_requires_pattern() {
+        assert!(
+            serde_json::from_value::<GlobArgs>(serde_json::json!({
+                "pattern": "**/*",
+                "max_results": 2,
+            }))
+            .is_err(),
+            "retired max_results must be rejected fail-closed"
+        );
     }
 
     #[test]
     fn glob_schema_is_type_generated() {
-
         let schema = crate::file::tool_api::schema::schema_of::<GlobArgs>();
         assert!(
             schema["properties"]["pattern"].is_object(),
             "generated input schema must carry pattern"
         );
         assert!(
-            schema["properties"]["max_results"].is_object(),
-            "generated input schema must carry max_results"
+            schema["properties"].get("max_results").is_none(),
+            "retired max_results must not appear in schema: {schema}"
         );
+        assert_eq!(schema["required"], serde_json::json!(["pattern"]));
         assert_eq!(schema["additionalProperties"], serde_json::json!(false));
     }
 

@@ -35,7 +35,7 @@ struct ExecSessionGrant {
     prefix: String,
     /// `posix` / `powershell` / `cmd`（来自 `exec_shell_kind`）。
     shell: &'static str,
-    /// 是否来自 `with_escalated_permissions=true` 的批准；两个维度互不包含。
+    /// 是否来自 `escalate_reason` 非空的越沙箱批准；两个维度互不包含。
     escalated: bool,
 }
 
@@ -61,9 +61,9 @@ fn shell_key(hint: Option<&str>) -> &'static str {
 }
 
 fn escalated_flag(args: &serde_json::Value) -> bool {
-    args.get("with_escalated_permissions")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    args.get("escalate_reason")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|reason| !reason.trim().is_empty())
 }
 
 /// 从 `cmd` 提取会话授权前缀：取用户实际看到的完整命令文本（去首尾空白），**不截短**。
@@ -226,7 +226,7 @@ impl SessionApprovalStore {
 
 /// B7：批准只替代“本次审批”，不得隐式修改 `NetworkPolicy`。
 ///
-/// - 带 `with_escalated_permissions=true` 的 `exec_command` 获批后，沿用既有语义使用
+/// - 带 `escalate_reason` 的 `exec_command` 获批后，沿用既有语义使用
 ///   `SandboxSpec::disabled()`（仅本次调用；policy 本身不落回写）；
 /// - 非提权命令获批（Once / Session / Persistent 任一来源）保持原 `sandbox_spec`，
 ///   network 不变。旧实现在这里把 `network` 改成 `disabled().network`（Allow），
@@ -379,7 +379,7 @@ mod tests {
         assert!(store.matches_exec(&serde_json::json!({ "cmd": "cargo test --lib", "shell": "bash" })));
         assert!(
             !store.matches_exec(
-                &serde_json::json!({ "cmd": "cargo test --lib", "shell": "bash", "with_escalated_permissions": true })
+                &serde_json::json!({ "cmd": "cargo test --lib", "shell": "bash", "escalate_reason": "need host network" })
             ),
             "a non-escalated grant must not cover the escalated dimension"
         );
@@ -438,8 +438,8 @@ mod tests {
             "C:/qaqh-session-grant-probe-ws",
         ));
         assert_eq!(base.network, NetworkPolicy::Deny);
-        let plain = serde_json::json!({ "cmd": "cargo test", "with_escalated_permissions": false });
-        let escalated = serde_json::json!({ "cmd": "cargo test", "with_escalated_permissions": true });
+        let plain = serde_json::json!({ "cmd": "cargo test" });
+        let escalated = serde_json::json!({ "cmd": "cargo test", "escalate_reason": "need host network" });
 
         for approved in [true, false] {
             let kept = approved_exec_sandbox_spec(&base, "exec_command", &plain, approved);

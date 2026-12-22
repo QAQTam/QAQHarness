@@ -30,7 +30,7 @@ separated by a blank line; optional `Options:` followed by unique `- option`
 lines; optional `Multiple: yes|no` (omission = `no`, `yes` requires options);
 optional `Allow custom: yes|no` (omission = `yes`, `no` requires options).
 No fences, JSON, or commentary — the entire `input` field is the document.
-The outer tool call JSON accepts an optional `brief` summary alongside `input`;
+The outer tool call JSON accepts an optional `description` summary alongside `input`;
 do not pass any other fields.
 Limits: 16 KiB total, ≤ 10 questions, ≤ 10 options per question, ≤ 1,000
 characters per question, ≤ 200 per option.

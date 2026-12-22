@@ -22,7 +22,6 @@ fn full_surface_lands_on_the_manager_projection() {
         "grep",
         "apply_patch",
         "copy_range",
-        "confirm_apply",
         "read_image",
 
         "exec_command",

@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn read_only_tools_get_no_estimator() {
-        for tool in ["read", "grep", "exec", "confirm_apply", "journal"] {
+        for tool in ["read", "grep", "exec", "journal"] {
             assert!(ArgLineEstimator::for_tool(tool).is_none(), "{tool}");
         }
     }

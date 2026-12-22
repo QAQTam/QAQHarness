@@ -48,8 +48,7 @@ mod tests {
                             "name": "exec_command",
                             "arguments": serde_json::json!({
                                 "cmd": cmd,
-                                "with_escalated_permissions": true,
-                                "justification": "test permission rejection"
+                                "escalate_reason": "test permission rejection"
                             }).to_string()
                         }
                     }]

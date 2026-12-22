@@ -270,34 +270,34 @@ fn transcript_page_tool_calls_scoped_to_page_blocks_only() {
 }
 
 #[test]
-fn tool_call_brief_persists_from_args_and_projects_into_view() {
+fn tool_call_description_persists_from_args_and_projects_into_view() {
     let (_dir, db) = open_db();
     db.write_blocking(|conn| {
-        seed_session(conn, "ses-brief");
-        crate::db::turns::start_turn(conn, "turn-1", "ses-brief", None)?;
+        seed_session(conn, "ses-desc");
+        crate::db::turns::start_turn(conn, "turn-1", "ses-desc", None)?;
         db_store::tool_calls::upsert_tool_call(
             conn,
             &db_store::tool_calls::ToolCallUpsert {
-                call_id: "call-brief".to_string(),
-                session_id: "ses-brief".to_string(),
+                call_id: "call-desc".to_string(),
+                session_id: "ses-desc".to_string(),
                 turn_id: "turn-1".to_string(),
                 tool_name: "read".to_string(),
-                args_json: Some(r#"{"path":"a.rs","brief":"读取主模块入口"}"#.to_string()),
+                args_json: Some(r#"{"path":"a.rs","description":"读取主模块入口"}"#.to_string()),
                 status: "running",
             },
         )?;
         Ok::<_, DbError>(())
     })
-    .expect("seed brief");
+    .expect("seed description");
 
     let row = db
-        .read_blocking(|conn| db_store::tool_calls::tool_call_by_id(conn, "call-brief"))
+        .read_blocking(|conn| db_store::tool_calls::tool_call_by_id(conn, "call-desc"))
         .expect("read row")
         .expect("row exists");
-    assert_eq!(row.brief.as_deref(), Some("读取主模块入口"));
+    assert_eq!(row.description.as_deref(), Some("读取主模块入口"));
 
     let view = db
         .read_blocking(|conn| crate::db::projection::tool_call_view(conn, &row))
         .expect("project view");
-    assert_eq!(view.brief.as_deref(), Some("读取主模块入口"));
+    assert_eq!(view.description.as_deref(), Some("读取主模块入口"));
 }

@@ -57,7 +57,7 @@ fn normalize_ask_args(
     qaqh_tools::workspace::ask_user::NormalizedAsk,
     qaqh_tools::workspace::ask_user::AskUserError,
 > {
-    qaqh_tools::workspace::ask_user::normalize_ask_user(&qaqh_tool_core::v2::strip_brief(input))
+    qaqh_tools::workspace::ask_user::normalize_ask_user(&qaqh_tool_core::v2::strip_description(input))
 }
 
 fn dismiss_outcome(
@@ -276,18 +276,19 @@ mod tests {
         "ASK v1\nQuestion: Choose A or B?\nOptions:\n- A\n- B\nAllow custom: no";
 
     #[test]
-    fn normalize_ask_args_strips_brief_and_rejects_unknown_fields() {
-        let with_brief = serde_json::json!({
+    fn normalize_ask_args_strips_description_and_rejects_unknown_fields() {
+        let with_description = serde_json::json!({
             "input": VALID_ASK,
-            "brief": "询问部署方案",
+            "description": "询问部署方案",
         });
-        let ask = normalize_ask_args(&with_brief).expect("brief must be accepted and stripped");
+        let ask = normalize_ask_args(&with_description)
+            .expect("description must be accepted and stripped");
         assert_eq!(ask.questions.len(), 1);
         assert_eq!(ask.questions[0].question, "Choose A or B?");
 
         let with_extra = serde_json::json!({
             "input": VALID_ASK,
-            "brief": "询问部署方案",
+            "description": "询问部署方案",
             "extra": true,
         });
         assert_eq!(

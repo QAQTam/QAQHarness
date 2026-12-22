@@ -2796,7 +2796,7 @@ data class MobileToolCallView (
     , 
     val `toolName`: kotlin.String
     , 
-    val `brief`: kotlin.String?
+    val `description`: kotlin.String?
     , 
     val `status`: kotlin.String
     , 
@@ -2836,7 +2836,7 @@ public object FfiConverterTypeMobileToolCallView: FfiConverterRustBuffer<MobileT
             FfiConverterString.allocationSize(value.`toolCallId`) +
             FfiConverterOptionalString.allocationSize(value.`turnId`) +
             FfiConverterString.allocationSize(value.`toolName`) +
-            FfiConverterOptionalString.allocationSize(value.`brief`) +
+            FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterString.allocationSize(value.`status`) +
             FfiConverterULong.allocationSize(value.`startedAtMs`) +
             FfiConverterOptionalULong.allocationSize(value.`finishedAtMs`) +
@@ -2847,7 +2847,7 @@ public object FfiConverterTypeMobileToolCallView: FfiConverterRustBuffer<MobileT
             FfiConverterString.write(value.`toolCallId`, buf)
             FfiConverterOptionalString.write(value.`turnId`, buf)
             FfiConverterString.write(value.`toolName`, buf)
-            FfiConverterOptionalString.write(value.`brief`, buf)
+            FfiConverterOptionalString.write(value.`description`, buf)
             FfiConverterString.write(value.`status`, buf)
             FfiConverterULong.write(value.`startedAtMs`, buf)
             FfiConverterOptionalULong.write(value.`finishedAtMs`, buf)

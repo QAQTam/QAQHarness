@@ -34,7 +34,7 @@ pub use registry::{
 };
 pub use scope::{OpaqueBoundary, ResourceAccess, ResourceScope};
 pub use spec::{
-    inject_brief_property, spawn_blocking_tool, strip_brief, AsyncTool, BoxToolFuture,
+    inject_description_property, spawn_blocking_tool, strip_description, AsyncTool, BoxToolFuture,
     ErasedAsyncTool,
     ToolDisplayMeta, ToolDomain, ToolModeMembership, ToolSpec,
 };

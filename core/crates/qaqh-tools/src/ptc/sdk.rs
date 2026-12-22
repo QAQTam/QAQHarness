@@ -171,7 +171,7 @@ fn render_object(root: &Value, node: &Value, indent: usize, depth: usize) -> Str
     keys.sort();
     let mut lines = Vec::new();
     for k in keys {
-        if k.as_str() == "brief" {
+        if k.as_str() == "description" {
             continue;
         }
         let prop = &props[k];
@@ -272,7 +272,7 @@ mod tests {
                         ],
                         "description": "Wrapper shell."
                     },
-                    "brief": {
+                    "description": {
                         "type": "string",
                         "description": "UI summary."
                     }
@@ -283,6 +283,6 @@ mod tests {
         assert!(rendered.contains("/** Wait ms (250..=30000). */"), "{rendered}");
         assert!(rendered.contains("yield_time_ms?: number | null;"), "{rendered}");
         assert!(rendered.contains("\"bash\" | \"zsh\" | \"sh\" | null"), "{rendered}");
-        assert!(!rendered.contains("brief?:"), "{rendered}");
+        assert!(!rendered.contains("description?:"), "{rendered}");
     }
 }

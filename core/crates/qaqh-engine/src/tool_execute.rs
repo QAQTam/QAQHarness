@@ -124,7 +124,7 @@ impl WorkspaceToolPort {
         let mut context = context;
         // B7 / P0-9：批准只替代“本次审批”，不得隐式开网。非提权 exec 获批（Once /
         // Session / Persistent 任一来源）保持原 sandbox_spec（network 不变）；只有
-        // `with_escalated_permissions=true` 的 exec_command 获批后沿用既有的
+        // 带 `escalate_reason` 的 exec_command 获批后沿用既有的
         // `SandboxSpec::disabled()` 语义，且仅作用于本次调用的 context。
         context.sandbox_spec = crate::tool_job::approved_exec_sandbox_spec(
             &context.sandbox_spec,

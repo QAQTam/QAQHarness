@@ -5,6 +5,17 @@ pub fn bootstrap() -> String {
     Shell::detect().path().to_string()
 }
 
+pub fn default_shell_name() -> &'static str {
+    match Shell::detect() {
+        Shell::Bash => "bash",
+        Shell::Zsh => "zsh",
+        Shell::Sh => "sh",
+        Shell::PowerShell => "pwsh",
+        Shell::WindowsPowerShell => "powershell",
+        Shell::Cmd => "cmd",
+    }
+}
+
 pub fn register_shell(path: &str) {
     Shell::register_shell(path);
 }

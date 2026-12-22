@@ -443,7 +443,7 @@ mod tests {
             tool_call_id: ToolCallId::new(call_id).expect("cid"),
             turn_id: Some(TurnId::new("turn-1").expect("tid")),
             tool_name: "a2ui".to_string(),
-            brief: Some("render surface".to_string()),
+            description: Some("render surface".to_string()),
             status: ToolCallStatus::Succeeded,
             args: None,
             output: None,

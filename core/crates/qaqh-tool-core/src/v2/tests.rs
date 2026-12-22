@@ -772,7 +772,6 @@ fn file_mutation_omits_full_unified_diff_from_model_text_while_keeping_v3_diff()
         diff: ContentRef2::Inline {
             text: unified.clone(),
         },
-        pending_id: None,
     };
 
     let model = project_model(&artifact, &OutputBudget::default(), &FoldPolicy::default());

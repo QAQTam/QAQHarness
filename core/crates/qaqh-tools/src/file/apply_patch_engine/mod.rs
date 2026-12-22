@@ -588,66 +588,6 @@ fn commit_prepared_hunk(
     Ok(())
 }
 
-pub fn dry_run_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, EngineError> {
-    let hunks = parse_patch(patch)?.hunks;
-    if hunks.is_empty() {
-        return Err(EngineError::EmptyPatch);
-    }
-    let (prepared, ambiguity_warnings) = prepare_hunks(&hunks, cwd)?;
-    let mut outcome = ApplyOutcome {
-        ambiguity_warnings,
-        ..ApplyOutcome::default()
-    };
-    for item in prepared {
-        match item {
-            PreparedHunk::Add {
-                affected_path,
-                resolved,
-                contents,
-                ..
-            } => {
-                outcome.affected.added.push(affected_path.clone());
-                outcome.deltas.push(FileDelta {
-                    path: affected_path,
-                    resolved_path: resolved.to_string_lossy().to_string(),
-                    old: None,
-                    new: Some(contents),
-                });
-            }
-            PreparedHunk::Delete {
-                affected_path,
-                resolved,
-                old,
-            } => {
-                outcome.affected.deleted.push(affected_path.clone());
-                outcome.deltas.push(FileDelta {
-                    path: affected_path,
-                    resolved_path: resolved.to_string_lossy().to_string(),
-                    old,
-                    new: None,
-                });
-            }
-            PreparedHunk::Update {
-                affected_path,
-                src_resolved,
-                dest_resolved,
-                original_contents,
-                new_contents,
-            } => {
-                let final_resolved = dest_resolved.as_ref().unwrap_or(&src_resolved);
-                outcome.affected.modified.push(affected_path.clone());
-                outcome.deltas.push(FileDelta {
-                    path: affected_path,
-                    resolved_path: final_resolved.to_string_lossy().to_string(),
-                    old: Some(original_contents),
-                    new: Some(new_contents),
-                });
-            }
-        }
-    }
-    Ok(outcome)
-}
-
 fn write_file_guarded(path: &Path, contents: &[u8]) -> Result<(), EngineError> {
     if std::fs::symlink_metadata(path).is_ok() {
         qaqh_config::platform::reject_link_or_reparse(path).map_err(|e| EngineError::Io {
@@ -723,21 +663,6 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "old one\nold two\n"
-        );
-    }
-
-    #[test]
-    fn dry_run_reports_would_overwrite_for_existing_add_target() {
-        let dir = tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
-        let err = dry_run_patch_engine(&add_file_patch("a.txt"), dir.path()).unwrap_err();
-        assert!(
-            matches!(err, EngineError::WouldOverwrite { .. }),
-            "got: {err:?}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "old\n"
         );
     }
 
@@ -848,14 +773,6 @@ mod tests {
             "got: {err:?}"
         );
         assert!(!outside.join("leak.txt").exists());
-    }
-
-    #[test]
-    fn dry_run_allows_add_of_missing_path() {
-        let dir = tempdir().unwrap();
-        let outcome = dry_run_patch_engine(&add_file_patch("fresh.txt"), dir.path()).unwrap();
-        assert_eq!(outcome.affected.added, vec!["fresh.txt".to_string()]);
-        assert!(!dir.path().join("fresh.txt").exists());
     }
 
     #[test]

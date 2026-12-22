@@ -187,7 +187,6 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
             lines_added,
             lines_removed,
             diff,
-            pending_id,
         } => ToolArtifactView::FileMutation {
             path,
             op: match op {
@@ -196,12 +195,10 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
                 FileOp::Patched => ToolFileOp::Patched,
                 FileOp::Deleted => ToolFileOp::Deleted,
                 FileOp::RangeCopy => ToolFileOp::RangeCopy,
-                FileOp::Preview => ToolFileOp::Preview,
             },
             lines_added,
             lines_removed,
             diff: content_ref(diff),
-            pending_id,
         },
         qaqh_tool_core::v2::V3ToolView::ImageArtifact { source, mime, image } => {
             ToolArtifactView::ImageArtifact { source, mime, image: content_ref(image) }

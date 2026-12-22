@@ -167,6 +167,33 @@ mod schema_spot_check {
             );
         }
 
+        let write_params = &by_name("write").function.parameters;
+        let write_props = write_params["properties"]
+            .as_object()
+            .expect("write properties");
+        assert_eq!(write_props.len(), 4, "write schema: {write_params}");
+        for canonical in ["path", "content", "append", "description"] {
+            assert!(
+                write_props.contains_key(canonical),
+                "write schema missing canonical field {canonical}: {write_params}"
+            );
+        }
+        assert!(
+            write_props.get("expected_hash").is_none() && write_props.get("dry_run").is_none(),
+            "write schema must not expose retired expected_hash/dry_run: {write_params}"
+        );
+        let patch_props = params("apply_patch")
+            .as_object()
+            .expect("apply_patch properties");
+        assert!(
+            patch_props.get("dry_run").is_none(),
+            "apply_patch schema must not expose retired dry_run: {patch_props:?}"
+        );
+        assert!(
+            defs.iter().all(|d| d.function.name != "confirm_apply"),
+            "retired confirm_apply must not be registered"
+        );
+
         let edit_props = edit_params["properties"]
             .as_object()
             .expect("edit properties");
@@ -176,13 +203,48 @@ mod schema_spot_check {
             "old_string",
             "new_string",
             "replace_all",
-            "brief",
+            "description",
         ] {
             assert!(
                 edit_props.contains_key(canonical),
                 "edit schema missing canonical field {canonical}: {edit_params}"
             );
         }
+        assert_eq!(
+            edit_props["description"],
+            serde_json::json!({ "type": "string" }),
+            "non-exec description field should omit redundant prose: {edit_params}"
+        );
+        let exec_props = params("exec_command")
+            .as_object()
+            .expect("exec_command properties");
+        assert_eq!(exec_props.len(), 5, "exec_command schema: {exec_props:?}");
+        for canonical in ["cmd", "workdir", "timeout_ms", "escalate_reason", "description"] {
+            assert!(
+                exec_props.contains_key(canonical),
+                "exec_command missing canonical field {canonical}: {exec_props:?}"
+            );
+        }
+        assert!(
+            exec_props["description"]["description"].is_string(),
+            "exec_command description should carry brief English hint: {exec_props:?}"
+        );
+        let grep_props = params("grep").as_object().expect("grep properties");
+        assert_eq!(grep_props.len(), 6, "grep schema: {grep_props:?}");
+        for canonical in ["pattern", "path", "glob", "context", "files_only", "description"] {
+            assert!(
+                grep_props.contains_key(canonical),
+                "grep missing canonical field {canonical}: {grep_props:?}"
+            );
+        }
+        assert_eq!(required_of("grep"), vec!["pattern".to_string()]);
+        assert_eq!(required_of("glob"), vec!["pattern".to_string()]);
+        let glob_props = params("glob").as_object().expect("glob properties");
+        assert_eq!(glob_props.len(), 3, "glob schema: {glob_props:?}");
+        assert!(
+            glob_props.get("max_results").is_none(),
+            "glob must not expose retired max_results: {glob_props:?}"
+        );
 
         let write_desc = by_name("write").function.description.as_str();
         assert!(
@@ -199,6 +261,10 @@ mod schema_spot_check {
         assert!(
             tu["id"].is_object() && tu["status"].is_object(),
             "todo_update id/status missing: {tu}"
+        );
+        assert!(
+            tu["status"].get("description").is_none(),
+            "todo_update.status must rely on enum without repeating prose: {tu}"
         );
 
         let _ = by_name("skill_list");

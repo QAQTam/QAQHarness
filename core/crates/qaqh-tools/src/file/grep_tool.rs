@@ -13,41 +13,24 @@ use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecu
 use crate::file::walk_limit::{WalkLimit, WalkStop};
 
 const DEFAULT_MAX_RESULTS: usize = 200;
-const MAX_RESULTS_CAP: usize = 2_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GrepArgs {
     /// Regex pattern.
-    #[serde(default)]
     pub pattern: String,
-    /// Target path(s).
-    #[serde(
-        default,
-        alias = "path",
-        alias = "file",
-        alias = "dir",
-        deserialize_with = "crate::file::tool_api::lenient::opt_one_or_many_strings"
-    )]
-    pub paths: Option<Vec<String>>,
-    /// Glob filter(s).
-    #[serde(
-        default,
-        deserialize_with = "crate::file::tool_api::lenient::opt_one_or_many_strings"
-    )]
-    pub glob: Option<Vec<String>>,
-    /// Case-sensitive (default false).
+    /// Target file or directory.
     #[serde(default)]
-    pub case_sensitive: Option<bool>,
-    /// Context lines before.
+    pub path: Option<String>,
+    /// File glob filter (e.g. "*.rs", "!*.md").
     #[serde(default)]
-    pub context_before: Option<u64>,
-    /// Context lines after.
+    pub glob: Option<String>,
+    /// Context lines around each match.
     #[serde(default)]
-    pub context_after: Option<u64>,
-    /// Max hits (default 200).
+    pub context: Option<u64>,
+    /// Return matching file paths only.
     #[serde(default)]
-    pub max_results: Option<u64>,
+    pub files_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -87,10 +70,14 @@ pub struct GrepOutput {
     #[serde(skip)]
     #[schemars(skip)]
     pub files_searched: usize,
-    /// 与命中相邻的上下文行（仅在显式请求 context_before/context_after 时填充；不计入 count）。
+    /// 与命中相邻的上下文行（仅在显式请求 context 时填充；不计入 count）。
     #[serde(skip)]
     #[schemars(skip)]
     pub context_lines: Vec<GrepMatch>,
+    /// 仅返回命中文件路径模式（skip）。
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub files_only: bool,
 }
 
 pub struct GrepTool {
@@ -112,22 +99,22 @@ impl GrepTool {
                 "grep: 'pattern' is required (regex, e.g. \"fn main\" or \"TODO|FIXME\")",
             ));
         }
-        let max_results = args
-            .max_results
-            .unwrap_or(DEFAULT_MAX_RESULTS as u64)
-            .clamp(1, MAX_RESULTS_CAP as u64) as usize;
+        let max_results = DEFAULT_MAX_RESULTS;
+        let files_only = args.files_only;
 
         let matcher = RegexMatcherBuilder::new()
-            .case_insensitive(!args.case_sensitive.unwrap_or(false))
+            .case_smart(true)
             .build(pattern)
             .map_err(|error| grep_error(format!("grep: invalid regex {pattern:?}: {error}")))?;
 
-        let context_before = args.context_before.unwrap_or(0) as usize;
-        let context_after = args.context_after.unwrap_or(0) as usize;
+        let context_lines_radius = if files_only {
+            0
+        } else {
+            args.context.unwrap_or(0) as usize
+        };
 
         let globs: Vec<String> = args
             .glob
-            .unwrap_or_default()
             .into_iter()
             .map(|glob| glob.trim().to_string())
             .filter(|glob| !glob.is_empty())
@@ -191,127 +178,114 @@ impl GrepTool {
         let ws_abs = ws_path.canonicalize().unwrap_or_else(|_| ws_path.clone());
         let ws_abs = strip_verbatim(&ws_abs);
 
-        let raw_paths = args
-            .paths
-            .unwrap_or_default()
-            .into_iter()
+        let root = match args
+            .path
+            .as_deref()
+            .map(str::trim)
             .filter(|path| !path.is_empty())
-            .collect::<Vec<_>>();
-        let mut roots: Vec<PathBuf> = Vec::new();
-        if raw_paths.is_empty() {
-            roots.push(ws_abs.clone());
-        } else {
-            for raw_path in &raw_paths {
+        {
+            None => ws_abs.clone(),
+            Some(raw_path) => {
                 let path = std::path::Path::new(raw_path);
                 let resolved = if path.is_absolute() {
                     crate::file::permission::normalize_lexically(path)
                 } else {
                     crate::file::permission::normalize_lexically(&ws_path.join(path))
                 };
-                let abs = std::path::absolute(&resolved).unwrap_or(resolved);
-
-                roots.push(abs);
+                std::path::absolute(&resolved).unwrap_or(resolved)
             }
-        }
+        };
 
         let matcher = Arc::new(matcher);
         let ws_abs = Arc::new(ws_abs);
         let limit = WalkLimit::from_ctx(ctx);
         let state = Arc::new(SearchState::new(max_results, self.files.clone()));
 
-        'roots: for root in &roots {
-
-            let walker = ignore::WalkBuilder::new(root.clone())
-                .standard_filters(true)
-                .require_git(false)
-                .build_parallel();
-            walker.run(|| {
-                let matcher = Arc::clone(&matcher);
-                let glob_filter = Arc::clone(&glob_filter);
-                let ws_abs = Arc::clone(&ws_abs);
-                let state = Arc::clone(&state);
-                let limit = limit.clone();
-                let mut searcher = SearcherBuilder::new()
-                    .line_number(true)
-                    .after_context(context_after)
-                    .before_context(context_before)
-                    .binary_detection(BinaryDetection::quit(b'\x00'))
-                    .build();
-                Box::new(move |entry| {
-                    match limit.stopped() {
-                        Some(WalkStop::Cancelled) => {
-                            state.cancelled_hit.store(true, Ordering::Relaxed);
-                            return ignore::WalkState::Quit;
-                        }
-                        Some(WalkStop::Deadline) => {
-                            state.deadline_hit.store(true, Ordering::Relaxed);
-                            return ignore::WalkState::Quit;
-                        }
-                        None => {}
+        let walker = ignore::WalkBuilder::new(root)
+            .standard_filters(true)
+            .require_git(false)
+            .build_parallel();
+        walker.run(|| {
+            let matcher = Arc::clone(&matcher);
+            let glob_filter = Arc::clone(&glob_filter);
+            let ws_abs = Arc::clone(&ws_abs);
+            let state = Arc::clone(&state);
+            let limit = limit.clone();
+            let mut searcher = SearcherBuilder::new()
+                .line_number(!files_only)
+                .after_context(context_lines_radius)
+                .before_context(context_lines_radius)
+                .binary_detection(BinaryDetection::quit(b'\x00'))
+                .build();
+            Box::new(move |entry| {
+                match limit.stopped() {
+                    Some(WalkStop::Cancelled) => {
+                        state.cancelled_hit.store(true, Ordering::Relaxed);
+                        return ignore::WalkState::Quit;
                     }
-                    let Ok(entry) = entry else {
-                        return ignore::WalkState::Continue;
+                    Some(WalkStop::Deadline) => {
+                        state.deadline_hit.store(true, Ordering::Relaxed);
+                        return ignore::WalkState::Quit;
+                    }
+                    None => {}
+                }
+                let Ok(entry) = entry else {
+                    return ignore::WalkState::Continue;
+                };
+                if !entry
+                    .file_type()
+                    .is_some_and(|file_type| file_type.is_file())
+                {
+                    return ignore::WalkState::Continue;
+                }
+                state.scanned.fetch_add(1, Ordering::Relaxed);
+                let path = entry.path();
+                let rel = path
+                    .strip_prefix(ws_abs.as_path())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !glob_filter(&rel) {
+                    return ignore::WalkState::Continue;
+                }
+
+                if state.counted.load(Ordering::Acquire) >= state.max {
+                    state.truncated.store(true, Ordering::Relaxed);
+                    return ignore::WalkState::Quit;
+                }
+                state.searched.fetch_add(1, Ordering::Relaxed);
+                let mut sink = CollectSink {
+                    path: rel,
+                    abs_path: path.to_string_lossy().into_owned(),
+                    matches: Vec::new(),
+                    max_matches: state
+                        .max
+                        .saturating_sub(state.counted.load(Ordering::Relaxed)),
+                    truncated: false,
+                    files_only,
+                    files: state.files.clone(),
+                };
+
+                let _ = searcher.search_path(matcher.as_ref(), path, &mut sink);
+                if sink.truncated {
+                    state.truncated.store(true, Ordering::Relaxed);
+                }
+                if !sink.matches.is_empty() {
+                    let fresh = sink.matches.iter().filter(|m| !m.is_context).count();
+                    let total = {
+                        let mut lines =
+                            state.lines.lock().unwrap_or_else(|e| e.into_inner());
+                        lines.extend(sink.matches.drain(..));
+                        state.counted.fetch_add(fresh, Ordering::AcqRel) + fresh
                     };
-                    if !entry
-                        .file_type()
-                        .is_some_and(|file_type| file_type.is_file())
-                    {
-                        return ignore::WalkState::Continue;
-                    }
-                    state.scanned.fetch_add(1, Ordering::Relaxed);
-                    let path = entry.path();
-                    let rel = path
-                        .strip_prefix(ws_abs.as_path())
-                        .unwrap_or(path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    if !glob_filter(&rel) {
-                        return ignore::WalkState::Continue;
-                    }
-
-                    if state.counted.load(Ordering::Acquire) >= state.max {
+                    if total >= state.max {
                         state.truncated.store(true, Ordering::Relaxed);
                         return ignore::WalkState::Quit;
                     }
-                    state.searched.fetch_add(1, Ordering::Relaxed);
-                    let mut sink = CollectSink {
-                        path: rel,
-                        abs_path: path.to_string_lossy().into_owned(),
-                        matches: Vec::new(),
-                        max_matches: state
-                            .max
-                            .saturating_sub(state.counted.load(Ordering::Relaxed)),
-                        truncated: false,
-                        files: state.files.clone(),
-                    };
-
-                    let _ = searcher.search_path(matcher.as_ref(), path, &mut sink);
-                    if sink.truncated {
-                        state.truncated.store(true, Ordering::Relaxed);
-                    }
-                    if !sink.matches.is_empty() {
-                        let fresh = sink.matches.iter().filter(|m| !m.is_context).count();
-                        let total = {
-                            let mut lines =
-                                state.lines.lock().unwrap_or_else(|e| e.into_inner());
-                            lines.extend(sink.matches.drain(..));
-                            state.counted.fetch_add(fresh, Ordering::AcqRel) + fresh
-                        };
-                        if total >= state.max {
-                            state.truncated.store(true, Ordering::Relaxed);
-                            return ignore::WalkState::Quit;
-                        }
-                    }
-                    ignore::WalkState::Continue
-                })
-            });
-            if state.truncated.load(Ordering::Acquire)
-                || state.deadline_hit.load(Ordering::Relaxed)
-                || state.cancelled_hit.load(Ordering::Relaxed)
-            {
-                break 'roots;
-            }
-        }
+                }
+                ignore::WalkState::Continue
+            })
+        });
 
         let mut all_matches =
             std::mem::take(&mut *state.lines.lock().unwrap_or_else(|e| e.into_inner()));
@@ -359,6 +333,7 @@ impl GrepTool {
             files_scanned: state.scanned.load(Ordering::Relaxed),
             files_searched: state.searched.load(Ordering::Relaxed),
             context_lines,
+            files_only,
         })
     }
 
@@ -407,6 +382,7 @@ struct CollectSink {
     matches: Vec<MatchLine>,
     max_matches: usize,
     truncated: bool,
+    files_only: bool,
 
     files: crate::file::FileRuntime,
 }
@@ -421,6 +397,15 @@ impl Sink for CollectSink {
         }
 
         self.files.record_grep(&self.abs_path);
+        if self.files_only {
+            self.matches.push(MatchLine {
+                path: self.path.clone(),
+                line: 0,
+                content: String::new(),
+                is_context: false,
+            });
+            return Ok(false);
+        }
         let content = mat
             .lines()
             .next()
@@ -526,22 +511,15 @@ mod tests {
     }
 
     #[test]
-    fn claude_style_path_argument_is_accepted() {
+    fn path_argument_scopes_search() {
         let (_dir, root) = setup(&[("src/a.rs", "fn alpha() {}\n"), ("b.rs", "fn beta() {}\n")]);
         let single = run(
             &root,
             serde_json::json!({ "pattern": "fn ", "path": "src" }),
         )
-        .expect("path 别名");
-        assert_eq!(single.count, 1, "裸串 path 应视作单元素 paths");
+        .expect("path scope");
+        assert_eq!(single.count, 1);
         assert!(single.matches[0].path.ends_with("a.rs"));
-
-        let many = run(
-            &root,
-            serde_json::json!({ "pattern": "fn ", "paths": ["src", "b.rs"] }),
-        )
-        .expect("paths 数组");
-        assert_eq!(many.count, 2);
     }
 
     #[test]
@@ -551,54 +529,57 @@ mod tests {
             &root,
             serde_json::json!({ "pattern": "target", "glob": "*.rs" }),
         )
-        .expect("glob 裸串");
+        .expect("glob filter");
         assert_eq!(output.count, 1);
         assert!(output.matches[0].path.ends_with("a.rs"));
-    }
 
-    #[test]
-    fn case_insensitive_by_default_sensitive_when_requested() {
-        let (_dir, root) = setup(&[("f.txt", "Hello\nworld\n")]);
-        let insensitive = run(&root, serde_json::json!({ "pattern": "hello" })).expect("grep");
-        assert_eq!(insensitive.count, 1);
-        let sensitive = run(
+        let excluded = run(
             &root,
-            serde_json::json!({ "pattern": "hello", "case_sensitive": true }),
+            serde_json::json!({ "pattern": "target", "glob": "!*.md" }),
         )
-        .expect("grep");
-        assert_eq!(sensitive.count, 0);
+        .expect("negated glob filter");
+        assert_eq!(excluded.count, 1);
+        assert!(excluded.matches[0].path.ends_with("a.rs"));
     }
 
     #[test]
-    fn glob_filters_files() {
-        let (_dir, root) = setup(&[("src/a.rs", "target\n"), ("src/a.md", "target\n")]);
+    fn smart_case_is_insensitive_for_lowercase_and_sensitive_for_uppercase() {
+        let (_dir, root) = setup(&[("f.txt", "Hello\nhello\nWORLD\n")]);
+        let lower = run(&root, serde_json::json!({ "pattern": "hello" })).expect("grep");
+        assert_eq!(lower.count, 2, "all-lowercase pattern matches both cases");
+        let upper = run(&root, serde_json::json!({ "pattern": "Hello" })).expect("grep");
+        assert_eq!(upper.count, 1, "uppercase pattern is case-sensitive");
+        assert_eq!(upper.matches[0].line, 1);
+    }
+
+    #[test]
+    fn files_only_returns_unique_paths_and_short_circuits() {
+        let (_dir, root) = setup(&[
+            ("src/a.rs", "needle one\nneedle two\nneedle three\n"),
+            ("src/b.rs", "needle here\n"),
+            ("src/c.rs", "nothing\n"),
+        ]);
         let output = run(
             &root,
-            serde_json::json!({ "pattern": "target", "glob": ["*.rs"] }),
+            serde_json::json!({ "pattern": "needle", "files_only": true, "context": 2 }),
         )
-        .expect("grep");
-        assert_eq!(output.count, 1);
-        assert!(output.matches[0].path.ends_with("a.rs"));
+        .expect("files_only grep");
+        assert!(output.files_only);
+        assert_eq!(output.count, 2);
+        assert_eq!(output.matches.len(), 2);
+        assert!(output.context_lines.is_empty());
+        let paths: Vec<&str> = output.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/a.rs", "src/b.rs"]);
     }
 
     #[test]
-    fn max_results_truncates_with_marker() {
-        let files: Vec<(String, String)> = (0..20)
-            .map(|i| (format!("f{i:02}.txt"), format!("hit line {i}\n")))
-            .collect();
-        let file_refs: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(name, content)| (name.as_str(), content.as_str()))
-            .collect();
-        let (_dir, root) = setup(&file_refs);
-        let output = run(
-            &root,
-            serde_json::json!({ "pattern": "hit", "max_results": 5 }),
-        )
-        .expect("grep");
-        assert_eq!(output.count, 5);
+    fn default_cap_truncates_beyond_200_hits() {
+        let lines: String = (0..220).map(|i| format!("hit line {i}\n")).collect();
+        let (_dir, root) = setup(&[("many.txt", &lines)]);
+        let output = run(&root, serde_json::json!({ "pattern": "hit" })).expect("grep");
+        assert_eq!(output.count, DEFAULT_MAX_RESULTS);
         assert!(output.truncated);
-        assert_eq!(output.matches.len(), 5);
+        assert_eq!(output.matches.len(), DEFAULT_MAX_RESULTS);
     }
 
     #[test]
@@ -611,13 +592,18 @@ mod tests {
     }
 
     #[test]
-    fn invalid_regex_preserves_legacy_error_code() {
+    fn invalid_regex_and_empty_pattern_fail_closed() {
         let (_dir, root) = setup(&[("f.txt", "abc\n")]);
         let error = run(&root, serde_json::json!({ "pattern": "(" })).expect_err("invalid regex");
         assert_eq!(error_code(error), "execution");
 
-        let missing = run(&root, serde_json::json!({})).expect_err("missing pattern");
-        assert_eq!(error_code(missing), "execution");
+        let empty = run(&root, serde_json::json!({ "pattern": "   " })).expect_err("empty pattern");
+        assert_eq!(error_code(empty), "execution");
+
+        assert!(
+            serde_json::from_value::<GrepArgs>(serde_json::json!({})).is_err(),
+            "missing pattern must fail schema decode"
+        );
     }
 
     #[test]
@@ -625,7 +611,7 @@ mod tests {
         let (_dir, root) = setup(&[("f.txt", "a\nTARGET\nc\n")]);
         let output = run(
             &root,
-            serde_json::json!({ "pattern": "TARGET", "context_before": 1, "context_after": 1 }),
+            serde_json::json!({ "pattern": "TARGET", "context": 1 }),
         )
         .expect("grep");
         assert_eq!(output.count, 1);
@@ -667,7 +653,7 @@ mod tests {
             &ws,
             serde_json::json!({
                 "pattern": "abc",
-                "paths": [outside.join("needle.txt").to_string_lossy()],
+                "path": outside.join("needle.txt").to_string_lossy(),
             }),
         )
         .expect("outside-path grep must succeed (reads are workspace-free)");
@@ -688,17 +674,27 @@ mod tests {
     }
 
     #[test]
-    fn grep_schema_is_type_generated() {
+    fn grep_schema_is_slim_and_rejects_retired_knobs() {
         let schema = crate::file::tool_api::schema::schema_of::<GrepArgs>();
-        assert!(
-            schema["properties"]["pattern"].is_object(),
-            "generated input schema must carry pattern"
-        );
-        assert!(
-            schema["properties"]["paths"].is_object(),
-            "generated input schema must carry paths"
-        );
+        let props = schema["properties"].as_object().expect("properties");
+        assert_eq!(props.len(), 5, "schema: {schema}");
+        for key in ["pattern", "path", "glob", "context", "files_only"] {
+            assert!(props.contains_key(key), "missing {key}: {schema}");
+        }
+        assert_eq!(schema["required"], serde_json::json!(["pattern"]));
         assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+        for retired in [
+            serde_json::json!({ "pattern": "x", "paths": ["src"] }),
+            serde_json::json!({ "pattern": "x", "case_sensitive": true }),
+            serde_json::json!({ "pattern": "x", "context_before": 1 }),
+            serde_json::json!({ "pattern": "x", "context_after": 1 }),
+            serde_json::json!({ "pattern": "x", "max_results": 10 }),
+        ] {
+            assert!(
+                serde_json::from_value::<GrepArgs>(retired.clone()).is_err(),
+                "retired knob must fail closed: {retired}"
+            );
+        }
     }
 
     #[test]
@@ -713,7 +709,7 @@ mod tests {
 
         let error = run(
             &root,
-            serde_json::json!({ "pattern": "target", "glob": ["["] }),
+            serde_json::json!({ "pattern": "target", "glob": "[" }),
         )
         .expect_err("unclosed glob must error");
         assert_eq!(error_code(error), "execution");
@@ -731,7 +727,7 @@ mod tests {
         let (_dir, root) = setup(&[("a.rs", "target\n"), ("b.md", "target\n")]);
         let output = run(
             &root,
-            serde_json::json!({ "pattern": "target", "glob": ["nope/*.rs"] }),
+            serde_json::json!({ "pattern": "target", "glob": "nope/*.rs" }),
         )
         .expect("grep");
         assert_eq!(output.count, 0);

@@ -210,7 +210,7 @@ impl PermissionChallenge {
 
     pub fn justification(&self) -> Option<String> {
         self.normalized_args
-            .get("justification")
+            .get("escalate_reason")
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -683,8 +683,7 @@ mod tests {
             args: serde_json::json!({
                 "cmd": "Get-ChildItem src",
                 "shell": "pwsh",
-                "with_escalated_permissions": true,
-                "justification": "Need global package cache write access",
+                "escalate_reason": "Need global package cache write access",
             }),
             category: crate::workspace::permission::ToolCategory::Exec,
         };
@@ -694,7 +693,7 @@ mod tests {
             &HashSet::new(),
         );
         let Admission::ApprovalRequired(challenge) = admission else {
-            panic!("with_escalated_permissions=true must always require user approval");
+            panic!("escalate_reason must always require user approval");
         };
         assert_eq!(
             challenge.justification().as_deref(),

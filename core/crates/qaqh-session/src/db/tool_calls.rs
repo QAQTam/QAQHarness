@@ -33,25 +33,25 @@ pub struct ToolCallUpsert {
     pub status: &'static str,
 }
 
-pub fn extract_brief_from_args_json(args_json: Option<&str>) -> Option<String> {
+pub fn extract_description_from_args_json(args_json: Option<&str>) -> Option<String> {
     let raw = args_json?;
     let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let brief = parsed.get("brief")?.as_str()?.trim();
-    if brief.is_empty() {
+    let description = parsed.get("description")?.as_str()?.trim();
+    if description.is_empty() {
         return None;
     }
-    let truncated: String = brief.chars().take(80).collect();
+    let truncated: String = description.chars().take(80).collect();
     Some(truncated)
 }
 
 pub fn upsert_tool_call(conn: &mut Connection, call: &ToolCallUpsert) -> rusqlite::Result<()> {
-    let brief = extract_brief_from_args_json(call.args_json.as_deref());
+    let description = extract_description_from_args_json(call.args_json.as_deref());
     conn.execute(
-        "INSERT INTO tool_calls (call_id, turn_id, session_id, tool_name, brief, args_json, status, started_at_ms)
+        "INSERT INTO tool_calls (call_id, turn_id, session_id, tool_name, description, args_json, status, started_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(call_id) DO UPDATE SET
             turn_id = excluded.turn_id,
-            brief = COALESCE(excluded.brief, brief),
+            description = COALESCE(excluded.description, description),
             args_json = COALESCE(excluded.args_json, args_json),
             status = excluded.status",
         params![
@@ -59,7 +59,7 @@ pub fn upsert_tool_call(conn: &mut Connection, call: &ToolCallUpsert) -> rusqlit
             call.turn_id,
             call.session_id,
             call.tool_name,
-            brief,
+            description,
             call.args_json,
             call.status,
             now_ms(),
@@ -125,17 +125,17 @@ pub fn finish_tool_call(conn: &mut Connection, finish: &ToolCallFinish) -> rusql
         .as_ref()
         .map(|failure| postcard_encode("tool call", "failure", failure))
         .unwrap_or(rusqlite::types::Value::Null);
-    let brief = extract_brief_from_args_json(finish.args_json.as_deref());
+    let description = extract_description_from_args_json(finish.args_json.as_deref());
     conn.execute(
         "INSERT INTO tool_calls
-            (call_id, session_id, turn_id, tool_name, brief, args_json, status,
+            (call_id, session_id, turn_id, tool_name, description, args_json, status,
              exec_session_id, interaction_id, output_text, output_content_id, output_truncated,
              diff_text, code_delta_blob, metrics_blob, effects_blob, view_postcard, failure_postcard,
              started_at_ms, finished_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT(call_id) DO UPDATE SET
             status = excluded.status,
-            brief = COALESCE(excluded.brief, brief),
+            description = COALESCE(excluded.description, description),
             exec_session_id = excluded.exec_session_id,
             interaction_id = excluded.interaction_id,
             output_text = excluded.output_text,
@@ -153,7 +153,7 @@ pub fn finish_tool_call(conn: &mut Connection, finish: &ToolCallFinish) -> rusql
             finish.session_id,
             finish.turn_id,
             finish.tool_name,
-            brief,
+            description,
             finish.args_json,
             finish.status,
             finish.exec_session_id,
@@ -180,7 +180,7 @@ pub struct ToolCallRow {
     pub turn_id: String,
     pub session_id: String,
     pub tool_name: String,
-    pub brief: Option<String>,
+    pub description: Option<String>,
     pub status: String,
     pub args_json: Option<String>,
     pub output_text: Option<String>,
@@ -201,7 +201,7 @@ pub struct ToolCallRow {
 const TOOL_CALL_COLUMNS: &str =
     "call_id, turn_id, session_id, tool_name, status, args_json, output_text, output_content_id, \
      output_truncated, diff_text, code_delta_blob, metrics_blob, effects_blob, view_postcard, \
-     failure_postcard, exec_session_id, interaction_id, started_at_ms, finished_at_ms, brief";
+     failure_postcard, exec_session_id, interaction_id, started_at_ms, finished_at_ms, description";
 
 fn blob_field<T: serde::de::DeserializeOwned>(
     who: &str,
@@ -246,7 +246,7 @@ fn map_tool_call_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ToolCallRow> {
         interaction_id: row.get(16)?,
         started_at_ms: row.get(17)?,
         finished_at_ms: row.get(18)?,
-        brief: row.get(19)?,
+        description: row.get(19)?,
     })
 }
 

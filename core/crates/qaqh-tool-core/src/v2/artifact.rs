@@ -106,8 +106,6 @@ pub enum FileOp {
     Deleted,
 
     RangeCopy,
-
-    Preview,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +185,6 @@ pub enum ToolArtifact {
         lines_added: u64,
         lines_removed: u64,
         diff: ContentRef2,
-        pending_id: Option<String>,
     },
 
     ImageArtifact {
@@ -396,19 +393,11 @@ pub fn project_model_for_tool(
             lines_added,
             lines_removed,
             diff,
-            pending_id,
         } => {
-            let header = format!(
-                "[{path}] {:?} +{lines_added}/-{lines_removed}{}",
-                op,
-                pending_id
-                    .as_ref()
-                    .map(|id| format!(" pending_id={id}"))
-                    .unwrap_or_default()
-            );
+            let header = format!("[{path}] {:?} +{lines_added}/-{lines_removed}", op);
             let (body, continuation) = match diff {
                 ContentRef2::Inline { text } => {
-                    project_mutation_diff(*op, path, text, policy.model_chars)
+                    project_mutation_diff(path, text, policy.model_chars)
                 }
                 ContentRef2::Blob { hash, len } => (
                     format!("[diff externalized: {len} bytes]"),
@@ -815,7 +804,6 @@ pub enum V3ToolView {
         lines_added: u64,
         lines_removed: u64,
         diff: ContentRef2,
-        pending_id: Option<String>,
     },
     ImageArtifact {
         source: String,
@@ -910,14 +898,12 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             lines_added,
             lines_removed,
             diff,
-            pending_id,
         } => V3ToolView::FileMutation {
             path,
             op,
             lines_added,
             lines_removed,
             diff,
-            pending_id,
         },
         ToolArtifact::ImageArtifact {
             source,

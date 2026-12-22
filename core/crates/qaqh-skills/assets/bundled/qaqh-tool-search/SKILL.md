@@ -12,7 +12,7 @@ Extra capabilities are kept deferred so initial context stays small:
 - Subagents & tasks/goals: `spawn_subagent`, `send_message`, `wait_agent`, `list_agents`, `interrupt_agent`, `create_goal`, `update_goal`, `get_goal`, `task_*`
 - User prompt: `ask` (load `qaqh-ask` first)
 - MCP & Web: `mcp_list`, `mcp_call` (see `qaqh-mcp`), `web_fetch`, `search`
-- Extra file ops: `read_image`, `copy_range`, `delete`, `confirm_apply`
+- Extra file ops: `read_image`, `copy_range`, `delete`
 
 ## Workflow
 

@@ -24,22 +24,22 @@ fn phrase_slot(len: usize) -> usize {
     (secs / 4) % len.max(1)
 }
 
-pub(crate) fn tool_brief(tool: &ToolCallView) -> Option<&str> {
-    tool.brief.as_deref().map(str::trim).filter(|s| !s.is_empty())
+pub(crate) fn tool_description(tool: &ToolCallView) -> Option<&str> {
+    tool.description.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// 从未闭合的工具参数流 JSON 中提前嗅探 `"brief": "..."` 字段。
-pub(crate) fn extract_streaming_brief(raw: &str) -> Option<String> {
+/// 从未闭合的工具参数流 JSON 中提前嗅探 `"description": "..."` 字段。
+pub(crate) fn extract_streaming_description(raw: &str) -> Option<String> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
         return value
-            .get("brief")
+            .get("description")
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
     }
-    let key_idx = raw.find("\"brief\"")?;
-    let after_key = &raw[key_idx + "\"brief\"".len()..];
+    let key_idx = raw.find("\"description\"")?;
+    let after_key = &raw[key_idx + "\"description\"".len()..];
     let colon_idx = after_key.find(':')?;
     let after_colon = after_key[colon_idx + 1..].trim_start();
     if !after_colon.starts_with('"') {
@@ -111,7 +111,7 @@ pub(crate) fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) ->
 /// 连续成功工具簇摘要（非折叠模式 `ToolBurst`）。
 pub(crate) fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
     let mut counts = BucketCounts::default();
-    let mut latest_brief: Option<String> = None;
+    let mut latest_description: Option<String> = None;
     for &idx in indices {
         let Some(call_id) = store
             .entries
@@ -123,8 +123,8 @@ pub(crate) fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String
         };
         match store.tools.iter().find(|t| &t.tool_call_id == call_id) {
             Some(tool) => {
-                if let Some(brief) = tool_brief(tool) {
-                    latest_brief = Some(brief.to_string());
+                if let Some(desc) = tool_description(tool) {
+                    latest_description = Some(desc.to_string());
                 }
                 counts.bump_tool(classify_tool_bucket(store, tool));
             }
@@ -132,9 +132,9 @@ pub(crate) fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String
         }
     }
     let parts = counts.format_parts(0);
-    match (latest_brief, parts.is_empty()) {
-        (Some(brief), false) => format!("{brief} · {}", parts.join(" · ")),
-        (Some(brief), true) => brief,
+    match (latest_description, parts.is_empty()) {
+        (Some(desc), false) => format!("{desc} · {}", parts.join(" · ")),
+        (Some(desc), true) => desc,
         (None, false) => format!("已完成 {} 项操作 · {}", indices.len(), parts.join(" · ")),
         (None, true) => format!("已完成 {} 项操作", indices.len()),
     }
@@ -149,7 +149,7 @@ pub(crate) fn summarize_work_trace(
 ) -> String {
     let mut counts = BucketCounts::default();
     let mut reasonings = 0usize;
-    let mut latest_brief: Option<String> = None;
+    let mut latest_description: Option<String> = None;
 
     for &idx in indices {
         match store.entries.get(idx).map(|block| block.kind) {
@@ -161,8 +161,8 @@ pub(crate) fn summarize_work_trace(
                     .and_then(|call_id| store.tools.iter().find(|t| &t.tool_call_id == call_id));
                 match tool {
                     Some(tool) => {
-                        if let Some(brief) = tool_brief(tool) {
-                            latest_brief = Some(brief.to_string());
+                        if let Some(desc) = tool_description(tool) {
+                            latest_description = Some(desc.to_string());
                         }
                         counts.bump_tool(classify_tool_bucket(store, tool));
                     }
@@ -190,41 +190,41 @@ pub(crate) fn summarize_work_trace(
                 && is_live_tool_status(tool.status)
                 && is_foldable_tool(store, tool)
             {
-                if let Some(brief) = tool_brief(tool) {
-                    latest_brief = Some(brief.to_string());
+                if let Some(desc) = tool_description(tool) {
+                    latest_description = Some(desc.to_string());
                 }
                 counts.bump_tool(classify_tool_bucket(store, tool));
             }
         }
         for stream in &store.arg_stream {
-            if let Some(brief) = extract_streaming_brief(&stream.text) {
-                latest_brief = Some(brief);
+            if let Some(desc) = extract_streaming_description(&stream.text) {
+                latest_description = Some(desc);
             }
             counts.bump_tool(classify_tool_name(&stream.tool_name));
         }
     }
 
     let parts = counts.format_parts(reasonings);
-    format_work_trace_summary(latest_brief, &parts, indices.len(), attach_live)
+    format_work_trace_summary(latest_description, &parts, indices.len(), attach_live)
 }
 
 pub(crate) fn format_work_trace_summary(
-    latest_brief: Option<String>,
+    latest_description: Option<String>,
     parts: &[String],
     indices_len: usize,
     attach_live: bool,
 ) -> String {
     if attach_live {
-        match (latest_brief, parts.is_empty()) {
-            (Some(brief), true) => brief,
-            (Some(brief), false) => format!("{brief} · {}", parts.join(" · ")),
+        match (latest_description, parts.is_empty()) {
+            (Some(desc), true) => desc,
+            (Some(desc), false) => format!("{desc} · {}", parts.join(" · ")),
             (None, true) => String::new(),
             (None, false) => parts.join(" · "),
         }
     } else if parts.is_empty() {
-        latest_brief.unwrap_or_else(|| format!("已完成 {indices_len} 步工作"))
-    } else if let Some(brief) = latest_brief {
-        format!("{brief} · {}", parts.join(" · "))
+        latest_description.unwrap_or_else(|| format!("已完成 {indices_len} 步工作"))
+    } else if let Some(desc) = latest_description {
+        format!("{desc} · {}", parts.join(" · "))
     } else {
         parts.join(" · ")
     }
@@ -233,8 +233,8 @@ pub(crate) fn format_work_trace_summary(
 /// 当前工作轨迹的活体短词（2~8 字动词短语，用于 Shimmer 扫光，绝不出现「正在执行中」）。
 pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
     if let Some(stream) = store.arg_stream.last() {
-        if let Some(brief) = extract_streaming_brief(&stream.text) {
-            return truncate_phrase(&brief, 16);
+        if let Some(desc) = extract_streaming_description(&stream.text) {
+            return truncate_phrase(&desc, 16);
         }
         if let Some(file) = stream.target_files.first().and_then(|p| basename(p)) {
             return format!("改写 {file}");
@@ -255,8 +255,8 @@ pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
         .rev()
         .find(|t| is_live_tool_status(t.status))
     {
-        if let Some(brief) = tool_brief(tool) {
-            return truncate_phrase(brief, 16);
+        if let Some(desc) = tool_description(tool) {
+            return truncate_phrase(desc, 16);
         }
         if let Some(entry) = store
             .tool_catalog

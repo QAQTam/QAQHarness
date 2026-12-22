@@ -102,21 +102,33 @@ fn details_of(challenge: &PermissionChallenge) -> PermissionRequestView {
 }
 
 fn exec_args(cmd: &str, escalated: bool) -> serde_json::Value {
-    serde_json::json!({
-        "cmd": cmd,
-        "with_escalated_permissions": escalated,
-        "shell": "bash",
-        "justification": "session grant probe",
-    })
+    if escalated {
+        serde_json::json!({
+            "cmd": cmd,
+            "shell": "bash",
+            "escalate_reason": "session grant probe",
+        })
+    } else {
+        serde_json::json!({
+            "cmd": cmd,
+            "shell": "bash",
+        })
+    }
 }
 
 fn exec_args_on_shell(cmd: &str, escalated: bool, shell: &str) -> serde_json::Value {
-    serde_json::json!({
-        "cmd": cmd,
-        "with_escalated_permissions": escalated,
-        "shell": shell,
-        "justification": "session grant probe",
-    })
+    if escalated {
+        serde_json::json!({
+            "cmd": cmd,
+            "shell": shell,
+            "escalate_reason": "session grant probe",
+        })
+    } else {
+        serde_json::json!({
+            "cmd": cmd,
+            "shell": shell,
+        })
+    }
 }
 
 fn exec_challenge(

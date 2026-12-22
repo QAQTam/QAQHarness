@@ -7,7 +7,11 @@ fn mcp_args(server: &str, tool: &str) -> serde_json::Value {
 }
 
 fn exec_args(cmd: &str, escalated: bool) -> serde_json::Value {
-    serde_json::json!({ "cmd": cmd, "with_escalated_permissions": escalated })
+    if escalated {
+        serde_json::json!({ "cmd": cmd, "escalate_reason": "mcp approval probe" })
+    } else {
+        serde_json::json!({ "cmd": cmd })
+    }
 }
 
 #[test]

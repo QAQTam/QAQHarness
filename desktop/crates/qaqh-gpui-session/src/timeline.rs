@@ -40,8 +40,8 @@ use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 
 use crate::activity_phrase::{
-    extract_streaming_brief, live_answer_phrase, live_work_phrase, summarize_burst,
-    summarize_work_trace, tool_brief,
+    extract_streaming_description, live_answer_phrase, live_work_phrase, summarize_burst,
+    summarize_work_trace, tool_description,
 };
 use crate::store::{ArgStream, SessionStore};
 
@@ -967,13 +967,13 @@ fn tool_card(
     } else {
         (state_label(tool.status), state_color(tool.status, t))
     };
-    let brief = tool_brief(tool);
+    let description = tool_description(tool);
     let fork_suffix = fork_suffix(name, args.as_ref());
-    let title = if let Some(brief) = brief {
+    let title = if let Some(description) = description {
         if is_exec {
-            format!("{brief}  ·  {status}")
+            format!("{description}  ·  {status}")
         } else {
-            format!("{brief}  ·  {name}  ·  {status}{fork_suffix}")
+            format!("{description}  ·  {name}  ·  {status}{fork_suffix}")
         }
     } else if let Some(command) = command {
         let command = command.replace(['\r', '\n'], " ");
@@ -1421,15 +1421,15 @@ fn render_arg_stream_item(
         target_files,
         args_complete,
     } = stream;
-    let streaming_brief = extract_streaming_brief(text);
+    let streaming_description = extract_streaming_description(text);
     if tool_status_only(tool_name) {
-        let title = streaming_brief
+        let title = streaming_description
             .or_else(|| tool_summary(store, tool_name, ToolCallStatus::Pending))
             .unwrap_or_else(|| format!("正在准备 {tool_name}"));
         return tool_status_line(tool_name, title, ToolCallStatus::Pending, t).into_any_element();
     }
-    let mut title = streaming_brief
-        .map(|brief| format!("{brief}  ·  {tool_name}"))
+    let mut title = streaming_description
+        .map(|desc| format!("{desc}  ·  {tool_name}"))
         .unwrap_or_else(|| format!("正在准备 {tool_name}"));
     if !target_files.is_empty() {
         title.push_str(&format!("  · {}", target_files.join(", ")));
@@ -3578,7 +3578,7 @@ mod unref_tool_tests {
             tool_call_id: ToolCallId::new(id).expect("valid tool call id"),
             turn_id: None,
             tool_name: "exec_command".to_string(),
-            brief: None,
+            description: None,
             status,
             started_at_ms: 1,
             finished_at_ms: None,
@@ -3636,38 +3636,41 @@ mod unref_tool_tests {
     }
 
     #[test]
-    fn extract_streaming_brief_reads_partial_and_complete_json() {
-        assert_eq!(extract_streaming_brief("{\"brief\":\"正在读"), None);
+    fn extract_streaming_description_reads_partial_and_complete_json() {
+        assert_eq!(extract_streaming_description("{\"description\":\"正在读"), None);
         assert_eq!(
-            extract_streaming_brief("{\"brief\":\"读取配置文件\",\"cmd\":\"cat Cargo.toml"),
+            extract_streaming_description(
+                "{\"description\":\"读取配置文件\",\"cmd\":\"cat Cargo.toml"
+            ),
             Some("读取配置文件".to_string())
         );
         assert_eq!(
-            extract_streaming_brief("{\"cmd\":\"ls\",\"brief\":\"列出目录\"}"),
+            extract_streaming_description("{\"cmd\":\"ls\",\"description\":\"列出目录\"}"),
             Some("列出目录".to_string())
         );
-        assert_eq!(extract_streaming_brief("{\"brief\":\"   \"}"), None);
+        assert_eq!(extract_streaming_description("{\"description\":\"   \"}"), None);
     }
 
     #[test]
-    fn summarize_work_trace_surfaces_tool_brief_when_collapsed() {
-        let mut call = sample_tool("call-with-brief", ToolCallStatus::Succeeded);
-        assert_eq!(tool_brief(&call), None);
-        call.brief = Some("  检查工作区配置  ".to_string());
-        assert_eq!(tool_brief(&call), Some("检查工作区配置"));
+    fn summarize_work_trace_surfaces_tool_description_when_collapsed() {
+        let mut call = sample_tool("call-with-desc", ToolCallStatus::Succeeded);
+        assert_eq!(tool_description(&call), None);
+        call.description = Some("  检查工作区配置  ".to_string());
+        assert_eq!(tool_description(&call), Some("检查工作区配置"));
 
         let parts = vec!["查阅 ×1".to_string()];
         let settled = crate::activity_phrase::format_work_trace_summary(
-            tool_brief(&call).map(str::to_string),
+            tool_description(&call).map(str::to_string),
             &parts,
             1,
             false,
         );
         assert_eq!(settled, "检查工作区配置 · 查阅 ×1");
 
-        let live_brief =
-            extract_streaming_brief("{\"brief\":\"批量扫描模块\",\"code\":\"await tools.");
-        let live = crate::activity_phrase::format_work_trace_summary(live_brief, &parts, 1, true);
+        let live_desc = extract_streaming_description(
+            "{\"description\":\"批量扫描模块\",\"code\":\"await tools.",
+        );
+        let live = crate::activity_phrase::format_work_trace_summary(live_desc, &parts, 1, true);
         assert_eq!(live, "批量扫描模块 · 查阅 ×1");
     }
 

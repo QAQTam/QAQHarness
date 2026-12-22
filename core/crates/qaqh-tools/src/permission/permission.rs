@@ -145,20 +145,15 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
         }
     }
 
-    let with_escalated = args
-        .get("with_escalated_permissions")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true);
-    if with_escalated {
-        parts.push("escalated: true (runs outside the OS sandbox)".to_string());
-    }
-    if let Some(justification) = args
-        .get("justification")
+    let escalate_reason = args
+        .get("escalate_reason")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        parts.push(format!("justification: {}", json_display(justification)));
+        .filter(|value| !value.is_empty());
+    let with_escalated = escalate_reason.is_some();
+    if let Some(reason) = escalate_reason {
+        parts.push("escalated: true (runs outside the OS sandbox)".to_string());
+        parts.push(format!("justification: {}", json_display(reason)));
     }
 
     if parts.is_empty() {
@@ -605,16 +600,15 @@ pub fn needs_permission(
         }
     }
 
-    let requests_escalation = category == ToolCategory::Exec
-        && args
-            .get("with_escalated_permissions")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-    let escalation_justification = args
-        .get("justification")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let escalation_justification = (category == ToolCategory::Exec)
+        .then(|| {
+            args.get("escalate_reason")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .flatten();
+    let requests_escalation = escalation_justification.is_some();
 
     let (reason, consequence) = if requests_escalation {
         let reason = match escalation_justification {

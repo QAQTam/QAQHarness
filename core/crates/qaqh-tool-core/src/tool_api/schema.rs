@@ -13,7 +13,47 @@ fn generator() -> SchemaGenerator {
 pub fn schema_of<T: JsonSchema>() -> Value {
     let schema = serde_json::to_value(generator().into_root_schema_for::<T>())
         .expect("JsonSchema 生成结果必可序列化为 JSON");
-    strip_provider_unsafe_format(collapse_null_types(schema))
+    strip_wire_noise(strip_provider_unsafe_format(collapse_null_types(schema)))
+}
+
+#[must_use]
+pub fn strip_wire_noise(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let is_unbounded_int = map.get("type").and_then(Value::as_str) == Some("integer")
+                && !map.contains_key("maximum");
+            Value::Object(
+                map.into_iter()
+                    .filter(|(key, val)| match key.as_str() {
+                        "title" => false,
+                        "default" if val.is_null() => false,
+                        "minimum" if is_unbounded_int && val.as_u64() == Some(0) => false,
+                        _ => true,
+                    })
+                    .map(|(key, inner)| {
+                        if key == "properties" {
+                            let props = match inner {
+                                Value::Object(prop_map) => Value::Object(
+                                    prop_map
+                                        .into_iter()
+                                        .map(|(prop_name, prop_schema)| {
+                                            (prop_name, strip_wire_noise(prop_schema))
+                                        })
+                                        .collect(),
+                                ),
+                                other => strip_wire_noise(other),
+                            };
+                            (key, props)
+                        } else {
+                            (key, strip_wire_noise(inner))
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_wire_noise).collect()),
+        scalar => scalar,
+    }
 }
 
 #[must_use]
@@ -125,11 +165,13 @@ mod tests {
         assert_eq!(schema["type"], "object");
         assert!(schema.get("$schema").is_none(), "不发 $schema");
         assert!(schema.get("$defs").is_none(), "子模式内联");
+        assert!(schema.get("title").is_none(), "不发根 title");
         assert_eq!(schema["additionalProperties"], false);
 
         assert_eq!(schema["properties"]["path"]["description"], "文件路径。");
         assert!(schema["properties"]["path"].get("title").is_none());
         assert!(schema["properties"]["start_line"].get("title").is_none());
+        assert!(schema["properties"]["start_line"].get("default").is_none());
     }
 
     #[test]
@@ -155,7 +197,29 @@ mod tests {
 
         let start_line = &schema["properties"]["start_line"];
         assert!(start_line.get("format").is_none(), "{start_line}");
-        assert_eq!(start_line["minimum"], serde_json::json!(0));
+        assert!(start_line.get("minimum").is_none(), "unsigned minimum:0 应被剥离：{start_line}");
+        assert!(start_line.get("default").is_none(), "default:null 应被剥离：{start_line}");
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[allow(dead_code)]
+    struct RangedArgs {
+        #[schemars(range(min = 1, max = 99))]
+        id: u8,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        flag: bool,
+    }
+
+    #[test]
+    fn wire_noise_strips_null_default_and_unsigned_zero_but_keeps_explicit_bounds_and_non_null_defaults() {
+        let schema = schema_of::<RangedArgs>();
+        assert!(schema.get("title").is_none(), "{schema}");
+        assert_eq!(schema["properties"]["id"]["minimum"], serde_json::json!(1));
+        assert_eq!(schema["properties"]["id"]["maximum"], serde_json::json!(99));
+        assert!(schema["properties"]["note"].get("default").is_none(), "{schema}");
+        assert_eq!(schema["properties"]["flag"]["default"], serde_json::json!(false));
     }
 
     #[derive(Debug, Deserialize, JsonSchema)]

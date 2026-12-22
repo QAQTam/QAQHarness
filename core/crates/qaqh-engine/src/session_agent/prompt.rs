@@ -242,7 +242,7 @@ fn desktop_system_prompt(
     );
     prompt.push_str(
         "\n[Working loop]\n\
-         1. Locate targets with `glob`/`grep` first (pass `context_before`/`context_after` to skip a follow-up `read` when you only need a small edit anchor), then `read` bounded line ranges; \
+         1. Locate targets with `glob`/`grep` first (pass `context` to skip a follow-up `read` when you only need a small edit anchor), then `read` bounded line ranges; \
          do not shell out (`cat`/`sed`/`head`/`tail`) via `exec_command` to read workspace files.\n\
          2. Do not redirect command stdout/stderr to log files to limit output; full output streams to the user and large outputs auto-spill to a readable log path.\n\
          3. Plan multi-step work via `todo_write`/`todo_update`.\n\
@@ -324,6 +324,13 @@ fn desktop_system_prompt(
     }
     if let Some(os) = OS_INFO.get() {
         prompt.push_str(&format!("os: {os}\n"));
+    }
+    #[cfg(feature = "local-exec")]
+    if present("exec_command") {
+        prompt.push_str(&format!(
+            "default_shell: {}\n",
+            qaqh_tools::process::exec::shell::default_shell_name()
+        ));
     }
     if let Some(toolchains) = TOOLS_INFO.get() {
         prompt.push_str(&format!("toolchains: {toolchains}\n"));
