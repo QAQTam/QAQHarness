@@ -16,6 +16,8 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+cap-std = { workspace = true }
+cap-tempfile = { workspace = true }
 agent-client-protocol = { version = "=5.2.0", features = ["stdio", "process"], optional = true }
 uuid = { version = "1", features = ["v4"] }
 qaqh-config = { path = "../qaqh-config" }

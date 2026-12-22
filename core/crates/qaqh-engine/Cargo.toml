@@ -7,6 +7,7 @@ description = "GUI-independent QAQ-Harness kernel: agent registry, services, ses
 build = "build.rs"
 
 [dependencies]
+cap-std = { workspace = true }
 qaqh-auth = { path = "../qaqh-auth" }
 qaqh-config = { path = "../qaqh-config" }
 qaqh-protocol = { path = "../qaqh-protocol" }

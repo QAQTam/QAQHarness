@@ -338,21 +338,26 @@ fn desktop_system_prompt(
 }
 
 fn read_agents_instructions(cwd: &Path) -> Option<String> {
-    let path = cwd.join("AGENTS.md");
-    // C-06（v27.0.1）：`AGENTS.md` 是仓库可控文件，符号链接会把任意宿主文件
-    // （secrets.toml / 私钥）注入系统提示词；只接受根目录内的真实文件。
-    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-        return None;
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    use std::io::Read;
+
+    // C-06（v27.0.1）+ ADR-0084：`AGENTS.md` 是仓库可控文件，经 `cap_std::fs::Dir`
+    // 锚定工作区根并拒绝符号链接 / 非普通文件，消除先检后读 TOCTOU。
+    let root_dir = cap_std::fs::Dir::open_ambient_dir(cwd, cap_std::ambient_authority()).ok()?;
+    let link_meta = root_dir.symlink_metadata("AGENTS.md").ok()?;
+    if link_meta.file_type().is_symlink() || !link_meta.is_file() {
         return None;
     }
-    let bytes = std::fs::read(&path).ok()?;
+    let file = root_dir.open("AGENTS.md").ok()?;
+    let handle_meta = file.metadata().ok()?;
+    if !handle_meta.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_AGENTS_BYTES as u64).read_to_end(&mut bytes).ok()?;
     if bytes.is_empty() {
         return None;
     }
-    let end = bytes.len().min(MAX_AGENTS_BYTES);
-    let mut end = end;
+    let mut end = bytes.len().min(MAX_AGENTS_BYTES);
     while end > 0 && std::str::from_utf8(&bytes[..end]).is_err() {
         end -= 1;
     }

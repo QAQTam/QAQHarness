@@ -145,51 +145,155 @@ pub struct ApplyOutcome {
     pub ambiguity_warnings: Vec<String>,
 }
 
+fn validate_parent_steps(cwd: &Path, path: &Path) -> Result<(), EngineError> {
+    use std::path::Component;
+
+    // Codex 658c5dcb97：在词法归一之前逐分量检查 `..` 擦除的父目录——
+    // 1) 拒绝 `missing/../src`（防止缺失目录被静默折叠后继续改写 `src`）；
+    // 2) 若 `..` 跨越 symlink / Windows 重解析点导致物理父目录与词法父目录不一致，拒绝歧义穿越。
+    let mut cursor = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        cwd.to_path_buf()
+    };
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => cursor.push(prefix.as_os_str()),
+            Component::RootDir => cursor.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(part) => cursor.push(part),
+            Component::ParentDir => {
+                let checked = qaqh_config::platform::strip_trailing_separators(&cursor);
+                if checked.as_os_str().is_empty() {
+                    return Err(EngineError::Compute(format!(
+                        "Invalid '..' traversal in path '{}'",
+                        path.display()
+                    )));
+                }
+                let meta = std::fs::symlink_metadata(&checked).map_err(|source| EngineError::Io {
+                    context: format!(
+                        "Parent directory does not exist or cannot be inspected before '..': {}",
+                        checked.display()
+                    ),
+                    source,
+                })?;
+                if !meta.is_dir() && !meta.file_type().is_symlink() {
+                    return Err(EngineError::Compute(format!(
+                        "Parent path before '..' is not a directory: {}",
+                        checked.display()
+                    )));
+                }
+                if qaqh_config::platform::reject_link_or_reparse(&checked).is_err() {
+                    return Err(EngineError::Compute(format!(
+                        "Ambiguous '..' traversal through symlink or reparse directory '{}'. Retry with an absolute path.",
+                        checked.display()
+                    )));
+                }
+                if let (Some(lex_parent), Ok(phys)) =
+                    (checked.parent(), std::fs::canonicalize(&checked))
+                    && let Ok(lex_parent_canon) = std::fs::canonicalize(lex_parent)
+                    && let Some(phys_parent) = phys.parent()
+                    && !crate::file::permission::path_within_dir(phys_parent, &lex_parent_canon)
+                {
+                    return Err(EngineError::Compute(format!(
+                        "Ambiguous '..' parent of '{}'. Retry with an absolute path.",
+                        checked.display()
+                    )));
+                }
+                cursor.push("..");
+                cursor = crate::file::permission::normalize_lexically(&cursor);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn canonicalize_deepest_existing(path: &Path) -> PathBuf {
+    let mut cursor = path.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        if cursor.exists() {
+            let mut resolved = cursor.canonicalize().unwrap_or(cursor);
+            for part in missing.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        let Some(name) = cursor.file_name().map(std::ffi::OsStr::to_os_string) else {
+            return path.to_path_buf();
+        };
+        missing.push(name);
+        if !cursor.pop() {
+            return path.to_path_buf();
+        }
+    }
+}
+
+fn has_link_or_reparse_ancestor_within(root: &Path, path: &Path) -> Option<PathBuf> {
+    let mut cursor = path.to_path_buf();
+    loop {
+        if cursor.as_os_str().is_empty() {
+            return None;
+        }
+        if crate::file::permission::path_within_dir(&cursor, root) && cursor != root {
+            if std::fs::symlink_metadata(&cursor).is_ok()
+                && qaqh_config::platform::reject_link_or_reparse(&cursor).is_err()
+            {
+                return Some(cursor);
+            }
+        }
+        if cursor == root || !cursor.pop() {
+            return None;
+        }
+    }
+}
+
 pub(crate) fn resolve_workspace_path(cwd: &Path, path: &Path) -> Result<PathBuf, EngineError> {
+    validate_parent_steps(cwd, path)?;
+
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
     };
 
-    let joined = {
-        use crate::file::permission::normalize_lexically;
-        normalize_lexically(&joined)
-    };
+    let joined = qaqh_config::platform::strip_trailing_separators(
+        &crate::file::permission::normalize_lexically(&joined),
+    );
 
     if let Ok(meta) = std::fs::symlink_metadata(&joined)
-        && meta.file_type().is_symlink()
+        && (meta.file_type().is_symlink()
+            || qaqh_config::platform::reject_link_or_reparse(&joined).is_err())
     {
         let target = std::fs::read_link(&joined)
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "<unresolved>".to_string());
+            .unwrap_or_else(|_| "<reparse-or-unresolved>".to_string());
         return Err(EngineError::SymlinkTarget {
             path: joined.to_string_lossy().to_string(),
             target,
         });
     }
 
-    let abs = if joined.exists() {
-        joined.canonicalize().unwrap_or(joined.clone())
-    } else {
-        match joined.parent() {
-            Some(parent) if parent.exists() => {
-                let canon_parent = parent
-                    .canonicalize()
-                    .unwrap_or_else(|_| parent.to_path_buf());
-                canon_parent.join(joined.file_name().unwrap_or_default())
-            }
-            _ => joined.clone(),
-        }
-    };
+    // Codex e3e5ad2847：向上遍历所有缺失层级至最深已存在祖先（而非仅检查 parent() 一级），
+    // 堵死 `Add File` / `Move to` 在 `escape/new/nested.txt` 场景下跳过 canonicalize 越界创建目录。
+    let abs = canonicalize_deepest_existing(&joined);
     let cwd_abs = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
 
-    let strip_verbatim = qaqh_config::platform::strip_verbatim;
-
-    let lexically_inside = strip_verbatim(&joined).starts_with(strip_verbatim(&cwd_abs));
-    if lexically_inside && !strip_verbatim(&abs).starts_with(strip_verbatim(&cwd_abs)) {
+    let lexically_inside = crate::file::permission::path_within_dir(&joined, cwd)
+        || crate::file::permission::path_within_dir(&joined, &cwd_abs);
+    let abs_inside = crate::file::permission::path_within_dir(&abs, &cwd_abs);
+    if lexically_inside && !abs_inside {
         return Err(EngineError::PathOutsideWorkspace {
             path: joined.to_string_lossy().to_string(),
+        });
+    }
+    if lexically_inside && let Some(link) = has_link_or_reparse_ancestor_within(&cwd_abs, &joined) {
+        let target = std::fs::read_link(&link)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "<reparse-or-unresolved>".to_string());
+        return Err(EngineError::SymlinkTarget {
+            path: link.to_string_lossy().to_string(),
+            target,
         });
     }
     Ok(abs)
@@ -384,7 +488,7 @@ pub fn apply_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, Engin
         ..ApplyOutcome::default()
     };
     for (idx, item) in prepared.iter().enumerate() {
-        if let Err(err) = commit_prepared_hunk(item, &mut outcome) {
+        if let Err(err) = commit_prepared_hunk(item, cwd, &mut outcome) {
             let applied = outcome.deltas.iter().map(|d| d.path.clone()).collect();
             let not_applied = prepared[idx..]
                 .iter()
@@ -396,8 +500,14 @@ pub fn apply_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, Engin
     Ok(outcome)
 }
 
+fn recheck_before_commit(cwd: &Path, affected_path: &str) -> Result<PathBuf, EngineError> {
+    // Codex e3e5ad2847：落盘前再次校验路径（防 verify/prepare → commit 之间的目录掉包 TOCTOU）。
+    resolve_workspace_path(cwd, Path::new(affected_path))
+}
+
 fn commit_prepared_hunk(
     item: &PreparedHunk,
+    cwd: &Path,
     outcome: &mut ApplyOutcome,
 ) -> Result<(), EngineError> {
     match item {
@@ -407,7 +517,8 @@ fn commit_prepared_hunk(
             old,
             contents,
         } => {
-            write_file_with_missing_parent_retry(resolved, contents.as_bytes())?;
+            let _ = recheck_before_commit(cwd, affected_path)?;
+            write_file_with_missing_parent_retry(cwd, resolved, contents.as_bytes())?;
             outcome.affected.added.push(affected_path.clone());
             outcome.deltas.push(FileDelta {
                 path: affected_path.clone(),
@@ -421,6 +532,11 @@ fn commit_prepared_hunk(
             resolved,
             old,
         } => {
+            let _ = recheck_before_commit(cwd, affected_path)?;
+            qaqh_config::platform::reject_link_or_reparse(resolved).map_err(|e| EngineError::Io {
+                context: format!("Refusing to delete non-regular or linked path {}", resolved.display()),
+                source: e,
+            })?;
             std::fs::remove_file(resolved).map_err(|e| EngineError::Io {
                 context: format!("Failed to delete file {}", resolved.to_string_lossy()),
                 source: e,
@@ -440,8 +556,14 @@ fn commit_prepared_hunk(
             original_contents,
             new_contents,
         } => {
+            let _ = recheck_before_commit(cwd, affected_path)?;
             let final_resolved = if let Some(dest) = dest_resolved {
-                write_file_with_missing_parent_retry(dest, new_contents.as_bytes())?;
+                let _ = resolve_workspace_path(cwd, dest)?;
+                write_file_with_missing_parent_retry(cwd, dest, new_contents.as_bytes())?;
+                qaqh_config::platform::reject_link_or_reparse(src_resolved).map_err(|e| EngineError::Io {
+                    context: format!("Refusing to remove linked original {}", src_resolved.display()),
+                    source: e,
+                })?;
                 std::fs::remove_file(src_resolved).map_err(|e| EngineError::Io {
                     context: format!(
                         "Failed to remove original {}",
@@ -451,15 +573,7 @@ fn commit_prepared_hunk(
                 })?;
                 dest
             } else {
-                std::fs::write(src_resolved, new_contents.as_bytes()).map_err(|e| {
-                    EngineError::Io {
-                        context: format!(
-                            "Failed to write file {}",
-                            src_resolved.to_string_lossy()
-                        ),
-                        source: e,
-                    }
-                })?;
+                write_file_guarded(src_resolved, new_contents.as_bytes())?;
                 src_resolved
             };
             outcome.affected.modified.push(affected_path.clone());
@@ -534,11 +648,46 @@ pub fn dry_run_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, Eng
     Ok(outcome)
 }
 
-fn write_file_with_missing_parent_retry(path: &Path, contents: &[u8]) -> Result<(), EngineError> {
-    match std::fs::write(path, contents) {
+fn write_file_guarded(path: &Path, contents: &[u8]) -> Result<(), EngineError> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        qaqh_config::platform::reject_link_or_reparse(path).map_err(|e| EngineError::Io {
+            context: format!("Refusing to write through symlink or reparse path {}", path.display()),
+            source: e,
+        })?;
+    }
+    let text = std::str::from_utf8(contents).map_err(|e| EngineError::Compute(format!(
+        "Failed to write non-UTF-8 patch contents to {}: {e}",
+        path.display()
+    )))?;
+    crate::file::file_shared::atomic_write(&path.to_string_lossy(), text).map_err(|e| {
+        EngineError::Io {
+            context: format!("Failed to write file {}", path.to_string_lossy()),
+            source: e,
+        }
+    })
+}
+
+fn write_file_with_missing_parent_retry(
+    cwd: &Path,
+    path: &Path,
+    contents: &[u8],
+) -> Result<(), EngineError> {
+    match write_file_guarded(path, contents) {
         Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+        Err(EngineError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = path.parent() {
+                let cwd_abs = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+                if crate::file::permission::path_within_dir(parent, &cwd_abs)
+                    && let Some(link) = has_link_or_reparse_ancestor_within(&cwd_abs, parent)
+                {
+                    let target = std::fs::read_link(&link)
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| "<reparse-or-unresolved>".to_string());
+                    return Err(EngineError::SymlinkTarget {
+                        path: link.to_string_lossy().to_string(),
+                        target,
+                    });
+                }
                 std::fs::create_dir_all(parent).map_err(|e| EngineError::Io {
                     context: format!(
                         "Failed to create parent directories for {}",
@@ -547,15 +696,9 @@ fn write_file_with_missing_parent_retry(path: &Path, contents: &[u8]) -> Result<
                     source: e,
                 })?;
             }
-            std::fs::write(path, contents).map_err(|e| EngineError::Io {
-                context: format!("Failed to write file {}", path.to_string_lossy()),
-                source: e,
-            })
+            write_file_guarded(path, contents)
         }
-        Err(err) => Err(EngineError::Io {
-            context: format!("Failed to write file {}", path.to_string_lossy()),
-            source: err,
-        }),
+        Err(err) => Err(err),
     }
 }
 
@@ -920,5 +1063,88 @@ mod tests {
         let out = apply_patch_engine(amb, dir.path()).expect("applies to first match");
         assert_eq!(out.ambiguity_warnings.len(), 1, "warnings: {:?}", out.ambiguity_warnings);
         assert!(out.ambiguity_warnings[0].contains("first at L1") && out.ambiguity_warnings[0].contains("another at L3"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn multi_level_missing_parent_under_junction_is_rejected_windows() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(ws.join("src.txt"), "hello\n").unwrap();
+        let escape = ws.join("escape");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&escape)
+            .arg(&outside)
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let add_patch = "*** Begin Patch\n*** Add File: escape/new/nested.txt\n+leak\n*** End Patch\n";
+        assert!(
+            apply_patch_engine(add_patch, &ws).is_err(),
+            "Add File through escaping junction with missing nested parents must fail"
+        );
+        assert!(
+            !outside.join("new").exists(),
+            "must not create dirs outside workspace through junction"
+        );
+
+        let move_patch = "*** Begin Patch\n*** Update File: src.txt\n*** Move to: escape/new/moved.txt\n@@\n-hello\n+HI\n*** End Patch\n";
+        assert!(
+            apply_patch_engine(move_patch, &ws).is_err(),
+            "Move to through escaping junction with missing nested parents must fail"
+        );
+        assert!(
+            !outside.join("new").exists(),
+            "Move must not create dirs outside workspace through junction"
+        );
+        assert!(ws.join("src.txt").exists(), "original file must remain intact");
+    }
+
+    #[test]
+    fn missing_dir_followed_by_parent_traversal_is_rejected() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(ws.join("src/a.txt"), "ok\n").unwrap();
+
+        let patch = "*** Begin Patch\n*** Update File: missing/../src/a.txt\n@@\n-ok\n+bad\n*** End Patch\n";
+        assert!(
+            apply_patch_engine(patch, &ws).is_err(),
+            "missing/../src must not silently collapse to src (codex 658c5dcb97)"
+        );
+        assert_eq!(std::fs::read_to_string(ws.join("src/a.txt")).unwrap(), "ok\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn symlinked_cwd_ambiguous_parent_traversal_is_rejected_windows() {
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("a").join("real");
+        let link = dir.path().join("link");
+        let real_parent_target = dir.path().join("a").join("sibling.txt");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(&real_parent_target, "real-sibling\n").unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let patch = "*** Begin Patch\n*** Update File: ../sibling.txt\n@@\n-real-sibling\n+pwned\n*** End Patch\n";
+        assert!(
+            apply_patch_engine(patch, &link).is_err(),
+            "ambiguous '..' from junction cwd must be rejected (codex 658c5dcb97)"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&real_parent_target).unwrap(),
+            "real-sibling\n"
+        );
     }
 }
