@@ -104,6 +104,16 @@ pub fn compile_args_artifact(args: A2uiToolArgs) -> Result<ToolArtifact, ToolFai
         A2uiSurfaceOp::UpdateComponents { surface_id, .. }
         | A2uiSurfaceOp::UpdateDataModel { surface_id, .. } => (surface_id.clone(), 0),
         A2uiSurfaceOp::DeleteSurface { surface_id } => (surface_id.clone(), 0),
+        A2uiSurfaceOp::StreamPatch { surface_id, .. } => {
+            return Err(ToolFailure::new(
+                ErrorStage::ArgsDecode,
+                ToolErrorCode::field_violation(),
+                ErrorDetail::FieldViolation {
+                    field: "op".to_string(),
+                    reason: format!("StreamPatch is internal-only for surface `{surface_id}`"),
+                },
+            ));
+        }
     };
     Ok(ToolArtifact::SurfaceAck { surface_id, revision })
 }

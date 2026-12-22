@@ -248,7 +248,7 @@ fn default_true() -> bool {
 }
 
 fn default_bg_opacity() -> f32 {
-    0.55
+    0.75
 }
 
 fn default_bg_blur() -> f32 {
@@ -256,7 +256,7 @@ fn default_bg_blur() -> f32 {
 }
 
 fn default_bg_scrim() -> f32 {
-    0.88
+    0.72
 }
 
 /// 单层 SVG/PNG 背景贴图描述。
@@ -460,7 +460,7 @@ fn parse_external_theme(manifest: &Path, base_dir: &Path) -> Result<ThemeDefinit
     }
     def.background.default_opacity = def.background.default_opacity.clamp(0.0, 1.0);
     def.background.default_blur_px = def.background.default_blur_px.clamp(0.0, 40.0);
-    def.background.default_scrim = def.background.default_scrim.clamp(0.5, 1.0);
+    def.background.default_scrim = def.background.default_scrim.clamp(0.25, 1.0);
     Ok(def)
 }
 
@@ -556,16 +556,16 @@ fn christmas_hearth_theme() -> ThemeDefinition {
             ..PaletteOverrides::default()
         },
         background: BackgroundSpec {
-            default_opacity: 0.65,
-            default_blur_px: 10.0,
-            default_scrim: 0.86,
+            default_opacity: 0.85,
+            default_blur_px: 2.0,
+            default_scrim: 0.72,
             layers: vec![
                 BackgroundLayer {
                     source: "builtin:themes/christmas-hearth/warm_hearth_glow_dark.svg".to_owned(),
                     fit: LayerFit::Cover,
                     anchor: LayerAnchor::Center,
-                    opacity: 0.72,
-                    blur_px: 12.0,
+                    opacity: 0.88,
+                    blur_px: 1.5,
                     width_px: None,
                     height_px: None,
                     appearance: LayerAppearance::Dark,
@@ -575,8 +575,8 @@ fn christmas_hearth_theme() -> ThemeDefinition {
                     source: "builtin:themes/christmas-hearth/winter_snow_light.svg".to_owned(),
                     fit: LayerFit::Cover,
                     anchor: LayerAnchor::Center,
-                    opacity: 0.68,
-                    blur_px: 8.0,
+                    opacity: 0.88,
+                    blur_px: 1.5,
                     width_px: None,
                     height_px: None,
                     appearance: LayerAppearance::Light,
@@ -586,8 +586,8 @@ fn christmas_hearth_theme() -> ThemeDefinition {
                     source: "builtin:themes/christmas-hearth/snowflakes_veil.svg".to_owned(),
                     fit: LayerFit::Cover,
                     anchor: LayerAnchor::Center,
-                    opacity: 0.36,
-                    blur_px: 1.0,
+                    opacity: 0.55,
+                    blur_px: 0.5,
                     width_px: None,
                     height_px: None,
                     appearance: LayerAppearance::All,
@@ -597,7 +597,7 @@ fn christmas_hearth_theme() -> ThemeDefinition {
                     source: "builtin:themes/christmas-hearth/pine_branch_tr.svg".to_owned(),
                     fit: LayerFit::Corner,
                     anchor: LayerAnchor::TopRight,
-                    opacity: 0.58,
+                    opacity: 0.78,
                     blur_px: 0.0,
                     width_px: Some(360.0),
                     height_px: Some(274.0),

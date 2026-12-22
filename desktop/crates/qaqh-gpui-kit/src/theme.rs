@@ -331,9 +331,9 @@ fn resolve_palette_for_settings(
     let eff_app = effective_appearance(settings.theme_mode, system);
     let mut palette = def.resolve_palette(eff_app);
     if def.background.has_layers() && settings.background_opacity > 0.005 {
-        let scrim = settings.background_scrim.clamp(0.55, 1.0);
+        let scrim = settings.background_scrim.clamp(0.25, 1.0);
         palette.stage.a = scrim;
-        palette.chrome.a = (scrim - 0.16).clamp(0.38, 0.90);
+        palette.chrome.a = (scrim - 0.18).clamp(0.15, 0.85);
     }
     (def.id.clone(), palette)
 }
@@ -660,13 +660,13 @@ mod tests {
         // 圣诞分层贴图主题按 scrim 调制 stage 与 chrome 透明度,保护正文可读性
         let xmas = AppearanceContent {
             theme_id: BUILTIN_CHRISTMAS_HEARTH.to_owned(),
-            background_opacity: 0.65,
-            background_scrim: 0.84,
+            background_opacity: 0.85,
+            background_scrim: 0.40,
             ..AppearanceContent::default()
         };
         let (id, p_xmas) = resolve_palette_for_settings(&reg, Appearance::Dark, &xmas);
         assert_eq!(id, BUILTIN_CHRISTMAS_HEARTH);
-        assert!((p_xmas.stage.a - 0.84).abs() < 0.001);
+        assert!((p_xmas.stage.a - 0.40).abs() < 0.001);
         assert!(p_xmas.chrome.a < p_xmas.stage.a);
     }
 }

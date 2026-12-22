@@ -54,6 +54,14 @@ fn surface_op_postcard_roundtrip_is_bit_exact() {
         A2uiSurfaceOp::DeleteSurface {
             surface_id: "main".into(),
         },
+        A2uiSurfaceOp::StreamPatch {
+            surface_id: "main".into(),
+            catalog_id: DEFAULT_CATALOG_ID.into(),
+            root_id: "root".into(),
+            components: vec![text_component("root", "streaming")],
+            data_model: Some(A2uiValue::object()),
+            functions: Vec::new(),
+        },
     ];
     for op in ops {
         let bytes = postcard::to_allocvec(&op).expect("encode");
@@ -189,4 +197,72 @@ fn cycle_and_budget_guards_fail_closed() {
         Vec::new(),
     );
     assert!(matches!(too_big, Err(A2uiError::DataModelBudgetExceeded { .. })));
+}
+
+#[test]
+fn stream_patch_allows_forward_refs_but_still_rejects_cycles_and_final_missing_child() {
+    let mut reg = SurfaceRegistry::new();
+    // 1. 先来父节点，子节点尚未到达：StreamPatch 允许，严禁提前报 MissingComponent。
+    reg.apply_op(A2uiSurfaceOp::StreamPatch {
+        surface_id: "live".into(),
+        catalog_id: DEFAULT_CATALOG_ID.into(),
+        root_id: "root".into(),
+        components: vec![A2uiComponent {
+            id: "root".into(),
+            kind: A2uiComponentKind::Column {
+                children: vec!["c1".into(), "c2".into()],
+                gap: Some(8),
+                align: None,
+            },
+        }],
+        data_model: None,
+        functions: Vec::new(),
+    })
+    .expect("streaming forward ref must be allowed");
+
+    // 终态严格校验仍必须 Fail-Closed 拒绝缺失子节点。
+    assert!(matches!(
+        reg.get("live").unwrap().validate_tree(),
+        Err(A2uiError::MissingComponent { .. })
+    ));
+
+    // 2. 流式期环路仍必须立即拒绝。
+    let cycle_err = reg.apply_op(A2uiSurfaceOp::StreamPatch {
+        surface_id: "live".into(),
+        catalog_id: DEFAULT_CATALOG_ID.into(),
+        root_id: "root".into(),
+        components: vec![A2uiComponent {
+            id: "c1".into(),
+            kind: A2uiComponentKind::Card {
+                title: None,
+                subtitle: None,
+                child: "root".into(),
+            },
+        }],
+        data_model: None,
+        functions: Vec::new(),
+    });
+    assert!(matches!(cycle_err, Err(A2uiError::CycleDetected { .. })));
+
+    // 3. 补齐全部合法子节点与 dataModel 增量后，终态校验通过。
+    let mut patch_model = BTreeMap::new();
+    patch_model.insert("status".into(), A2uiValue::String("ok".into()));
+    reg.apply_op(A2uiSurfaceOp::StreamPatch {
+        surface_id: "live".into(),
+        catalog_id: DEFAULT_CATALOG_ID.into(),
+        root_id: "root".into(),
+        components: vec![
+            text_component("c1", "one"),
+            text_component("c2", "two"),
+        ],
+        data_model: Some(A2uiValue::Object(patch_model)),
+        functions: Vec::new(),
+    })
+    .expect("complete stream patch must succeed");
+    let doc = reg.get("live").unwrap();
+    doc.validate_tree().expect("complete tree must validate strictly");
+    assert_eq!(
+        doc.data_model.as_object().unwrap().get("status"),
+        Some(&A2uiValue::String("ok".into()))
+    );
 }

@@ -1,21 +1,201 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900">
   <defs>
-    <radialGradient id="snowWarmth" cx="84%" cy="14%" r="52%">
-      <stop offset="0%" stop-color="#E7C896" stop-opacity="0.34"/>
-      <stop offset="55%" stop-color="#F2E4CE" stop-opacity="0.14"/>
+    <!-- Ambient warm parchment & winter sunlight washes (center kept calm for text readability) -->
+    <radialGradient id="hearthWarmth" cx="84%" cy="76%" r="54%">
+      <stop offset="0%" stop-color="#EFA654" stop-opacity="0.52"/>
+      <stop offset="36%" stop-color="#F0C78A" stop-opacity="0.28"/>
+      <stop offset="72%" stop-color="#F5E5C8" stop-opacity="0.10"/>
       <stop offset="100%" stop-color="#F7F4EE" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="pineMist" cx="14%" cy="86%" r="58%">
-      <stop offset="0%" stop-color="#2D6A54" stop-opacity="0.22"/>
-      <stop offset="55%" stop-color="#5C8E79" stop-opacity="0.10"/>
+    <radialGradient id="morningSun" cx="78%" cy="14%" r="44%">
+      <stop offset="0%" stop-color="#F1D096" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#F5E5C6" stop-opacity="0.16"/>
       <stop offset="100%" stop-color="#F7F4EE" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="hollyBlush" cx="72%" cy="82%" r="34%">
-      <stop offset="0%" stop-color="#B94B56" stop-opacity="0.12"/>
+    <radialGradient id="pineMist" cx="12%" cy="84%" r="54%">
+      <stop offset="0%" stop-color="#2D6A54" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#5E8F7B" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#F7F4EE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="windowSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C8DCD8" stop-opacity="0.58"/>
+      <stop offset="65%" stop-color="#DFECE6" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#F2EFE8" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="chimneyBody" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2D8C8" stop-opacity="0.82"/>
+      <stop offset="60%" stop-color="#D7CBB8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#C9BBA5" stop-opacity="0.90"/>
+    </linearGradient>
+    <linearGradient id="mantelWood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#A87D56"/>
+      <stop offset="55%" stop-color="#8B6240"/>
+      <stop offset="100%" stop-color="#6F4C30"/>
+    </linearGradient>
+    <radialGradient id="fireboxInterior" cx="50%" cy="78%" r="65%">
+      <stop offset="0%" stop-color="#6A3820"/>
+      <stop offset="58%" stop-color="#3E251B"/>
+      <stop offset="100%" stop-color="#261813"/>
+    </radialGradient>
+    <radialGradient id="fireGlowCore" cx="50%" cy="72%" r="54%">
+      <stop offset="0%" stop-color="#FFF2BF" stop-opacity="0.92"/>
+      <stop offset="35%" stop-color="#F6B552" stop-opacity="0.72"/>
+      <stop offset="72%" stop-color="#E47A36" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#E47A36" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="candleHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE7A0" stop-opacity="0.85"/>
+      <stop offset="45%" stop-color="#F2B85E" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#F2B85E" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="1280" height="800" fill="url(#snowWarmth)"/>
-  <rect width="1280" height="800" fill="url(#pineMist)"/>
-  <rect width="1280" height="800" fill="url(#hollyBlush)"/>
+
+  <!-- Soft room ambient washes -->
+  <rect width="1600" height="900" fill="url(#hearthWarmth)"/>
+  <rect width="1600" height="900" fill="url(#morningSun)"/>
+  <rect width="1600" height="900" fill="url(#pineMist)"/>
+
+  <!-- Left frosted winter window (subtle, frames the sidebar nicely) -->
+  <g opacity="0.72">
+    <rect x="24" y="130" width="236" height="470" rx="14" fill="url(#windowSky)"/>
+    <!-- Distant snowy pine silhouettes outside window -->
+    <path d="M24 545 Q95 518 165 538 Q215 550 260 532 L260 600 L24 600 Z" fill="#EFECE4" fill-opacity="0.78"/>
+    <g fill="#4E7E6B" fill-opacity="0.52">
+      <polygon points="78,430 46,535 110,535"/>
+      <polygon points="78,402 54,475 102,475"/>
+      <polygon points="154,448 124,542 184,542"/>
+      <polygon points="154,422 132,490 176,490"/>
+      <polygon points="218,464 194,544 242,544"/>
+    </g>
+    <!-- Soft snow caps on pines -->
+    <g fill="#FFFFFF" fill-opacity="0.65">
+      <polygon points="78,402 65,436 91,436"/>
+      <polygon points="154,422 142,452 166,452"/>
+    </g>
+    <!-- Falling snow dots inside window -->
+    <g fill="#FFFFFF" fill-opacity="0.75">
+      <circle cx="62" cy="192" r="2.6"/><circle cx="128" cy="224" r="2.0"/>
+      <circle cx="198" cy="178" r="2.8"/><circle cx="88" cy="296" r="2.2"/>
+      <circle cx="164" cy="312" r="2.5"/><circle cx="222" cy="272" r="1.9"/>
+      <circle cx="56" cy="378" r="2.1"/><circle cx="132" cy="388" r="2.4"/>
+      <circle cx="206" cy="364" r="2.0"/>
+    </g>
+    <!-- Window frame & mullions -->
+    <rect x="24" y="130" width="236" height="470" rx="14" fill="none" stroke="#C8BFA9" stroke-width="10" stroke-opacity="0.68"/>
+    <line x1="142" y1="130" x2="142" y2="600" stroke="#C8BFA9" stroke-width="6" stroke-opacity="0.62"/>
+    <line x1="24" y1="310" x2="260" y2="310" stroke="#C8BFA9" stroke-width="6" stroke-opacity="0.62"/>
+    <line x1="24" y1="455" x2="260" y2="455" stroke="#C8BFA9" stroke-width="6" stroke-opacity="0.62"/>
+    <!-- Window sill -->
+    <rect x="14" y="596" width="256" height="16" rx="5" fill="#C4B69F" fill-opacity="0.72"/>
+  </g>
+
+  <!-- Right cozy stone & plaster Christmas fireplace hearth -->
+  <g>
+    <!-- Chimney breast rising into upper right -->
+    <path d="M1230 140 L1545 140 L1565 492 L1195 492 Z" fill="url(#chimneyBody)" fill-opacity="0.68"/>
+    <!-- Subtle plaster stone block accents on chimney -->
+    <g fill="#C9BBA5" fill-opacity="0.34">
+      <rect x="1245" y="235" width="76" height="32" rx="5"/>
+      <rect x="1335" y="278" width="92" height="34" rx="5"/>
+      <rect x="1440" y="220" width="78" height="30" rx="5"/>
+      <rect x="1260" y="348" width="88" height="32" rx="5"/>
+      <rect x="1398" y="365" width="96" height="34" rx="5"/>
+    </g>
+
+    <!-- Fireplace surround & hearth base -->
+    <rect x="1152" y="514" width="424" height="360" rx="12" fill="url(#chimneyBody)"/>
+    <!-- Stone blocks flanking the firebox -->
+    <g fill="#C2B29B" fill-opacity="0.52">
+      <rect x="1166" y="534" width="66" height="44" rx="6"/>
+      <rect x="1166" y="590" width="58" height="48" rx="6"/>
+      <rect x="1166" y="650" width="68" height="50" rx="6"/>
+      <rect x="1166" y="712" width="62" height="52" rx="6"/>
+      <rect x="1166" y="776" width="66" height="50" rx="6"/>
+      <rect x="1494" y="534" width="68" height="44" rx="6"/>
+      <rect x="1502" y="590" width="60" height="48" rx="6"/>
+      <rect x="1494" y="650" width="68" height="50" rx="6"/>
+      <rect x="1498" y="712" width="64" height="52" rx="6"/>
+      <rect x="1494" y="776" width="68" height="50" rx="6"/>
+    </g>
+    <!-- Hearth ledge at bottom -->
+    <rect x="1124" y="852" width="468" height="34" rx="8" fill="#BFAEA0" fill-opacity="0.88"/>
+    <rect x="1124" y="852" width="468" height="8" rx="4" fill="#EFE7DA" fill-opacity="0.55"/>
+
+    <!-- Arched firebox opening -->
+    <path d="M1248 852 L1248 634 Q1248 564 1364 564 Q1480 564 1480 634 L1480 852 Z" fill="url(#fireboxInterior)"/>
+    <!-- Subtle inner brick courses inside firebox -->
+    <g stroke="#5B3928" stroke-width="2" stroke-opacity="0.38">
+      <line x1="1254" y1="646" x2="1474" y2="646"/>
+      <line x1="1254" y1="686" x2="1474" y2="686"/>
+      <line x1="1254" y1="726" x2="1474" y2="726"/>
+      <line x1="1254" y1="766" x2="1474" y2="766"/>
+    </g>
+
+    <!-- Warm firelight glow halo spilling out of the firebox -->
+    <ellipse cx="1364" cy="744" rx="190" ry="155" fill="url(#fireGlowCore)"/>
+
+    <!-- Ember bed -->
+    <ellipse cx="1364" cy="832" rx="92" ry="18" fill="#C94B24" fill-opacity="0.86"/>
+    <ellipse cx="1364" cy="828" rx="68" ry="12" fill="#F29F3D" fill-opacity="0.88"/>
+
+    <!-- Crossed firewood logs -->
+    <g stroke-linecap="round">
+      <rect x="1282" y="798" width="154" height="22" rx="11" transform="rotate(9 1359 809)" fill="#5B3924"/>
+      <rect x="1294" y="796" width="146" height="20" rx="10" transform="rotate(-11 1367 806)" fill="#6E462C"/>
+      <rect x="1310" y="814" width="112" height="18" rx="9" fill="#4A2D1C"/>
+    </g>
+
+    <!-- Layered painterly flames -->
+    <path d="M1364 818 C1314 812 1300 762 1324 720 C1334 702 1344 692 1350 668 C1366 688 1378 708 1384 684 C1408 712 1422 764 1404 798 C1394 812 1380 818 1364 818 Z" fill="#E6792E" fill-opacity="0.92"/>
+    <path d="M1364 814 C1330 808 1322 770 1340 738 C1348 724 1356 710 1362 692 C1374 714 1396 742 1392 782 C1388 802 1378 814 1364 814 Z" fill="#F5B64C" fill-opacity="0.94"/>
+    <path d="M1363 808 C1344 804 1340 780 1352 758 C1358 746 1364 736 1368 726 C1376 744 1382 768 1376 792 C1373 802 1368 808 1363 808 Z" fill="#FFF1C0" fill-opacity="0.95"/>
+
+    <!-- Tiny floating sparks -->
+    <g fill="#FFD57E">
+      <circle cx="1342" cy="664" r="2.6" fill-opacity="0.88"/>
+      <circle cx="1386" cy="650" r="2.2" fill-opacity="0.82"/>
+      <circle cx="1364" cy="628" r="1.9" fill-opacity="0.72"/>
+      <circle cx="1330" cy="692" r="2.0" fill-opacity="0.75"/>
+    </g>
+
+    <!-- Wooden mantel shelf -->
+    <rect x="1136" y="486" width="452" height="32" rx="7" fill="url(#mantelWood)"/>
+    <rect x="1140" y="488" width="444" height="6" rx="3" fill="#C9A27A" fill-opacity="0.55"/>
+
+    <!-- Pine garland draped along the mantel -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M1156 508 Q1230 538 1304 512 Q1378 542 1456 512 Q1518 532 1572 508" stroke="#245B46" stroke-width="14" stroke-opacity="0.90"/>
+      <path d="M1162 506 Q1232 532 1304 509 Q1378 536 1456 509 Q1516 526 1568 506" stroke="#36795E" stroke-width="7" stroke-opacity="0.82"/>
+    </g>
+    <!-- Holly berries & fairy lights on garland -->
+    <g fill="#B63A46">
+      <circle cx="1216" cy="524" r="4.6"/><circle cx="1225" cy="529" r="3.8"/>
+      <circle cx="1366" cy="527" r="4.8"/><circle cx="1376" cy="532" r="4.0"/>
+      <circle cx="1510" cy="521" r="4.4"/><circle cx="1519" cy="526" r="3.6"/>
+    </g>
+    <g fill="#FFE29A">
+      <circle cx="1186" cy="516" r="3.2"/><circle cx="1264" cy="522" r="3.2"/>
+      <circle cx="1332" cy="520" r="3.4"/><circle cx="1418" cy="522" r="3.2"/>
+      <circle cx="1484" cy="518" r="3.2"/><circle cx="1548" cy="514" r="3.0"/>
+    </g>
+
+    <!-- Two warm pillar candles on the mantel -->
+    <g>
+      <circle cx="1244" cy="420" r="36" fill="url(#candleHalo)"/>
+      <rect x="1232" y="434" width="24" height="52" rx="4" fill="#FAF4E6"/>
+      <path d="M1244 410 C1238 420 1238 428 1244 432 C1250 428 1250 420 1244 410 Z" fill="#F4B24C"/>
+      <circle cx="1244" cy="424" r="2.6" fill="#FFF7D6"/>
+
+      <circle cx="1282" cy="442" r="28" fill="url(#candleHalo)"/>
+      <rect x="1272" y="452" width="20" height="34" rx="4" fill="#F5EBDA"/>
+      <path d="M1282 433 C1277 441 1277 447 1282 450 C1287 447 1287 441 1282 433 Z" fill="#F4B24C"/>
+      <circle cx="1282" cy="444" r="2.2" fill="#FFF7D6"/>
+    </g>
+
+    <!-- Cozy Christmas stocking hanging on the right mantel edge -->
+    <g>
+      <path d="M1486 520 L1518 520 L1520 578 C1520 594 1508 604 1492 608 L1472 612 C1458 614 1452 604 1456 592 C1460 582 1474 576 1484 572 Z" fill="#B13A45" fill-opacity="0.90"/>
+      <rect x="1481" y="514" width="42" height="16" rx="5" fill="#F8F3E8"/>
+    </g>
+  </g>
 </svg>

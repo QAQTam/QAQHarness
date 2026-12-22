@@ -3,6 +3,7 @@
 //! Renderer consumes `qaqh_protocol::a2ui` (`SurfaceDocument`, 14 typed components)
 //! using `gpui-kit 0.11` and `*cx.colors()` theme tokens.
 
+pub(crate) mod anchor;
 pub mod cache;
 pub(crate) mod host;
 pub mod render;

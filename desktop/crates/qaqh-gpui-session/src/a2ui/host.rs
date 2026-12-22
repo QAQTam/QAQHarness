@@ -13,7 +13,7 @@ use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::a2ui::A2uiComponentKind;
 use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose, ToolArtifactView, ToolCallView};
 
-use super::{A2uiEvent, A2uiEventHandler, apply_ui_event, render_surface};
+use super::{A2uiEvent, A2uiEventHandler, apply_ui_event};
 use crate::store::SessionStore;
 use crate::timeline::TimelineItem;
 
@@ -32,6 +32,7 @@ pub(crate) fn apply_surface_op(
             data_model,
             functions,
         } => {
+            store.streaming_surfaces.remove(&surface_id);
             if let Ok(doc) = qaqh_protocol::a2ui::SurfaceDocument::from_create(
                 surface_id.clone(),
                 catalog_id,
@@ -48,6 +49,7 @@ pub(crate) fn apply_surface_op(
             surface_id,
             components,
         } => {
+            store.streaming_surfaces.remove(&surface_id);
             if let Some(doc) = store
                 .surfaces
                 .iter_mut()
@@ -61,6 +63,7 @@ pub(crate) fn apply_surface_op(
             path,
             value,
         } => {
+            store.streaming_surfaces.remove(&surface_id);
             if let Some(doc) = store
                 .surfaces
                 .iter_mut()
@@ -70,8 +73,46 @@ pub(crate) fn apply_surface_op(
             }
         }
         A2uiSurfaceOp::DeleteSurface { surface_id } => {
+            store.streaming_surfaces.remove(&surface_id);
             store.surfaces.retain(|d| d.surface_id != surface_id);
             store.a2ui_cache.remove_surface(&surface_id);
+        }
+        A2uiSurfaceOp::StreamPatch {
+            surface_id,
+            catalog_id,
+            root_id,
+            components,
+            data_model,
+            functions,
+        } => {
+            if let Some(doc) = store
+                .surfaces
+                .iter_mut()
+                .find(|d| d.surface_id == surface_id)
+            {
+                if !catalog_id.trim().is_empty() {
+                    doc.catalog_id = catalog_id;
+                }
+                if !root_id.trim().is_empty() {
+                    doc.root_id = root_id;
+                }
+                if doc
+                    .apply_stream_patch(components, data_model, functions)
+                    .is_ok()
+                {
+                    store.streaming_surfaces.insert(surface_id);
+                }
+            } else if let Ok(doc) = qaqh_protocol::a2ui::SurfaceDocument::from_stream_patch(
+                surface_id.clone(),
+                catalog_id,
+                root_id,
+                components,
+                data_model,
+                functions,
+            ) {
+                store.streaming_surfaces.insert(surface_id);
+                store.surfaces.push(doc);
+            }
         }
     }
 }
@@ -117,8 +158,15 @@ pub(crate) fn render_surface_item(
     let store = entity.read(cx);
     let doc = store.surfaces.iter().find(|d| d.surface_id == surface_id)?;
     let framed = has_own_card_framing(doc);
+    let streaming = store.streaming_surfaces.contains(surface_id);
     let on_event = event_handler(entity.downgrade());
-    let rendered = render_surface(doc, &store.a2ui_cache, &on_event, cx);
+    let rendered = super::render::render_surface_with_mode(
+        doc,
+        &store.a2ui_cache,
+        &on_event,
+        streaming,
+        cx,
+    );
     let body = if framed {
         div().w_full().min_w_0().child(rendered).into_any_element()
     } else {
@@ -185,10 +233,12 @@ fn event_surface_id(event: &A2uiEvent) -> &str {
 /// `<latest_tool_result>` 之后、最终 `<assistant_final_chat>` 之前；若该回合尚无最终回复，则紧跟在
 /// `<latest_tool_result>` 下方（`TurnOutcome` 之前）。
 pub(crate) fn inject_surface_items(store: &SessionStore, items: &mut Vec<TimelineItem>) {
+    let anchored = super::anchor::collect_anchored_surface_ids(&store.entries);
     let active_ids: Vec<String> = store
         .surfaces
         .iter()
         .map(|doc| doc.surface_id.clone())
+        .filter(|sid| !anchored.contains(sid))
         .collect();
     inject_surface_items_from_slices(&store.entries, &store.tools, &active_ids, items);
 }
@@ -540,5 +590,40 @@ mod tests {
         assert_eq!(items.len(), 4);
         assert!(matches!(&items[2], TimelineItem::Surface(sid) if sid == "snapshot-only"));
         assert!(matches!(items[3], TimelineItem::Single(2)));
+    }
+
+    #[test]
+    fn anchored_surface_is_collected_and_skipped_from_default_slot() {
+        let mut answer = mk_block("b2", 2, BlockKind::Answer, None);
+        answer.content = ContentRef::Inline {
+            text: "先看这里：\n\n[[surface:inline-card]]\n\n```md\n[[surface:code-example]]\n```"
+                .to_string(),
+        };
+        let entries = vec![
+            mk_block("b0", 0, BlockKind::User, None),
+            mk_block("b1", 1, BlockKind::ToolCall, Some("c1")),
+            answer,
+        ];
+        let anchored = crate::a2ui::anchor::collect_anchored_surface_ids(&entries);
+        assert!(anchored.contains("inline-card"));
+        assert!(!anchored.contains("code-example"));
+
+        let tools = vec![mk_surface_tool("c1", "inline-card", 1)];
+        let fallback_only: Vec<String> = vec!["inline-card".to_string(), "unanchored".to_string()]
+            .into_iter()
+            .filter(|sid| !anchored.contains(sid))
+            .collect();
+        let mut items = vec![
+            TimelineItem::Single(0),
+            TimelineItem::Single(1),
+            TimelineItem::Single(2),
+        ];
+        inject_surface_items_from_slices(&entries, &tools, &fallback_only, &mut items);
+        assert_eq!(items.len(), 4);
+        assert!(matches!(&items[2], TimelineItem::Surface(sid) if sid == "unanchored"));
+        assert!(
+            !items.iter().any(|it| matches!(it, TimelineItem::Surface(sid) if sid == "inline-card")),
+            "已被正文锚点认领的 surface 不得再重复插入默认槽位"
+        );
     }
 }

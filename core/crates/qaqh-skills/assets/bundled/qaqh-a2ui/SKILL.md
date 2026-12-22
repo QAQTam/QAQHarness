@@ -13,6 +13,11 @@ Never paste raw A2UI JSON into Markdown prose, and keep your prose reply brief i
 repeating card contents verbatim. Invalid ops are rejected with a retryable hint and never shown
 to the user.
 
+## Progressive Streaming & Inline Placement
+
+- **Top-down order for live streaming**: Place `rootId` and layout containers (`Card`, `Column`, `Row`, `Tabs`) FIRST in `components`, followed by child/leaf components in visual order. The renderer streams each closed component live as you generate it.
+- **Inline prose anchor (optional)**: To place a surface card right inside a specific spot of your reply, put a standalone line `[[surface:<surfaceId>]]` in your final Markdown text (no JSON, only the `surfaceId`). If omitted, the surface falls back to its default slot right above the final reply.
+
 ## Operations (`op.type`)
 
 1. `CreateSurface`: `{ "type": "CreateSurface", "surfaceId": "...", "catalogId": "qaqh.a2ui.v1", "rootId": "root", "components": [...], "dataModel": { ... }, "functions": [...] }` (`dataModel` and `functions` optional).

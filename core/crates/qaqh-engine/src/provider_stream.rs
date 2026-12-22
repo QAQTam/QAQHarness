@@ -44,6 +44,8 @@ pub(crate) async fn stream_once(
     let mut first_output_at: Option<Instant> = None;
     let mut last_output_at: Option<Instant> = None;
     let mut tool_args: HashMap<usize, ToolInputStream> = HashMap::new();
+    let mut a2ui_scanners: HashMap<usize, qaqh_tools::workspace::a2ui::A2uiStreamScanner> =
+        HashMap::new();
     let result = qaqh_llm::chat_stream(
         &spec.provider,
         messages,
@@ -145,6 +147,12 @@ pub(crate) async fn stream_once(
                             &mut published_reasoning_len,
                         );
                         publish_tool_input(display, entry);
+                        if entry.name == "a2ui" {
+                            let scanner = a2ui_scanners.entry(index).or_default();
+                            if let Some(op) = scanner.push_snapshot(&entry.text) {
+                                display.sink.surface_op(op);
+                            }
+                        }
                     }
                 }
                 qaqh_llm::StreamEvent::NativeToolProgress {
@@ -178,6 +186,12 @@ pub(crate) async fn stream_once(
                             &mut published_reasoning_len,
                         );
                         publish_tool_input(display, entry);
+                        if entry.name == "a2ui" {
+                            let scanner = a2ui_scanners.entry(index).or_default();
+                            if let Some(op) = scanner.push_snapshot(&entry.text) {
+                                display.sink.surface_op(op);
+                            }
+                        }
                     }
                 }
                 qaqh_llm::StreamEvent::WebSearchStatus(_) => {}
@@ -215,6 +229,13 @@ pub(crate) async fn stream_once(
 
     flush_tool_input_tails(&display, &mut tool_args);
     if let Err(error) = result {
+        if let Some(display) = &display {
+            for scanner in a2ui_scanners.values() {
+                if let Some(sid) = scanner.provisional_create_surface_id() {
+                    display.sink.rollback_ephemeral_surface(sid.to_string());
+                }
+            }
+        }
         let detail = stream_error.unwrap_or_else(|| error.to_string());
         let mut outcome = failed_after_start(&detail, stream_error_kind);
         outcome.partial_text = (!partial_text.is_empty()).then_some(partial_text);

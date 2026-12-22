@@ -781,7 +781,7 @@ mod tests {
             "BETA",
         );
         let catalog = discover_with_home(temp.path(), Some(temp.path()));
-        assert_eq!(catalog.skills.len(), 10, "2 disk skills + 8 bundled");
+        assert_eq!(catalog.skills.len(), 11, "2 disk skills + 9 bundled");
         let alpha = catalog.skills.iter().find(|s| s.name == "alpha").unwrap();
         assert!(alpha.path.to_string_lossy().contains(".qaqh"));
         assert!(
@@ -816,6 +816,7 @@ mod tests {
         assert!(section.contains("[Skills]"));
         assert!(section.contains("- qaqh-host-env (bundled):"));
         assert!(section.contains("- qaqh-exec (bundled):"));
+        assert!(section.contains("- qaqh-theme (bundled):"));
         assert!(
             !section.contains("- qaqh-mcp (bundled):"),
             "qaqh-mcp 必须挂在 mcp_list 闸门下；工具面没有 mcp_list 时不得占位"

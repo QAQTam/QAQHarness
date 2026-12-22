@@ -250,6 +250,46 @@ impl SessionOwner {
             .map_err(|_| DbError::Corrupt("owner pump dropped request".into()))?
     }
 
+    /// 向订阅端广播临时 `A2uiSurfaceOp`（例如流式 `StreamPatch` 或取消回滚，不写 SQLite）。
+    pub fn emit_surface_op(&self, op: qaqh_protocol::a2ui::A2uiSurfaceOp) {
+        self.send_request(move |pump| {
+            Box::pin(async move {
+                pump.emit(SessionEvent::SurfaceUpdated {
+                    session_id: pump_session_id(&pump)?,
+                    op: Box::new(op),
+                });
+                Ok(())
+            })
+        });
+    }
+
+    /// 若 `surface_id` 不存在于持久化 `surfaces` 表（纯流式临时态），则广播 `DeleteSurface` 回收前端骨架。
+    pub fn rollback_ephemeral_surface(&self, surface_id: String) {
+        self.send_request(move |pump| {
+            Box::pin(async move {
+                let sid = pump.session_id.clone();
+                let target = surface_id.clone();
+                let exists = pump
+                    .db
+                    .read(move |conn| {
+                        crate::db::surfaces::load_all(conn, &sid)
+                            .map(|docs| docs.iter().any(|d| d.surface_id == target))
+                    })
+                    .await
+                    .unwrap_or(true);
+                if !exists {
+                    pump.emit(SessionEvent::SurfaceUpdated {
+                        session_id: pump_session_id(&pump)?,
+                        op: Box::new(qaqh_protocol::a2ui::A2uiSurfaceOp::DeleteSurface {
+                            surface_id,
+                        }),
+                    });
+                }
+                Ok(())
+            })
+        });
+    }
+
     pub fn message_delta(&self, block_id: &str, block_kind: AssistantBlockKind, text: &str) {
         let block_id = match BlockId::new(block_id.to_string()) {
             Ok(id) => id,

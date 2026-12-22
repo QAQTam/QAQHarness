@@ -72,6 +72,13 @@ fn render_node(
         return;
     }
     let Some(comp) = doc.component(component_id) else {
+        if doc.revision == 0 {
+            out.push(prefixed_line(
+                indent,
+                vec![Span::styled("…", Style::new().fg(theme.text.muted))],
+            ));
+            return;
+        }
         out.push(prefixed_line(
             indent,
             vec![Span::styled(

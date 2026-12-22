@@ -223,31 +223,72 @@ impl ToolLifecycle {
         self.send(OwnerMsg::ExecSessionSettle(Box::new(settlement)));
     }
 
-    pub fn apply_a2ui_surface_op(
+    /// 权威提交 `A2uiSurfaceOp`：先落 SQLite `surfaces` 表，成功后才广播 `SessionEvent::SurfaceUpdated` 并返回真实 `revision`。
+    /// 若数据库拒绝（如重复 `surfaceId` 或更新未知 surface），返回 `Err` 驱动工具层 Fail-Closed 打回模型重试。
+    pub async fn commit_a2ui_surface_op(
         &self,
         op: qaqh_protocol::a2ui::A2uiSurfaceOp,
-    ) {
+    ) -> Result<u64, String> {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         self.send(OwnerMsg::Request(Box::new(move |pump| {
             Box::pin(async move {
                 let session_id = pump.session_id.clone();
                 let db = std::sync::Arc::clone(&pump.db);
                 let op_for_write = op.clone();
-                if let Err(error) = db
+                let result = db
                     .write(move |conn| {
                         let now = db_store::util::now_ms();
-                        db_store::surfaces::apply_op(conn, &session_id, &op_for_write, now).map(|_| ())
+                        db_store::surfaces::apply_op(conn, &session_id, &op_for_write, now)
+                            .map(|doc| doc.map(|d| d.revision).unwrap_or(0))
+                    })
+                    .await;
+                match result {
+                    Ok(revision) => {
+                        pump.emit_with(|session_id| {
+                            qaqh_protocol::SessionEvent::SurfaceUpdated {
+                                session_id,
+                                op: Box::new(op),
+                            }
+                        });
+                        let _ = reply_tx.send(Ok(revision));
+                    }
+                    Err(error) => {
+                        log::error!("[owner] surface op rejected: {error}");
+                        let _ = reply_tx.send(Err(error.to_string()));
+                    }
+                }
+                Ok(())
+            })
+        })));
+        reply_rx
+            .await
+            .map_err(|_| "owner pump dropped a2ui commit request".to_string())?
+    }
+
+    /// 仅在 `surface_id` 未落库（纯流式临时态）时向订阅端发送 `DeleteSurface` 回收骨架。
+    pub fn rollback_ephemeral_surface(&self, surface_id: String) {
+        self.send(OwnerMsg::Request(Box::new(move |pump| {
+            Box::pin(async move {
+                let sid = pump.session_id.clone();
+                let target = surface_id.clone();
+                let exists = pump
+                    .db
+                    .read(move |conn| {
+                        db_store::surfaces::load_all(conn, &sid)
+                            .map(|docs| docs.iter().any(|d| d.surface_id == target))
                     })
                     .await
-                {
-                    log::error!("[owner] surface op rejected: {error}");
-                    return Ok(());
+                    .unwrap_or(true);
+                if !exists {
+                    pump.emit_with(|session_id| {
+                        qaqh_protocol::SessionEvent::SurfaceUpdated {
+                            session_id,
+                            op: Box::new(qaqh_protocol::a2ui::A2uiSurfaceOp::DeleteSurface {
+                                surface_id,
+                            }),
+                        }
+                    });
                 }
-                pump.emit_with(|session_id| {
-                    qaqh_protocol::SessionEvent::SurfaceUpdated {
-                        session_id,
-                        op: Box::new(op),
-                    }
-                });
                 Ok(())
             })
         })));

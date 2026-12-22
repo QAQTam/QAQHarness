@@ -44,6 +44,7 @@ fn segments_bytes(segments: &[MarkdownSegment]) -> usize {
         .map(|segment| match segment {
             MarkdownSegment::Prose(text) => text.len(),
             MarkdownSegment::Table { markdown, .. } => markdown.len(),
+            MarkdownSegment::Surface { surface_id } => surface_id.len(),
         })
         .sum()
 }

@@ -110,22 +110,59 @@ pub(crate) fn render_streaming_document(
     for (idx, range) in ranges.into_iter().enumerate() {
         if let Some(chunk) = source.get(range) {
             let seg_id = SharedString::from(format!("{base_id}-pre-{idx}"));
-            let doc = div()
-                .w_full()
-                .max_w(prose_max)
-                .mx_auto()
-                .px_4()
-                .child(crate::markdown::render_document(
-                    seg_id.clone(),
-                    chunk,
-                    extensions,
-                    session.clone(),
-                    t,
-                    ty,
-                ))
-                .into_any_element();
-            let anim_id = SharedString::from(format!("para-in-{seg_id}"));
-            stack = stack.child(paragraph_enter(anim_id, doc, window, cx));
+            if chunk.contains("[[surface:") {
+                for (sub_idx, sub) in crate::a2ui::anchor::split_prose_and_anchors(chunk)
+                    .into_iter()
+                    .enumerate()
+                {
+                    match sub {
+                        crate::a2ui::anchor::AnchorChunk::Prose(prose_chunk) => {
+                            let sub_id = SharedString::from(format!("{seg_id}-p{sub_idx}"));
+                            let doc = div()
+                                .w_full()
+                                .max_w(prose_max)
+                                .mx_auto()
+                                .px_4()
+                                .child(crate::markdown::render_document(
+                                    sub_id.clone(),
+                                    &prose_chunk,
+                                    extensions,
+                                    session.clone(),
+                                    t,
+                                    ty,
+                                ))
+                                .into_any_element();
+                            let anim_id = SharedString::from(format!("para-in-{sub_id}"));
+                            stack = stack.child(paragraph_enter(anim_id, doc, window, cx));
+                        }
+                        crate::a2ui::anchor::AnchorChunk::Surface(surface_id) => {
+                            let el = crate::a2ui::anchor::render_anchor_element(
+                                surface_id, &session, cx, t,
+                            );
+                            stack = stack.child(
+                                div().w_full().max_w(prose_max).mx_auto().px_4().child(el),
+                            );
+                        }
+                    }
+                }
+            } else {
+                let doc = div()
+                    .w_full()
+                    .max_w(prose_max)
+                    .mx_auto()
+                    .px_4()
+                    .child(crate::markdown::render_document(
+                        seg_id.clone(),
+                        chunk,
+                        extensions,
+                        session.clone(),
+                        t,
+                        ty,
+                    ))
+                    .into_any_element();
+                let anim_id = SharedString::from(format!("para-in-{seg_id}"));
+                stack = stack.child(paragraph_enter(anim_id, doc, window, cx));
+            }
         }
     }
     stack.into_any_element()

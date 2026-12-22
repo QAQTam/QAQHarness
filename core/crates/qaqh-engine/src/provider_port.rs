@@ -73,6 +73,14 @@ impl ProgressSink for OwnerSink {
     fn attempt_finished(&self, _turn_id: &str, _block_ids: &[String], _call_ids: &[String]) {
 
     }
+
+    fn surface_op(&self, op: qaqh_protocol::a2ui::A2uiSurfaceOp) {
+        self.owner.emit_surface_op(op);
+    }
+
+    fn rollback_ephemeral_surface(&self, surface_id: String) {
+        self.owner.rollback_ephemeral_surface(surface_id);
+    }
 }
 
 impl ProviderPort for SessionLoop {

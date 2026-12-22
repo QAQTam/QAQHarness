@@ -24,8 +24,20 @@ pub fn render_surface(
     on_event: &A2uiEventHandler,
     cx: &App,
 ) -> AnyElement {
+    render_surface_with_mode(doc, cache, on_event, false, cx)
+}
+
+/// Render an A2UI `SurfaceDocument`; when `streaming == true`, missing forward-referenced nodes
+/// render as subtle skeleton bars instead of error guard notices.
+pub fn render_surface_with_mode(
+    doc: &SurfaceDocument,
+    cache: &SurfaceEntityCache,
+    on_event: &A2uiEventHandler,
+    streaming: bool,
+    cx: &App,
+) -> AnyElement {
     let t = *cx.colors();
-    render_node(doc, &doc.root_id, 1, cache, on_event, &t, cx)
+    render_node(doc, &doc.root_id, 1, cache, on_event, streaming, &t, cx)
 }
 
 fn render_node(
@@ -34,6 +46,7 @@ fn render_node(
     depth: usize,
     cache: &SurfaceEntityCache,
     on_event: &A2uiEventHandler,
+    streaming: bool,
     t: &Palette,
     cx: &App,
 ) -> AnyElement {
@@ -41,10 +54,23 @@ fn render_node(
         return render_guard_notice("嵌套深度超过上限", t);
     }
     let Some(component) = doc.component(component_id) else {
-        return render_guard_notice("缺失组件节点", t);
+        return if streaming {
+            render_streaming_skeleton(t)
+        } else {
+            render_guard_notice("缺失组件节点", t)
+        };
     };
 
-    render_component(doc, component, depth, cache, on_event, t, cx)
+    render_component(doc, component, depth, cache, on_event, streaming, t, cx)
+}
+
+fn render_streaming_skeleton(t: &Palette) -> AnyElement {
+    div()
+        .h(px(14.0))
+        .w(relative(0.45))
+        .rounded(px(RADIUS_CHIP))
+        .bg(soft(t.dim, 0.14))
+        .into_any_element()
 }
 
 fn render_component(
@@ -53,6 +79,7 @@ fn render_component(
     depth: usize,
     cache: &SurfaceEntityCache,
     on_event: &A2uiEventHandler,
+    streaming: bool,
     t: &Palette,
     cx: &App,
 ) -> AnyElement {
@@ -73,7 +100,7 @@ fn render_component(
                 .gap(px(f32::from(gap.unwrap_or(8))));
             col = apply_cross_align(col, *align, A2uiAlign::Stretch);
             for child_id in children {
-                col = col.child(render_node(doc, child_id, depth + 1, cache, on_event, t, cx));
+                col = col.child(render_node(doc, child_id, depth + 1, cache, on_event, streaming, t, cx));
             }
             col.into_any_element()
         }
@@ -91,7 +118,7 @@ fn render_component(
                 .gap(px(f32::from(gap.unwrap_or(8))));
             row = apply_cross_align(row, *align, A2uiAlign::Start);
             for child_id in children {
-                row = row.child(render_node(doc, child_id, depth + 1, cache, on_event, t, cx));
+                row = row.child(render_node(doc, child_id, depth + 1, cache, on_event, streaming, t, cx));
             }
             row.into_any_element()
         }
@@ -123,7 +150,7 @@ fn render_component(
                 container = container.child(header);
             }
             container
-                .child(render_node(doc, child, depth + 1, cache, on_event, t, cx))
+                .child(render_node(doc, child, depth + 1, cache, on_event, streaming, t, cx))
                 .into_any_element()
         }
         A2uiComponentKind::List {
@@ -149,7 +176,7 @@ fn render_component(
                         .border_color(t.border_subtle)
                         .bg(t.surface_subtle)
                         .p_2()
-                        .child(render_node(doc, child_id, depth + 1, cache, on_event, t, cx)),
+                        .child(render_node(doc, child_id, depth + 1, cache, on_event, streaming, t, cx)),
                 );
             }
             list.into_any_element()
@@ -191,6 +218,7 @@ fn render_component(
                 depth + 1,
                 cache,
                 on_event,
+                streaming,
                 t,
                 cx,
             );

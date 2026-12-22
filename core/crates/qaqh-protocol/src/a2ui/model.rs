@@ -508,6 +508,37 @@ pub enum A2uiSurfaceOp {
         /// surface_id 项。
         surface_id: String,
     },
+    /// 流式渐进帧（仅内存态/事件流使用，不落 SQLite）。
+    ///
+    /// 允许前向缺失子节点（父先到、子后到），但仍强制组件数/文本/DataModel 预算与环路/深度检测；
+    /// 工具调用结束时由最终 `CreateSurface` 覆盖并执行严格全量校验落库。
+    StreamPatch {
+        /// surface_id 项。
+        surface_id: String,
+        /// catalog_id 项。
+        catalog_id: String,
+        /// root_id 项。
+        root_id: String,
+        /// 已闭合的组件集合（按 `id` 增量合入）。
+        components: Vec<A2uiComponent>,
+        /// 已闭合的 DataModel 顶层增量（若为 `Some(Object(map))` 则按顶层键合入）。
+        data_model: Option<A2uiValue>,
+        /// 已闭合的函数声明（按 `name` 增量合入）。
+        functions: Vec<A2uiFunctionDecl>,
+    },
+}
+
+impl A2uiSurfaceOp {
+    /// 返回本次操作目标的 `surface_id`。
+    pub fn surface_id(&self) -> &str {
+        match self {
+            Self::CreateSurface { surface_id, .. }
+            | Self::UpdateComponents { surface_id, .. }
+            | Self::UpdateDataModel { surface_id, .. }
+            | Self::DeleteSurface { surface_id }
+            | Self::StreamPatch { surface_id, .. } => surface_id.as_str(),
+        }
+    }
 }
 
 /// IEEE-754 位精确数值包装（按位 `Eq`/`Ord`，满足 `postcard` 位置编码确定性）。

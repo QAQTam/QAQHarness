@@ -46,6 +46,12 @@ pub trait ProgressSink: Send + Sync + 'static {
     fn retrying(&self, update: RetryingProgress<'_>);
 
     fn attempt_finished(&self, turn_id: &str, block_ids: &[String], call_ids: &[String]);
+
+    /// 推送临时流式 A2UI 增量帧（`StreamPatch`），不写 SQLite。
+    fn surface_op(&self, _op: qaqh_protocol::a2ui::A2uiSurfaceOp) {}
+
+    /// 流式 `a2ui` 调用中止时回收尚未落库的临时 Surface。
+    fn rollback_ephemeral_surface(&self, _surface_id: String) {}
 }
 
 #[derive(Clone, Debug)]

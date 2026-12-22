@@ -3,7 +3,9 @@
 use crate::a2ui::error::A2uiError;
 use crate::a2ui::model::*;
 use crate::a2ui::pointer::JsonPointer;
-use crate::a2ui::validate::{check_text_len, validate_component, validate_component_tree};
+use crate::a2ui::validate::{
+    check_text_len, validate_component, validate_component_tree, validate_component_tree_streaming,
+};
 use crate::a2ui::value::{A2uiValue, estimate_value_bytes};
 use crate::a2ui::{MAX_COMPONENTS_PER_SURFACE, MAX_DATA_MODEL_BYTES};
 
@@ -85,6 +87,91 @@ impl SurfaceDocument {
         };
         doc.validate_tree()?;
         Ok(doc)
+    }
+
+    /// 函数 from_stream_patch：由首个流式渐进帧构造临时 [`SurfaceDocument`]（允许前向缺失子节点）。
+    pub fn from_stream_patch(
+        surface_id: String,
+        catalog_id: String,
+        root_id: String,
+        components: Vec<A2uiComponent>,
+        data_model: Option<A2uiValue>,
+        functions: Vec<A2uiFunctionDecl>,
+    ) -> Result<Self, A2uiError> {
+        if surface_id.trim().is_empty() {
+            return Err(A2uiError::ForbiddenPayload("surface_id must not be empty".into()));
+        }
+        if catalog_id.trim().is_empty() {
+            return Err(A2uiError::InvalidCatalogId(catalog_id));
+        }
+        let mut doc = Self {
+            surface_id,
+            catalog_id,
+            root_id,
+            components: BTreeMap::new(),
+            data_model: A2uiValue::object(),
+            functions: BTreeMap::new(),
+            revision: 0,
+        };
+        doc.apply_stream_patch(components, data_model, functions)?;
+        Ok(doc)
+    }
+
+    /// 函数 apply_stream_patch：向流式临时 [`SurfaceDocument`] 增量合入组件/数据/函数。
+    ///
+    /// 允许前向缺失子节点，但严格守住组件上限、文本/DataModel 预算、深度上限与环路检测。
+    pub fn apply_stream_patch(
+        &mut self,
+        components: Vec<A2uiComponent>,
+        data_model: Option<A2uiValue>,
+        functions: Vec<A2uiFunctionDecl>,
+    ) -> Result<(), A2uiError> {
+        let mut staged_components = self.components.clone();
+        for component in components {
+            validate_component(&component)?;
+            staged_components.insert(component.id.clone(), component);
+        }
+        if staged_components.len() > MAX_COMPONENTS_PER_SURFACE {
+            return Err(A2uiError::ComponentLimitExceeded {
+                count: staged_components.len(),
+                max: MAX_COMPONENTS_PER_SURFACE,
+            });
+        }
+        validate_component_tree_streaming(&self.root_id, &staged_components)?;
+
+        let mut staged_model = self.data_model.clone();
+        if let Some(patch_model) = data_model {
+            patch_model.validate_text_budgets("data_model")?;
+            match (&mut staged_model, patch_model) {
+                (A2uiValue::Object(dst), A2uiValue::Object(src)) => {
+                    for (key, value) in src {
+                        dst.insert(key, value);
+                    }
+                }
+                (_, replacement) => {
+                    staged_model = replacement;
+                }
+            }
+            let dm_bytes = estimate_value_bytes(&staged_model);
+            if dm_bytes > MAX_DATA_MODEL_BYTES {
+                return Err(A2uiError::DataModelBudgetExceeded {
+                    bytes: dm_bytes,
+                    max: MAX_DATA_MODEL_BYTES,
+                });
+            }
+        }
+
+        let mut staged_functions = self.functions.clone();
+        for func in functions {
+            check_text_len("function.name", &func.name)?;
+            check_text_len("function.description", &func.description)?;
+            staged_functions.insert(func.name.clone(), func);
+        }
+
+        self.components = staged_components;
+        self.data_model = staged_model;
+        self.functions = staged_functions;
+        Ok(())
     }
 
     /// 函数 update_components。
@@ -363,6 +450,35 @@ impl SurfaceRegistry {
                     return Err(A2uiError::UnknownSurface(surface_id));
                 }
                 Ok(())
+            }
+            A2uiSurfaceOp::StreamPatch {
+                surface_id,
+                catalog_id,
+                root_id,
+                components,
+                data_model,
+                functions,
+            } => {
+                if let Some(doc) = self.surfaces.get_mut(&surface_id) {
+                    if !catalog_id.trim().is_empty() {
+                        doc.catalog_id = catalog_id;
+                    }
+                    if !root_id.trim().is_empty() {
+                        doc.root_id = root_id;
+                    }
+                    doc.apply_stream_patch(components, data_model, functions)
+                } else {
+                    let doc = SurfaceDocument::from_stream_patch(
+                        surface_id.clone(),
+                        catalog_id,
+                        root_id,
+                        components,
+                        data_model,
+                        functions,
+                    )?;
+                    self.surfaces.insert(surface_id, doc);
+                    Ok(())
+                }
             }
         }
     }

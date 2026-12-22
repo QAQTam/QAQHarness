@@ -95,7 +95,7 @@ impl TerminalScheme {
 }
 
 fn default_bg_opacity() -> f32 {
-    0.65
+    0.80
 }
 
 fn default_bg_blur() -> f32 {
@@ -103,7 +103,7 @@ fn default_bg_blur() -> f32 {
 }
 
 fn default_bg_scrim() -> f32 {
-    0.86
+    0.72
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -285,7 +285,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut SettingsContent)) {
         state.content.appearance.background_blur =
             state.content.appearance.background_blur.clamp(0.0, 40.0);
         state.content.appearance.background_scrim =
-            state.content.appearance.background_scrim.clamp(0.55, 1.0);
+            state.content.appearance.background_scrim.clamp(0.25, 1.0);
         save(&state.path, &state.content);
         state.content.appearance.clone()
     };

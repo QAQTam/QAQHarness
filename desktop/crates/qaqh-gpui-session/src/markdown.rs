@@ -804,6 +804,7 @@ fn attach_link_handler(
 pub(crate) enum MarkdownSegment {
     Prose(String),
     Table { markdown: String, cols: usize },
+    Surface { surface_id: String },
 }
 
 fn fence_marker(line: &str) -> Option<(char, usize)> {
@@ -897,6 +898,14 @@ pub(crate) fn split_markdown_tables(source: &str) -> Vec<MarkdownSegment> {
         if let Some(open) = fence_marker(line) {
             fence = Some(open);
             prose.push(line);
+            i += 1;
+            continue;
+        }
+        if let Some(surface_id) = crate::a2ui::anchor::parse_surface_anchor_line(line) {
+            flush_prose(&mut prose, &mut segments);
+            segments.push(MarkdownSegment::Surface {
+                surface_id: surface_id.to_owned(),
+            });
             i += 1;
             continue;
         }
@@ -1106,9 +1115,13 @@ pub fn render_document_breakout(
     }
     let prose_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX);
     let table_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX + TABLE_BREAKOUT_EXTRA_PX);
-    let Some(segments) = crate::markdown_stream::contains_pipe_simd(source)
+    let Some(segments) = (crate::markdown_stream::contains_pipe_simd(source)
+        || source.contains("[[surface:"))
         .then(|| crate::sealed_row::split_cached(source))
-        .filter(|segs| segs.iter().any(|seg| matches!(seg, MarkdownSegment::Table { .. })))
+        .filter(|segs| {
+            segs.iter()
+                .any(|seg| matches!(seg, MarkdownSegment::Table { .. } | MarkdownSegment::Surface { .. }))
+        })
     else {
         return div().w_full().max_w(prose_max).mx_auto().px_4()
             .child(render_document(base_id, source, extensions, session, t, ty))
@@ -1133,6 +1146,10 @@ pub fn render_document_breakout(
                     DocumentStyle::default(),
                 );
                 stack = stack.child(div().w_full().max_w(prose_max).mx_auto().px_4().child(view));
+            }
+            MarkdownSegment::Surface { surface_id } => {
+                let el = crate::a2ui::anchor::render_anchor_element(surface_id, &session, cx, t);
+                stack = stack.child(div().w_full().max_w(prose_max).mx_auto().px_4().child(el));
             }
             MarkdownSegment::Table { markdown, cols } => {
                 let cols = *cols;

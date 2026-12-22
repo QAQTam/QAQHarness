@@ -118,6 +118,9 @@ fn apply_op_in_tx(
             )?;
             Ok(doc.take())
         }
+        A2uiSurfaceOp::StreamPatch { surface_id, .. } => Err(DbError::Corrupt(format!(
+            "surfaces {surface_id}: StreamPatch is ephemeral and must not be persisted"
+        ))),
     }
 }
 
@@ -148,12 +151,7 @@ fn upsert(
 }
 
 fn op_surface_id(op: &A2uiSurfaceOp) -> &str {
-    match op {
-        A2uiSurfaceOp::CreateSurface { surface_id, .. }
-        | A2uiSurfaceOp::UpdateComponents { surface_id, .. }
-        | A2uiSurfaceOp::UpdateDataModel { surface_id, .. }
-        | A2uiSurfaceOp::DeleteSurface { surface_id } => surface_id,
-    }
+    op.surface_id()
 }
 
 #[cfg(test)]
@@ -265,5 +263,23 @@ mod tests {
                 .is_some_and(|m| m.get("ok") == Some(&A2uiValue::Int(1))),
             "valid update must persist before the rejected ghost update"
         );
+    }
+
+    #[test]
+    fn stream_patch_is_rejected_from_sqlite_persistence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(dir.path().join("qaqh.db")).expect("open");
+        let err = db.write_blocking(|conn| {
+            let patch = A2uiSurfaceOp::StreamPatch {
+                surface_id: "live".into(),
+                catalog_id: "qaqh.a2ui.v1".into(),
+                root_id: "root".into(),
+                components: Vec::new(),
+                data_model: None,
+                functions: Vec::new(),
+            };
+            apply_op(conn, "s1", &patch, 1)
+        });
+        assert!(err.is_err(), "ephemeral StreamPatch must fail closed at DB boundary");
     }
 }

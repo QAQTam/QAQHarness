@@ -60,5 +60,32 @@ pub fn apply_surface_op(
         A2uiSurfaceOp::DeleteSurface { surface_id } => {
             surfaces.retain(|d| d.surface_id != surface_id);
         }
+        A2uiSurfaceOp::StreamPatch {
+            surface_id,
+            catalog_id,
+            root_id,
+            components,
+            data_model,
+            functions,
+        } => {
+            if let Some(doc) = surfaces.iter_mut().find(|d| d.surface_id == surface_id) {
+                if !catalog_id.trim().is_empty() {
+                    doc.catalog_id = catalog_id;
+                }
+                if !root_id.trim().is_empty() {
+                    doc.root_id = root_id;
+                }
+                let _ = doc.apply_stream_patch(components, data_model, functions);
+            } else if let Ok(doc) = SurfaceDocument::from_stream_patch(
+                surface_id,
+                catalog_id,
+                root_id,
+                components,
+                data_model,
+                functions,
+            ) {
+                surfaces.push(doc);
+            }
+        }
     }
 }

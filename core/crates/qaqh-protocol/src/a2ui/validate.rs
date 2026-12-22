@@ -152,7 +152,19 @@ pub(crate) fn validate_component_tree(
         return Err(A2uiError::MissingRoot(root_id.to_owned()));
     }
     let mut visiting = HashSet::new();
-    dfs_validate(root_id, 1, components, &mut visiting)
+    dfs_validate(root_id, 1, components, &mut visiting, false)
+}
+
+/// 流式渐进树校验：允许根节点或子节点暂未到达，但仍强制深度上限与环路检测。
+pub(crate) fn validate_component_tree_streaming(
+    root_id: &str,
+    components: &BTreeMap<String, A2uiComponent>,
+) -> Result<(), A2uiError> {
+    if !components.contains_key(root_id) {
+        return Ok(());
+    }
+    let mut visiting = HashSet::new();
+    dfs_validate(root_id, 1, components, &mut visiting, true)
 }
 
 fn validate_bound_string(field: &str, bound: &BoundString) -> Result<(), A2uiError> {
@@ -216,6 +228,7 @@ fn dfs_validate<'a>(
     depth: usize,
     components: &'a BTreeMap<String, A2uiComponent>,
     visiting: &mut HashSet<&'a str>,
+    allow_missing_children: bool,
 ) -> Result<(), A2uiError> {
     if depth > MAX_TREE_DEPTH {
         return Err(A2uiError::DepthExceeded {
@@ -235,12 +248,21 @@ fn dfs_validate<'a>(
         .ok_or_else(|| A2uiError::MissingRoot(id.to_owned()))?;
     for child_id in comp.child_ids() {
         if !components.contains_key(child_id) {
+            if allow_missing_children {
+                continue;
+            }
             return Err(A2uiError::MissingComponent {
                 parent: id.to_owned(),
                 child: child_id.to_owned(),
             });
         }
-        dfs_validate(child_id, depth + 1, components, visiting)?;
+        dfs_validate(
+            child_id,
+            depth + 1,
+            components,
+            visiting,
+            allow_missing_children,
+        )?;
     }
 
     visiting.remove(id);

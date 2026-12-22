@@ -732,9 +732,6 @@ impl Render for DaemonStore {
             .text_color(t.text)
             .font(root_font)
             .children(backdrop_layer)
-            .when(has_backdrop, |root| {
-                root.child(div().absolute().inset_0().bg(t.chrome))
-            })
             .on_key_down(cx.listener(|daemon, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if daemon.ctx_menu.is_some() {

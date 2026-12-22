@@ -64,6 +64,21 @@ pub(super) fn parse_data_model(value: Option<&Value>) -> Result<A2uiValue, A2uiE
     }
 }
 
+pub(super) fn parse_function(item: &Value) -> Result<A2uiFunctionDecl, A2uiEntryError> {
+    let obj = item.as_object().ok_or_else(|| {
+        err("function declaration must be an object", "Use { name, description, allowedCallers }.")
+    })?;
+    let name = req_str(obj, "name")?.to_string();
+    let description = req_str(obj, "description")?.to_string();
+    let allowed_callers = match obj.get("allowedCallers").and_then(Value::as_str).unwrap_or("agent") {
+        "agent" | "AgentOnly" => A2uiCallerPolicy::AgentOnly,
+        "renderer" | "RendererOnly" => A2uiCallerPolicy::RendererOnly,
+        "both" | "RendererOrAgent" => A2uiCallerPolicy::RendererOrAgent,
+        other => return Err(err(format!("unknown allowedCallers `{other}`"), "Use agent, renderer, or both.")),
+    };
+    Ok(A2uiFunctionDecl { name, description, allowed_callers })
+}
+
 pub(super) fn parse_functions(value: Option<&Value>) -> Result<Vec<A2uiFunctionDecl>, A2uiEntryError> {
     let Some(value) = value else { return Ok(Vec::new()); };
     if value.is_null() { return Ok(Vec::new()); }
@@ -72,18 +87,7 @@ pub(super) fn parse_functions(value: Option<&Value>) -> Result<Vec<A2uiFunctionD
     })?;
     let mut functions = Vec::with_capacity(items.len());
     for item in items {
-        let obj = item.as_object().ok_or_else(|| {
-            err("function declaration must be an object", "Use { name, description, allowedCallers }.")
-        })?;
-        let name = req_str(obj, "name")?.to_string();
-        let description = req_str(obj, "description")?.to_string();
-        let allowed_callers = match obj.get("allowedCallers").and_then(Value::as_str).unwrap_or("agent") {
-            "agent" | "AgentOnly" => A2uiCallerPolicy::AgentOnly,
-            "renderer" | "RendererOnly" => A2uiCallerPolicy::RendererOnly,
-            "both" | "RendererOrAgent" => A2uiCallerPolicy::RendererOrAgent,
-            other => return Err(err(format!("unknown allowedCallers `{other}`"), "Use agent, renderer, or both.")),
-        };
-        functions.push(A2uiFunctionDecl { name, description, allowed_callers });
+        functions.push(parse_function(item)?);
     }
     Ok(functions)
 }
@@ -105,7 +109,7 @@ pub(super) fn parse_components(value: Option<&Value>) -> Result<Vec<A2uiComponen
     Ok(out)
 }
 
-fn parse_component(value: &Value) -> Result<A2uiComponent, A2uiEntryError> {
+pub(super) fn parse_component(value: &Value) -> Result<A2uiComponent, A2uiEntryError> {
     let obj = value.as_object().ok_or_else(|| err("component must be an object", "Provide { id, type, ... }."))?;
     let id = req_str(obj, "id")?.to_string();
     let kind = req_str(obj, "type")?.to_string();

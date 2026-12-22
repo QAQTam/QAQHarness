@@ -17,9 +17,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # 阶段 0（Fail-Closed）：校验 core/desktop/tui 三方清单版本一致，且在 tag 触发时与 v<version> 严格匹配。
+  verify-version:
+    name: verify version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify Cargo.toml versions match release tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+
+          core_v = tomllib.loads(Path("core/Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"].strip()
+          desk_v = tomllib.loads(Path("desktop/Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"].strip()
+          tui_v = tomllib.loads(Path("tui/Cargo.toml").read_text("utf-8"))["package"]["version"].strip()
+          if not (core_v == desk_v == tui_v):
+              raise SystemExit(f"FAIL: manifest version mismatch: core={core_v}, desktop={desk_v}, tui={tui_v}")
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          if ref_type == "tag" and ref_name != f"v{core_v}":
+              raise SystemExit(f"FAIL: git tag {ref_name!r} != expected 'v{core_v}' from Cargo.toml")
+          print(f"OK: manifests={core_v} (ref_type={ref_type!r}, ref_name={ref_name!r})")
+          PY
+
   # 阶段 1（Fan-out）：三平台 × 各独立 workspace 并行编译。
   # 公开仓库下每个组件独享 4 核 runner 与各自 Cargo.lock 的 rust-cache。
   build-bins:
+    needs: verify-version
     name: build (${{ matrix.os }} / ${{ matrix.component }})
     runs-on: ${{ matrix.os }}
     strategy:

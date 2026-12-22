@@ -301,6 +301,8 @@ pub struct SessionStore {
     pub exec_sessions: Vec<ExecSessionSnapshot>,
     /// Active A2UI v1.0 surfaces (authoritative snapshot + SurfaceUpdated events).
     pub surfaces: Vec<qaqh_protocol::a2ui::SurfaceDocument>,
+    /// 处于流式渐进阶段（尚未落库终审）的 `surface_id` 集合。
+    pub streaming_surfaces: std::collections::HashSet<String>,
     pub(crate) a2ui_cache: crate::a2ui::SurfaceEntityCache,
     /// 执行会话输出:exec_session_id → (已收 offset 上界, 累计文本)。
     pub exec_output_tail: Vec<(ExecSessionId, u64, String)>,
@@ -480,6 +482,7 @@ impl SessionStore {
 provider_retry: None,
             exec_sessions: Vec::new(),
             surfaces: Vec::new(),
+            streaming_surfaces: std::collections::HashSet::new(),
             a2ui_cache: crate::a2ui::SurfaceEntityCache::new(),
             exec_output_tail: Vec::new(),
             stream: StreamState::Connecting,

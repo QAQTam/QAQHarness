@@ -166,13 +166,60 @@ impl WorkspaceToolPort {
             }
         };
 
-        if request.tool_name == "a2ui" && exec_result.success {
-            match args_json.as_deref().ok_or_else(|| "missing a2ui args_json".to_string()).and_then(extract_a2ui_surface_op) {
-                Ok(op) => self.lifecycle.apply_a2ui_surface_op(op),
-                Err(reason) => log::warn!(
-                    "[a2ui] failed to extract surface op for call {}: {reason}",
-                    request.call_id
-                ),
+        let mut committed_a2ui_revision: Option<(String, u64)> = None;
+        if request.tool_name == "a2ui" {
+            if exec_result.success {
+                match args_json
+                    .as_deref()
+                    .ok_or_else(|| "missing a2ui args_json".to_string())
+                    .and_then(extract_a2ui_surface_op)
+                {
+                    Ok(op) => {
+                        let sid = op.surface_id().to_string();
+                        match self.lifecycle.commit_a2ui_surface_op(op).await {
+                            Ok(revision) => committed_a2ui_revision = Some((sid, revision)),
+                            Err(reason) => {
+                                let msg = format!("a2ui surface commit rejected: {reason}");
+                                let metrics = run_metrics(&run);
+                                self.lifecycle.finished(
+                                    run,
+                                    failed_settlement(
+                                        "surface_commit_rejected",
+                                        &msg,
+                                        Some(msg.clone()),
+                                        Some(metrics),
+                                    ),
+                                );
+                                return Err(ToolFailure::TerminalError {
+                                    message: msg,
+                                    structured: None,
+                                });
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        let msg = format!("a2ui surface extract failed: {reason}");
+                        let metrics = run_metrics(&run);
+                        self.lifecycle.finished(
+                            run,
+                            failed_settlement(
+                                "surface_extract_failed",
+                                &msg,
+                                Some(msg.clone()),
+                                Some(metrics),
+                            ),
+                        );
+                        return Err(ToolFailure::TerminalError {
+                            message: msg,
+                            structured: None,
+                        });
+                    }
+                }
+            } else if let Some(sid) = args_json
+                .as_deref()
+                .and_then(extract_a2ui_create_surface_id)
+            {
+                self.lifecycle.rollback_ephemeral_surface(sid);
             }
         }
         let contract_outcome = exec_result.outcome.clone();
@@ -184,6 +231,13 @@ impl WorkspaceToolPort {
                 .clone()
                 .map(failure_view)
                 .or(outcome_failure);
+            let mut view = exec_result.view.clone().map(v3_view);
+            if let Some((sid, revision)) = committed_a2ui_revision.clone() {
+                view = Some(qaqh_protocol::ToolArtifactView::SurfaceAck {
+                    surface_id: sid,
+                    revision,
+                });
+            }
             self.lifecycle.finished(
                 run,
                 ToolSettlement {
@@ -197,7 +251,7 @@ impl WorkspaceToolPort {
                     metrics: Some(metrics),
                     code_delta: code_delta_of(&exec_result),
                     effects: effect_infos(&exec_result),
-                    view: exec_result.view.clone().map(v3_view),
+                    view,
                     failure,
                     exec_session_id: outcome
                         .exec_session_id()
@@ -213,6 +267,13 @@ impl WorkspaceToolPort {
 
         if exec_result.success {
             let metrics = run_metrics(&run);
+            let mut view = exec_result.view.clone().map(v3_view);
+            if let Some((sid, revision)) = committed_a2ui_revision {
+                view = Some(qaqh_protocol::ToolArtifactView::SurfaceAck {
+                    surface_id: sid,
+                    revision,
+                });
+            }
             self.lifecycle.finished(
                 run,
                 ToolSettlement {
@@ -226,7 +287,7 @@ impl WorkspaceToolPort {
                     metrics: Some(metrics),
                     code_delta: code_delta_of(&exec_result),
                     effects: effect_infos(&exec_result),
-                    view: exec_result.view.clone().map(v3_view),
+                    view,
                     failure: None,
                     exec_session_id: None,
                     interaction_id: None,
@@ -312,6 +373,16 @@ fn extract_a2ui_surface_op(
         .ok_or_else(|| "missing `op` envelope in a2ui args".to_string())?;
     qaqh_tools::workspace::a2ui::compile_surface_op(op_value)
         .map_err(|error| format!("{} ({})", error.detail, error.hint))
+}
+
+fn extract_a2ui_create_surface_id(args_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(args_json).ok()?;
+    let op = value.get("op")?.as_object()?;
+    if op.get("type")?.as_str()? != "CreateSurface" {
+        return None;
+    }
+    let sid = op.get("surfaceId")?.as_str()?;
+    (!sid.trim().is_empty()).then(|| sid.to_string())
 }
 
 #[cfg(test)]
