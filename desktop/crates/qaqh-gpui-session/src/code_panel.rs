@@ -351,22 +351,36 @@ struct DiffRow {
     kind: DiffRowKind,
 }
 
+fn path_within_root_strict(path: &Path, root: &Path) -> bool {
+    let p = qaqh_config::platform::normalized_path_text(path);
+    let r = qaqh_config::platform::normalized_path_text(root);
+    if p == r {
+        return true;
+    }
+    p.strip_prefix(&r)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with(r"\\") || s.starts_with("//")
+}
+
 fn resolve_safe_text_file(root: Option<&Path>, raw_path: &Path) -> std::io::Result<String> {
-    let path = if raw_path.is_absolute() {
-        let path = raw_path.canonicalize()?;
-        if !path.is_file() {
-            return Err(std::io::Error::other("目标必须是存在的普通文件"));
-        }
-        path
+    let root = root.ok_or_else(|| std::io::Error::other("未选择源码目录"))?;
+    let root = root.canonicalize()?;
+    if is_unc_path(raw_path) && !path_within_root_strict(raw_path, &root) {
+        return Err(std::io::Error::other("拒绝访问源码目录外的网络路径"));
+    }
+    let candidate = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
     } else {
-        let root = root.ok_or_else(|| std::io::Error::other("未选择源码目录"))?;
-        let root = root.canonicalize()?;
-        let path = root.join(raw_path).canonicalize()?;
-        if !path.starts_with(&root) || !path.is_file() {
-            return Err(std::io::Error::other("目标必须是所选目录内的普通文件"));
-        }
-        path
+        root.join(raw_path)
     };
+    let path = candidate.canonicalize()?;
+    if !path_within_root_strict(&path, &root) || !path.is_file() {
+        return Err(std::io::Error::other("目标必须是所选目录内的普通文件"));
+    }
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
     let mut text = String::new();
     std::fs::File::open(path)?
@@ -815,6 +829,41 @@ mod tests {
             disambiguated_labels(&patches, Some(root)),
             vec!["justfile", "a/lib.rs", "b/lib.rs"]
         );
+    }
+
+    #[test]
+    fn resolve_safe_text_file_rejects_absolute_path_outside_root() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "qaqh-code-panel-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "TOP SECRET").unwrap();
+        let inside = ws.join("ok.txt");
+        std::fs::write(&inside, "ok").unwrap();
+
+        let outside_err = resolve_safe_text_file(Some(&ws), &secret);
+        let no_root_err = resolve_safe_text_file(None, &secret);
+        let inside_ok = resolve_safe_text_file(Some(&ws), &inside);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(
+            outside_err.is_err(),
+            "absolute path outside selected root must be rejected"
+        );
+        assert!(
+            no_root_err.is_err(),
+            "absolute path with no selected root must be rejected"
+        );
+        assert_eq!(inside_ok.unwrap(), "ok");
     }
 }
 

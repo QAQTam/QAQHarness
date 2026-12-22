@@ -53,21 +53,24 @@ pub fn probe(
     marketplace: &str,
     plugin: &str,
 ) -> Result<PluginPackage, String> {
-    if !plugin_root.is_dir() {
-        return Err(format!(
-            "插件目录不存在: {}",
-            plugin_root.display()
-        ));
-    }
-    if std::fs::symlink_metadata(plugin_root)
-        .map(|meta| meta.file_type().is_symlink())
-        .unwrap_or(false)
+    let normalized_root = qaqh_config::platform::strip_trailing_separators(plugin_root);
+    qaqh_config::platform::reject_link_or_reparse(&normalized_root).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("插件目录不存在: {}", plugin_root.display())
+        } else {
+            format!(
+                "插件目录不得是符号链接/重解析点或不可访问（防越界）: {}: {error}",
+                plugin_root.display()
+            )
+        }
+    })?;
+    if !std::fs::symlink_metadata(&normalized_root)
+        .map_err(|error| format!("无法校验插件目录 {}: {error}", plugin_root.display()))?
+        .is_dir()
     {
-        return Err(format!(
-            "插件目录不得是符号链接（防越界）: {}",
-            plugin_root.display()
-        ));
+        return Err(format!("插件路径不是目录: {}", plugin_root.display()));
     }
+    let plugin_root = normalized_root.as_path();
     validate_name(marketplace, "marketplace name")?;
     validate_name(plugin, "plugin name")?;
 
@@ -486,5 +489,32 @@ mod tests {
         write(&dir.path().join("skills/ok/SKILL.md"), "---\nname: ok\n---\n");
         assert!(probe(dir.path(), "agents", "../evil").is_err());
         assert!(probe(dir.path(), "Agents", "ok").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probe_rejects_trailing_slash_junction_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(real.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            real.join(".claude-plugin/plugin.json"),
+            r#"{"name":"demo"}"#,
+        )
+        .unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let with_slash = std::path::PathBuf::from(format!("{}\\", link.display()));
+        assert!(
+            probe(&with_slash, "fixture", "demo").is_err(),
+            "probe must reject trailing-slash junction"
+        );
     }
 }

@@ -30,7 +30,10 @@ pub(crate) fn self_administration_paths() -> Vec<PathBuf> {
         data_dir
             .join("security")
             .join("workspace-hook-trust-v1.json"),
-        data_dir.join("workspace").join("sessions"),
+        qaqh_config::platform::sessions_dir(),
+        data_dir.join("hooks"),
+        data_dir.join("siwc"),
+        data_dir.join("deepseek-account.json"),
     ]
     .into_iter()
     .collect()
@@ -130,4 +133,32 @@ pub fn approval_trust_root_allowed(candidate: &Path, workspace_root: &Path) -> b
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_admin_list_protects_sessions_hooks_and_oauth_tokens() {
+        let data_dir = qaqh_config::platform::data_dir();
+        if !data_dir.is_absolute() {
+            return;
+        }
+        for protected in [
+            qaqh_config::platform::sessions_dir().join("s1"),
+            data_dir.join("hooks").join("pre.sh"),
+            data_dir.join("siwc").join("chatgpt-auth.json"),
+            data_dir.join("deepseek-account.json"),
+            data_dir
+                .join("security")
+                .join("workspace-hook-trust-v1.json"),
+        ] {
+            assert!(
+                is_self_administration_path_impl(&protected),
+                "expected protected path to be blocked: {}",
+                protected.display()
+            );
+        }
+    }
 }

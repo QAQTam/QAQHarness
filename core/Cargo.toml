@@ -41,6 +41,9 @@ sha2 = "0.11"
 tempfile = "3"
 dunce = "1"
 path-clean = "1"
+# ADR-0084：高危固定根边界试点（锁定 >= 4.0.3 规避 RUSTSEC-2026-0482）。
+cap-std = "4.0.3"
+cap-tempfile = "4.0.3"
 chrono = { version = "0.4", features = ["clock"] }
 ulid = "3"
 
@@ -55,7 +58,7 @@ mimalloc = { version = "0.1.52", default-features = false }
 jsonc-parser = { version = "0.34", features = ["cst", "serde_json"] }
 
 [workspace.package]
-version = "27.0.2"
+version = "27.0.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

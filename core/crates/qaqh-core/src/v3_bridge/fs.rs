@@ -4,11 +4,21 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use bytes::Bytes;
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
 use qaqh_protocol::{ErrorCode, FsEntry, FsKind, FsRequest, FsResponse, RpcError};
 
 use super::bad_request;
 use super::internal;
 use super::{CallContext, RealBackend};
+
+fn cap_rel(relative: &Path) -> &Path {
+    if relative.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        relative
+    }
+}
 
 pub(super) async fn handle(
     backend: &RealBackend,
@@ -20,9 +30,11 @@ pub(super) async fn handle(
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
 
             tokio::task::spawn_blocking(move || {
-                let metadata = fs::symlink_metadata(&safe.joined)
+                let metadata = safe
+                    .root_dir
+                    .symlink_metadata(cap_rel(&safe.relative))
                     .map_err(|error| map_io("stat", &path, error))?;
-                Ok::<_, RpcError>(FsResponse::Stat(entry_from_metadata(&safe, metadata)?))
+                Ok::<_, RpcError>(FsResponse::Stat(entry_from_cap_metadata(&safe, metadata)?))
             })
             .await
             .map_err(|error| internal(format!("fs stat task: {error}")))?
@@ -48,8 +60,10 @@ pub(super) async fn handle(
             let safe = resolve_request_path(backend, context, &session_id, &path).await?;
 
             tokio::task::spawn_blocking(move || {
-                let mut file =
-                    fs::File::open(&safe.resolved).map_err(|error| map_io("read", &path, error))?;
+                let mut file = safe
+                    .root_dir
+                    .open(cap_rel(&safe.relative))
+                    .map_err(|error| map_io("read", &path, error))?;
                 let metadata = file
                     .metadata()
                     .map_err(|error| map_io("read", &path, error))?;
@@ -96,32 +110,47 @@ pub(super) async fn handle(
 
 struct SafePath {
     root: PathBuf,
+    root_dir: Dir,
     relative: PathBuf,
     joined: PathBuf,
     resolved: PathBuf,
 }
 
 fn list_entries(safe: &SafePath, path: &str) -> Result<Vec<FsEntry>, RpcError> {
-    let metadata = fs::metadata(&safe.resolved).map_err(|error| map_io("list", path, error))?;
+    let metadata = safe
+        .root_dir
+        .metadata(cap_rel(&safe.relative))
+        .map_err(|error| map_io("list", path, error))?;
     if !metadata.is_dir() {
         return Err(bad_request(format!("`{path}` is not a directory")));
     }
-    let read = fs::read_dir(&safe.resolved).map_err(|error| map_io("list", path, error))?;
+    let dir_handle = if safe.relative.as_os_str().is_empty() {
+        safe.root_dir
+            .try_clone()
+            .map_err(|error| map_io("list", path, error))?
+    } else {
+        safe.root_dir
+            .open_dir(&safe.relative)
+            .map_err(|error| map_io("list", path, error))?
+    };
+    let read = dir_handle
+        .entries()
+        .map_err(|error| map_io("list", path, error))?;
     let mut entries = Vec::new();
     for item in read {
         let item = item.map_err(|error| map_io("list", path, error))?;
-        let name = item
-            .file_name()
+        let os_name = item.file_name();
+        let name = os_name
             .into_string()
             .map_err(|_| bad_request("directory entry name is not UTF-8"))?;
         let relative = safe.relative.join(&name);
         let Ok(child) = resolve_session_path(&safe.root, &relative_string(&relative)?) else {
             continue;
         };
-        let Ok(metadata) = fs::symlink_metadata(&child.joined) else {
+        let Ok(metadata) = dir_handle.symlink_metadata(&name) else {
             continue;
         };
-        if let Ok(entry) = entry_from_metadata(&child, metadata) {
+        if let Ok(entry) = entry_from_cap_metadata(&child, metadata) {
             entries.push(entry);
         }
     }
@@ -177,8 +206,11 @@ fn resolve_session_path(root: &Path, raw: &str) -> Result<SafePath, RpcError> {
             "access to QAQ-Harness self-administration files is forbidden",
         ));
     }
+    let root_dir = Dir::open_ambient_dir(&root, ambient_authority())
+        .map_err(|error| map_io("open workspace", raw, error))?;
     Ok(SafePath {
         root,
+        root_dir,
         relative,
         joined,
         resolved,
@@ -269,6 +301,12 @@ fn is_self_administration_path(candidate: &Path) -> bool {
         data_dir.join("qaqh-core.log"),
         data_dir.join("qaqh-llm.log"),
         data_dir.join("sessions"),
+        data_dir
+            .join("security")
+            .join("workspace-hook-trust-v1.json"),
+        data_dir.join("hooks"),
+        data_dir.join("siwc"),
+        data_dir.join("deepseek-account.json"),
     ]
     .into_iter()
     .any(|protected| {
@@ -291,7 +329,7 @@ fn relative_string(path: &Path) -> Result<String, RpcError> {
         .map(|parts| parts.join("/"))
 }
 
-fn entry_from_metadata(safe: &SafePath, metadata: fs::Metadata) -> Result<FsEntry, RpcError> {
+fn entry_from_cap_metadata(safe: &SafePath, metadata: cap_std::fs::Metadata) -> Result<FsEntry, RpcError> {
     let file_type = metadata.file_type();
     let kind = if file_type.is_symlink() {
         FsKind::Symlink
@@ -307,7 +345,7 @@ fn entry_from_metadata(safe: &SafePath, metadata: fs::Metadata) -> Result<FsEntr
     let modified_at_ms = metadata
         .modified()
         .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|time| time.into_std().duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
     Ok(FsEntry {
@@ -324,8 +362,18 @@ fn atomic_write(safe: &SafePath, bytes: &[u8]) -> Result<u64, RpcError> {
             "write target resolves outside the session workspace",
         ));
     }
-    let Some(file_name) = safe.joined.file_name() else {
+    let Some(file_name) = safe.relative.file_name() else {
         return Err(bad_request("workspace root is not a writable file target"));
+    };
+    let parent_rel = safe.relative.parent().unwrap_or_else(|| Path::new(""));
+    let parent_dir = if parent_rel.as_os_str().is_empty() {
+        safe.root_dir
+            .try_clone()
+            .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?
+    } else {
+        safe.root_dir
+            .open_dir(parent_rel)
+            .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?
     };
     let Some(parent) = safe.joined.parent() else {
         return Err(bad_request("write target has no parent directory"));
@@ -344,13 +392,13 @@ fn atomic_write(safe: &SafePath, bytes: &[u8]) -> Result<u64, RpcError> {
             "access to QAQ-Harness self-administration files is forbidden",
         ));
     }
-    if let Ok(metadata) = fs::symlink_metadata(&target)
+    if let Ok(metadata) = parent_dir.symlink_metadata(file_name)
         && (metadata.file_type().is_symlink() || !metadata.is_file())
     {
         return Err(bad_request("write target must be a regular file"));
     }
 
-    let mut temporary = tempfile::NamedTempFile::new_in(&parent)
+    let mut temporary = cap_tempfile::TempFile::new(&parent_dir)
         .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?;
     temporary
         .write_all(bytes)
@@ -359,24 +407,26 @@ fn atomic_write(safe: &SafePath, bytes: &[u8]) -> Result<u64, RpcError> {
         .flush()
         .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?;
     temporary
-        .as_file()
+        .as_file_mut()
         .sync_all()
         .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let permissions = match fs::metadata(&target) {
+        let permissions = match parent_dir.metadata(file_name) {
             Ok(metadata) => metadata.permissions(),
-            Err(_) => fs::Permissions::from_mode(0o644),
+            Err(_) => {
+                cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(0o644))
+            }
         };
         temporary
-            .as_file()
+            .as_file_mut()
             .set_permissions(permissions)
             .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?;
     }
     temporary
-        .persist(&target)
-        .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error.error))?;
+        .replace(file_name)
+        .map_err(|error| map_io("write", &safe.relative.to_string_lossy(), error))?;
     #[cfg(unix)]
     fs::File::open(&parent)
         .and_then(|directory| directory.sync_all())
@@ -433,6 +483,10 @@ mod tests {
             data_dir.join("qaqh.db-wal"),
             data_dir.join("sessions/session-1"),
             data_dir.join(qaqh_protocol::DAEMON_ENDPOINT_FILE),
+            data_dir.join("security/workspace-hook-trust-v1.json"),
+            data_dir.join("hooks/pre.sh"),
+            data_dir.join("siwc/chatgpt-auth.json"),
+            data_dir.join("deepseek-account.json"),
         ] {
             assert!(is_self_administration_path(&path), "exposed {path:?}");
         }
@@ -497,6 +551,36 @@ mod tests {
         let safe = resolve_session_path(root.path(), "").unwrap();
         let entries = list_entries(&safe, "").unwrap();
         assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "ok.txt");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_escape_is_rejected_and_skipped_in_list_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("ok.txt"), b"ok").unwrap();
+        fs::write(outside.path().join("secret.txt"), b"secret").unwrap();
+
+        let link = root.path().join("escape");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        for path in ["escape", "escape/secret.txt", "escape/missing.txt"] {
+            assert!(
+                resolve_session_path(root.path(), path).is_err(),
+                "escaping junction path {path:?} must be rejected"
+            );
+        }
+
+        let safe = resolve_session_path(root.path(), "").unwrap();
+        let entries = list_entries(&safe, "").unwrap();
+        assert_eq!(entries.len(), 1, "expected only ok.txt, got: {entries:?}");
         assert_eq!(entries[0].path, "ok.txt");
     }
 }

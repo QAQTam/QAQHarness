@@ -1,7 +1,52 @@
 
 use crate::marketplace::manifest::PluginEntry;
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
 use qaqh_config::mcp_import::{self, ExternalServer, ExternalSource};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+fn strict_relative_subpath(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err(format!("非法插件相对路径: {raw:?}"));
+    }
+    let normalized = raw.replace('\\', "/");
+    let path = Path::new(&normalized);
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("插件路径不得越出市场根目录: {raw:?}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn open_real_subdir(base: &Dir, rel: &Path, label: &str) -> Result<Dir, String> {
+    let mut current = base
+        .try_clone()
+        .map_err(|error| format!("clone dir {label}: {error}"))?;
+    for component in rel.components() {
+        let Component::Normal(part) = component else {
+            return Err(format!("非法路径分量 ({label}): {}", rel.display()));
+        };
+        let meta = current
+            .symlink_metadata(part)
+            .map_err(|error| format!("插件目录不可访问 ({label}): {error}"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "拒绝跟随符号链接或非目录 ({label}): {}",
+                rel.display()
+            ));
+        }
+        current = current
+            .open_dir(part)
+            .map_err(|error| format!("打开插件目录失败 ({label}): {error}"))?;
+    }
+    Ok(current)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,26 +132,47 @@ pub fn plan(
             entry.source.kind()
         ));
     };
-    let plugin_root = market_root.join(relative);
-    if !plugin_root.is_dir() {
+    let rel_path = strict_relative_subpath(relative)?;
+    let market_root = qaqh_config::platform::strip_trailing_separators(market_root);
+    qaqh_config::platform::reject_link_or_reparse(&market_root)
+        .map_err(|error| format!("市场根目录不得为符号链接/重解析点或不可访问 {}: {error}", market_root.display()))?;
+    let market_meta = std::fs::symlink_metadata(&market_root)
+        .map_err(|error| format!("市场根目录不可访问 {}: {error}", market_root.display()))?;
+    if !market_meta.is_dir() {
         return Err(format!(
-            "插件 {:?} 目录不存在: {}",
-            entry.name,
-            plugin_root.display()
+            "市场根目录不得为符号链接或非目录: {}",
+            market_root.display()
         ));
     }
+    let market_dir = Dir::open_ambient_dir(&market_root, ambient_authority())
+        .map_err(|error| format!("打开市场根目录失败 {}: {error}", market_root.display()))?;
+    let plugin_dir = open_real_subdir(&market_dir, &rel_path, &entry.name)?;
+    let plugin_root = market_root.join(&rel_path);
 
     let mut skill_copies = Vec::new();
     let skills_src = plugin_root.join("skills");
-    if skills_src.is_dir() {
-        for name in skill_dir_names(&skills_src)? {
+    if let Ok(skills_meta) = plugin_dir.symlink_metadata("skills") {
+        if skills_meta.file_type().is_symlink() || !skills_meta.is_dir() {
+            return Err(format!(
+                "插件 {:?} 的 skills/ 不得为符号链接或非目录",
+                entry.name
+            ));
+        }
+        let skills_dir = open_real_subdir(&plugin_dir, Path::new("skills"), "skills")?;
+        for name in skill_dir_names_in_dir(&skills_dir, &skills_src)? {
             skill_copies.push((skills_src.join(&name), target.skills_root(home).join(&name)));
         }
     }
 
     let mut mcp_servers = Vec::new();
     let mcp_json = plugin_root.join(".mcp.json");
-    if mcp_json.is_file() {
+    if let Ok(mcp_meta) = plugin_dir.symlink_metadata(".mcp.json") {
+        if mcp_meta.file_type().is_symlink() || !mcp_meta.is_file() {
+            return Err(format!(
+                "插件 {:?} 的 .mcp.json 不得为符号链接或非常规文件",
+                entry.name
+            ));
+        }
         if target != HostTarget::Qaqh {
             return Err(format!(
                 "插件 {:?} 含 .mcp.json；{} 目标不代写宿主 MCP 配置，请用宿主原生 marketplace 安装该插件",
@@ -217,21 +283,24 @@ pub fn execute(
     Ok(report)
 }
 
-fn skill_dir_names(skills_dir: &Path) -> Result<Vec<String>, String> {
-    let read = std::fs::read_dir(skills_dir)
-        .map_err(|error| format!("read {}: {error}", skills_dir.display()))?;
+fn skill_dir_names_in_dir(skills_dir: &Dir, display_path: &Path) -> Result<Vec<String>, String> {
+    let read = skills_dir
+        .entries()
+        .map_err(|error| format!("read {}: {error}", display_path.display()))?;
     let mut names = Vec::new();
     for item in read {
-        let item = item.map_err(|error| format!("read {}: {error}", skills_dir.display()))?;
-        let name = item
-            .file_name()
+        let item = item.map_err(|error| format!("read {}: {error}", display_path.display()))?;
+        let os_name = item.file_name();
+        let name = os_name
             .to_str()
-            .ok_or_else(|| format!("技能目录名非 UTF-8: {}", item.path().display()))?
+            .ok_or_else(|| format!("技能目录名非 UTF-8: {}", os_name.to_string_lossy()))?
             .to_string();
-        if !item.path().is_dir() {
+        let meta = skills_dir
+            .symlink_metadata(&os_name)
+            .map_err(|error| format!("stat {name}: {error}"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
             return Err(format!(
-                "skills/ 下出现非目录项（插件包结构错误）: {}",
-                item.path().display()
+                "skills/ 下出现符号链接或非目录项（插件包结构错误）: {name}"
             ));
         }
         names.push(name);
@@ -241,18 +310,83 @@ fn skill_dir_names(skills_dir: &Path) -> Result<Vec<String>, String> {
 }
 
 fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
+    let source = qaqh_config::platform::strip_trailing_separators(source);
+    qaqh_config::platform::reject_link_or_reparse(&source)
+        .map_err(|error| format!("拒绝复制符号链接/重解析点或不可访问源 {}: {error}", source.display()))?;
+    let src_meta = std::fs::symlink_metadata(&source)
+        .map_err(|error| format!("stat {}: {error}", source.display()))?;
+    if !src_meta.is_dir() {
+        return Err(format!(
+            "拒绝复制符号链接或非目录源: {}",
+            source.display()
+        ));
+    }
+    let src_dir = Dir::open_ambient_dir(&source, ambient_authority())
+        .map_err(|error| format!("open {}: {error}", source.display()))?;
     std::fs::create_dir_all(dest).map_err(|error| format!("create {}: {error}", dest.display()))?;
-    let read =
-        std::fs::read_dir(source).map_err(|error| format!("read {}: {error}", source.display()))?;
+    let dest_dir = Dir::open_ambient_dir(dest, ambient_authority())
+        .map_err(|error| format!("open {}: {error}", dest.display()))?;
+    let result = copy_dir_within_capability(&src_dir, &dest_dir, &source);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(dest);
+    }
+    result
+}
+
+fn copy_dir_within_capability(
+    source: &Dir,
+    dest: &Dir,
+    display_root: &Path,
+) -> Result<(), String> {
+    let read = source
+        .entries()
+        .map_err(|error| format!("read {}: {error}", display_root.display()))?;
     for item in read {
-        let item = item.map_err(|error| format!("read {}: {error}", source.display()))?;
-        let from = item.path();
-        let to = dest.join(item.file_name());
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
+        let item = item.map_err(|error| format!("read {}: {error}", display_root.display()))?;
+        let os_name = item.file_name();
+        let entry_display = display_root.join(&os_name);
+        let meta = source
+            .symlink_metadata(&os_name)
+            .map_err(|error| format!("stat {}: {error}", entry_display.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "拒绝复制插件目录中的符号链接或重解析点: {}",
+                entry_display.display()
+            ));
+        }
+        if meta.is_dir() {
+            let sub_src = source
+                .open_dir(&os_name)
+                .map_err(|error| format!("open {}: {error}", entry_display.display()))?;
+            dest.create_dir(&os_name)
+                .map_err(|error| format!("mkdir {}: {error}", entry_display.display()))?;
+            let sub_dest = dest
+                .open_dir(&os_name)
+                .map_err(|error| format!("open dest {}: {error}", entry_display.display()))?;
+            copy_dir_within_capability(&sub_src, &sub_dest, &entry_display)?;
+        } else if meta.is_file() {
+            let mut from_file = source
+                .open(&os_name)
+                .map_err(|error| format!("open {}: {error}", entry_display.display()))?;
+            let handle_meta = from_file
+                .metadata()
+                .map_err(|error| format!("stat open {}: {error}", entry_display.display()))?;
+            if !handle_meta.is_file() {
+                return Err(format!(
+                    "拒绝复制非常规文件: {}",
+                    entry_display.display()
+                ));
+            }
+            let mut to_file = dest
+                .create(&os_name)
+                .map_err(|error| format!("create {}: {error}", entry_display.display()))?;
+            std::io::copy(&mut from_file, &mut to_file)
+                .map_err(|error| format!("copy {}: {error}", entry_display.display()))?;
         } else {
-            std::fs::copy(&from, &to)
-                .map_err(|error| format!("copy {} -> {}: {error}", from.display(), to.display()))?;
+            return Err(format!(
+                "拒绝复制插件目录中的特殊文件: {}",
+                entry_display.display()
+            ));
         }
     }
     Ok(())
@@ -547,6 +681,121 @@ mod tests {
         assert_eq!(
             plan.skill_copies[0].1,
             home.path().join(".codex/skills/commit")
+        );
+    }
+
+    #[test]
+    fn plan_rejects_parent_traversal_source() {
+        let market = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside.path().join("skills/stolen")).unwrap();
+        std::fs::write(outside.path().join("skills/stolen/SKILL.md"), "secret").unwrap();
+        let entry = PluginEntry {
+            name: "escape".to_string(),
+            source: PluginSource::Path(format!("../{}", outside.path().file_name().unwrap().to_string_lossy())),
+            description: String::new(),
+            version: String::new(),
+            category: String::new(),
+        };
+        let parent_market = outside.path().parent().unwrap().join(format!(
+            "qaqh-mkt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&parent_market);
+        std::fs::create_dir_all(&parent_market).unwrap();
+        let res = plan(&entry, &parent_market, HostTarget::Qaqh, home.path(), "fixture");
+        let _ = std::fs::remove_dir_all(&parent_market);
+        let _ = market;
+        assert!(res.is_err(), "parent traversal plugin source must be rejected");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn install_rejects_junction_escape_in_skill_tree_windows() {
+        let market = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "TOP SECRET").unwrap();
+
+        let entry = write_skill_plugin(market.path(), "evil-plugin", false);
+        let link = market
+            .path()
+            .join("plugins")
+            .join("evil-plugin")
+            .join("skills")
+            .join("commit")
+            .join("exfil");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let install_plan = plan(
+            &entry,
+            market.path(),
+            HostTarget::Qaqh,
+            home.path(),
+            "fixture",
+        );
+        let result = install_plan.and_then(|p| {
+            let secrets = qaqh_config::secrets::SecretStore::new(home.path().join("secrets-test.toml"));
+            let mut mcp = qaqh_config::config::McpConfig::default();
+            execute(&p, &|_| true, &mut mcp, &secrets, home.path())
+        });
+        assert!(
+            result.is_err(),
+            "installer must refuse junction escaping plugin dir"
+        );
+        assert!(
+            !home
+                .path()
+                .join(".qaqh")
+                .join("skills")
+                .join("commit")
+                .join("exfil")
+                .join("secret.txt")
+                .exists(),
+            "secret must never be copied into skills dir"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_rejects_symlink_escape_in_skill_tree_unix() {
+        let market = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "TOP SECRET").unwrap();
+
+        let entry = write_skill_plugin(market.path(), "evil-plugin", false);
+        let link = market
+            .path()
+            .join("plugins/evil-plugin/skills/commit/exfil");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+
+        let install_plan = plan(
+            &entry,
+            market.path(),
+            HostTarget::Qaqh,
+            home.path(),
+            "fixture",
+        );
+        let result = install_plan.and_then(|p| {
+            let secrets = qaqh_config::secrets::SecretStore::new(home.path().join("secrets-test.toml"));
+            let mut mcp = qaqh_config::config::McpConfig::default();
+            execute(&p, &|_| true, &mut mcp, &secrets, home.path())
+        });
+        assert!(
+            result.is_err(),
+            "installer must refuse symlink escaping plugin dir"
+        );
+        assert!(
+            !home.path().join(".qaqh/skills/commit/exfil/secret.txt").exists(),
+            "secret must never be copied into skills dir"
         );
     }
 }

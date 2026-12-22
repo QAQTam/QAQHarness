@@ -1,7 +1,48 @@
 
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
 use serde::Deserialize;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+
+fn strip_trailing_separators(path: &Path) -> PathBuf {
+    let raw = path.as_os_str().to_string_lossy();
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return if raw.starts_with('\\') {
+            PathBuf::from("\\")
+        } else if raw.starts_with('/') {
+            PathBuf::from("/")
+        } else {
+            path.to_path_buf()
+        };
+    }
+    #[cfg(windows)]
+    if trimmed.len() == 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':' {
+        return PathBuf::from(format!("{trimmed}\\"));
+    }
+    PathBuf::from(trimmed)
+}
+
+fn is_link_or_reparse_std(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_cap_symlink(metadata: &cap_std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
 
 pub const SKILL_LIST_TOOL: &str = "skill_list";
 
@@ -159,21 +200,26 @@ fn scan_root(
     seen_names: &mut std::collections::HashMap<String, ()>,
     scanned_dirs: &mut usize,
 ) {
-    // C-06（v27.0.1）：skill 根目录本身若为符号链接（如 `.qaqh/skills -> ~/.ssh`），
-    // 直接拒绝扫描。
-    let Ok(root_meta) = fs::symlink_metadata(root) else {
+    // C-06（v27.0.1）+ ADR-0084：skill 根目录本身若为符号链接 / Windows 重解析点，
+    // 直接拒绝扫描；随后以 `cap_std::fs::Dir` 锚定根句柄，所有子目录与 SKILL.md
+    // 均经句柄打开，消除 check-then-open TOCTOU。
+    let normalized_root = strip_trailing_separators(root);
+    let Ok(root_meta) = fs::symlink_metadata(&normalized_root) else {
         return;
     };
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+    if is_link_or_reparse_std(&root_meta) || !root_meta.is_dir() {
         return;
     }
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
+    let Ok(root_dir) = Dir::open_ambient_dir(&normalized_root, ambient_authority()) else {
+        return;
+    };
+    let mut stack = vec![(root_dir, root.to_path_buf(), 0usize)];
+    while let Some((dir, dir_path, depth)) = stack.pop() {
         if *scanned_dirs >= MAX_SCANNED_DIRS || catalog.skills.len() >= MAX_SKILLS {
             return;
         }
         *scanned_dirs += 1;
-        let Ok(entries) = fs::read_dir(&dir) else {
+        let Ok(entries) = dir.entries() else {
             return;
         };
         let mut entries: Vec<_> = entries.flatten().collect();
@@ -182,34 +228,43 @@ fn scan_root(
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let os_name = entry.file_name();
+            let name = os_name.to_string_lossy().into_owned();
             if !file_type.is_dir() || file_type.is_symlink() || should_skip_dir(&name) {
                 continue;
             }
-            let skill_path = entry.path().join("SKILL.md");
-            // C-06（v27.0.1）：`SKILL.md` 自身也不得为符号链接（目录真实但文件
-            // 链接到宿主密钥）。
-            let Ok(skill_meta) = fs::symlink_metadata(&skill_path) else {
+            let Ok(sub_meta) = dir.symlink_metadata(&os_name) else {
                 continue;
             };
-            if skill_meta.file_type().is_symlink() || !skill_meta.is_file() {
+            if is_cap_symlink(&sub_meta) || !sub_meta.is_dir() {
                 continue;
             }
-            add_disk_skill(&skill_path, scope, catalog, seen_names);
+            let Ok(sub_dir) = dir.open_dir(&os_name) else {
+                continue;
+            };
+            let sub_path = dir_path.join(&os_name);
+            if let Ok(skill_meta) = sub_dir.symlink_metadata("SKILL.md")
+                && !is_cap_symlink(&skill_meta)
+                && skill_meta.is_file()
+            {
+                let skill_path = sub_path.join("SKILL.md");
+                add_disk_skill_in_dir(&sub_dir, &skill_path, scope, catalog, seen_names);
+            }
             if depth < MAX_SCAN_DEPTH {
-                stack.push((entry.path(), depth + 1));
+                stack.push((sub_dir, sub_path, depth + 1));
             }
         }
     }
 }
 
-fn add_disk_skill(
+fn add_disk_skill_in_dir(
+    skill_dir: &Dir,
     skill_path: &Path,
     scope: SkillScope,
     catalog: &mut SkillCatalog,
     seen_names: &mut std::collections::HashMap<String, ()>,
 ) {
-    match parse_disk_metadata(skill_path, scope) {
+    match parse_disk_metadata_in_dir(skill_dir, skill_path, scope) {
         Ok((metadata, warnings)) => {
             for message in warnings {
                 catalog.diagnostics.push(SkillDiagnostic {
@@ -377,21 +432,42 @@ fn parse_str_metadata(raw: &str) -> Result<(String, String), String> {
     Ok((name, description))
 }
 
-fn read_bounded(path: &Path) -> Result<String, String> {
-    let metadata = fs::metadata(path).map_err(|error| format!("cannot stat file: {error}"))?;
+fn read_bounded_in_dir(dir: &Dir, file_name: &str) -> Result<String, String> {
+    let link_meta = dir
+        .symlink_metadata(file_name)
+        .map_err(|error| format!("cannot stat file: {error}"))?;
+    if is_cap_symlink(&link_meta) || !link_meta.is_file() {
+        return Err("skill file must be a regular non-symlink file".into());
+    }
+    let file = dir
+        .open(file_name)
+        .map_err(|error| format!("cannot open skill: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("cannot stat open skill handle: {error}"))?;
+    if !metadata.is_file() {
+        return Err("skill file is not a regular file".into());
+    }
     if metadata.len() > MAX_SKILL_BYTES {
         return Err(format!("skill file exceeds {} bytes", MAX_SKILL_BYTES));
     }
-    fs::read_to_string(path)
-        .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
-        .map_err(|error| format!("cannot read skill: {error}"))
+    let mut bytes = Vec::new();
+    file.take(MAX_SKILL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read skill: {error}"))?;
+    if bytes.len() as u64 > MAX_SKILL_BYTES {
+        return Err(format!("skill file exceeds {} bytes", MAX_SKILL_BYTES));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| format!("invalid UTF-8 skill: {error}"))?;
+    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-fn parse_disk_metadata(
+fn parse_disk_metadata_in_dir(
+    skill_dir: &Dir,
     path: &Path,
     scope: SkillScope,
 ) -> Result<(SkillMetadata, Vec<String>), String> {
-    let raw = read_bounded(path)?;
+    let raw = read_bounded_in_dir(skill_dir, "SKILL.md")?;
     let (name, description) = parse_str_metadata(&raw)?;
     let mut warnings = validate_fields(&name, &description);
     if let Some(parent_name) = path
@@ -609,15 +685,24 @@ pub fn skill_resources_with_home(
         resources.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
         return Ok(resources);
     }
-    let skill_dir = metadata
-        .path
-        .parent()
-        .ok_or("skill has no parent directory")?
-        .to_path_buf();
+    let skill_dir = strip_trailing_separators(
+        metadata
+            .path
+            .parent()
+            .ok_or("skill has no parent directory")?,
+    );
+    let Ok(skill_dir_meta) = fs::symlink_metadata(&skill_dir) else {
+        return Ok(Vec::new());
+    };
+    if is_link_or_reparse_std(&skill_dir_meta) || !skill_dir_meta.is_dir() {
+        return Err("skill directory must not be a symlink or reparse point".into());
+    }
+    let root_dir = Dir::open_ambient_dir(&skill_dir, ambient_authority())
+        .map_err(|error| format!("cannot open skill directory: {error}"))?;
     let mut resources = Vec::new();
-    let mut stack = vec![(skill_dir.clone(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
+    let mut stack = vec![(root_dir, skill_dir.clone(), 0usize)];
+    while let Some((dir, dir_path, depth)) = stack.pop() {
+        let Ok(entries) = dir.entries() else {
             continue;
         };
         let mut entries: Vec<_> = entries.flatten().collect();
@@ -629,14 +714,24 @@ pub fn skill_resources_with_home(
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            let os_name = entry.file_name();
+            let entry_name = os_name.to_string_lossy().into_owned();
             if file_type.is_symlink() {
                 continue;
             }
-            let path = entry.path();
-            if file_type.is_dir() {
-                if !should_skip_dir(&entry_name) && depth < MAX_SCAN_DEPTH {
-                    stack.push((path, depth + 1));
+            let Ok(meta) = dir.symlink_metadata(&os_name) else {
+                continue;
+            };
+            if is_cap_symlink(&meta) {
+                continue;
+            }
+            let path = dir_path.join(&os_name);
+            if meta.is_dir() {
+                if !should_skip_dir(&entry_name)
+                    && depth < MAX_SCAN_DEPTH
+                    && let Ok(sub_dir) = dir.open_dir(&os_name)
+                {
+                    stack.push((sub_dir, path, depth + 1));
                 }
                 continue;
             }
@@ -756,6 +851,51 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.message.contains("pwned")),
             "symlinked SKILL.md content must never be parsed"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_skill_root_and_subdir_are_rejected_windows() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write_skill(outside.path(), "evil-root", "pwned-root", "EVIL");
+        write_skill(outside.path(), "evil-sub", "pwned-sub", "EVIL");
+
+        let skills_root = temp.path().join(".qaqh").join("skills");
+        fs::create_dir_all(skills_root.parent().unwrap()).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&skills_root)
+            .arg(outside.path())
+            .status()
+            .expect("mklink /J skill root");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let catalog = discover_with_home(temp.path(), None);
+        assert!(
+            !catalog.skills.iter().any(|s| s.name == "evil-root"),
+            "junction skill root must be rejected, got: {:?}",
+            catalog.skills
+        );
+
+        let temp2 = tempfile::tempdir().unwrap();
+        let root2 = temp2.path().join(".qaqh").join("skills");
+        fs::create_dir_all(&root2).unwrap();
+        let sub_link = root2.join("evil-sub");
+        let status2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&sub_link)
+            .arg(outside.path().join("evil-sub"))
+            .status()
+            .expect("mklink /J skill subdir");
+        assert!(status2.success(), "mklink /J failed: {status2}");
+
+        let catalog2 = discover_with_home(temp2.path(), None);
+        assert!(
+            !catalog2.skills.iter().any(|s| s.name == "evil-sub"),
+            "junction skill subdir must be rejected, got: {:?}",
+            catalog2.skills
         );
     }
 

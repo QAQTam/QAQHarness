@@ -125,25 +125,63 @@ pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readab
     let Some(output) = output else {
         return readable;
     };
-    let target = resolve_output_path(ctx, output);
-    let before = std::fs::read_to_string(&target).ok();
-    let _ = std::fs::write(&target, &readable);
-    crate::workspace::journal::record_change(
-        &ctx.session_id,
-        "",
-        "web_fetch",
-        output,
-        "overwrite",
-        before.as_deref(),
-        Some(&readable),
-        "ok",
-    );
-
-    format!(
-        "[saved to {}]\n{}",
-        display_workspace_path(ctx, &target),
-        readable
-    )
+    let target = qaqh_config::platform::strip_trailing_separators(&resolve_output_path(ctx, output));
+    let target_str = target.to_string_lossy();
+    let guard_res = if std::fs::symlink_metadata(&target).is_ok() {
+        qaqh_config::platform::reject_link_or_reparse(&target)
+    } else {
+        Ok(())
+    };
+    let before = if guard_res.is_ok() {
+        std::fs::read_to_string(&target).ok()
+    } else {
+        None
+    };
+    let write_res = guard_res.and_then(|()| {
+        if let Err(guard) = crate::file::file_shared::ensure_writable_regular_target(&target_str) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                guard.message(),
+            ));
+        }
+        crate::file::file_shared::atomic_write(&target_str, &readable)
+    });
+    match write_res {
+        Ok(()) => {
+            crate::workspace::journal::record_change(
+                &ctx.session_id,
+                "",
+                "web_fetch",
+                output,
+                "overwrite",
+                before.as_deref(),
+                Some(&readable),
+                "ok",
+            );
+            format!(
+                "[saved to {}]\n{}",
+                display_workspace_path(ctx, &target),
+                readable
+            )
+        }
+        Err(error) => {
+            crate::workspace::journal::record_change(
+                &ctx.session_id,
+                "",
+                "web_fetch",
+                output,
+                "overwrite",
+                before.as_deref(),
+                None,
+                "error",
+            );
+            format!(
+                "[ERROR] failed to save web_fetch output to {}: {error}\n{}",
+                display_workspace_path(ctx, &target),
+                readable
+            )
+        }
+    }
 }
 
 pub struct SearchTool;
@@ -588,5 +626,21 @@ mod tests {
             }
             ToolExecutionError::Fatal(error) => panic!("unexpected fatal: {}", error.code),
         }
+    }
+
+    #[test]
+    fn persist_output_reports_error_instead_of_swallowing() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("existing_dir");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let text = persist_output(&ctx(dir.path()), Some("existing_dir"), "body".to_string());
+        assert!(
+            text.contains("[ERROR]"),
+            "persist_output must not swallow write failure and pretend saved: {text}"
+        );
+        assert!(
+            !text.contains("[saved to"),
+            "failed persist must not emit [saved to]: {text}"
+        );
     }
 }

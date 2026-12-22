@@ -268,12 +268,34 @@ fn canonical_home() -> io::Result<PathBuf> {
     fs::canonicalize(home)
 }
 
-fn reject_link(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+pub fn strip_trailing_separators(path: &Path) -> PathBuf {
+    let raw = path.as_os_str().to_string_lossy();
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return if raw.starts_with('\\') {
+            PathBuf::from("\\")
+        } else if raw.starts_with('/') {
+            PathBuf::from("/")
+        } else {
+            path.to_path_buf()
+        };
+    }
+    #[cfg(windows)]
+    if trimmed.len() == 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':' {
+        return PathBuf::from(format!("{trimmed}\\"));
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Fail-Closed check rejecting symlinks and Windows reparse points (NTFS junctions, etc.).
+/// Strips trailing path separators first so POSIX `lstat` cannot be tricked by `"symlink/"`.
+pub fn reject_link_or_reparse(path: &Path) -> io::Result<()> {
+    let normalized = strip_trailing_separators(path);
+    let metadata = fs::symlink_metadata(&normalized)?;
     if metadata.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("linked data path is not allowed: {}", path.display()),
+            format!("linked path is not allowed: {}", path.display()),
         ));
     }
     #[cfg(windows)]
@@ -283,11 +305,15 @@ fn reject_link(path: &Path) -> io::Result<()> {
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("reparse data path is not allowed: {}", path.display()),
+                format!("reparse path is not allowed: {}", path.display()),
             ));
         }
     }
     Ok(())
+}
+
+fn reject_link(path: &Path) -> io::Result<()> {
+    reject_link_or_reparse(path)
 }
 
 pub fn normalized_path_text(path: &Path) -> String {
@@ -564,6 +590,48 @@ mod data_root_tests {
         write_data_root_marker(&data, &first_home).expect("write data marker");
         assert!(verify_data_root_paths(&data, &data, &second_home).is_err());
         fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn strip_trailing_separators_preserves_roots_and_trims_dirs() {
+        assert_eq!(strip_trailing_separators(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(
+            strip_trailing_separators(Path::new("/tmp/link///")),
+            PathBuf::from("/tmp/link")
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                strip_trailing_separators(Path::new(r"C:\")),
+                PathBuf::from(r"C:\")
+            );
+            assert_eq!(
+                strip_trailing_separators(Path::new(r"C:\work\link\\\")),
+                PathBuf::from(r"C:\work\link")
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reject_link_or_reparse_blocks_junction_with_trailing_slash_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real");
+        let link = dir.path().join("link");
+        fs::create_dir_all(&target).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let with_slash = PathBuf::from(format!("{}\\", link.display()));
+        assert!(
+            reject_link_or_reparse(&with_slash).is_err(),
+            "junction with trailing slash must be rejected"
+        );
     }
 
     fn test_root() -> PathBuf {
