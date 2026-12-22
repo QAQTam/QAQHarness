@@ -80,10 +80,18 @@ pub async fn run() -> Result<(), String> {
         let _ = shutdown_rx.wait_for(|flag| *flag).await;
     }
     let _ = shutdown.send_replace(true);
-    if let Err(error) = v3_task.await {
-        log::error!("v3 local IPC task failed during shutdown: {error}");
+    if tokio::time::timeout(std::time::Duration::from_secs(3), v3_task)
+        .await
+        .is_err()
+    {
+        log::warn!("v3 local IPC task timed out during shutdown (3s); continuing exit");
     }
-    runtime.shutdown().await;
+    if tokio::time::timeout(std::time::Duration::from_secs(4), runtime.shutdown())
+        .await
+        .is_err()
+    {
+        log::warn!("runtime.shutdown() timed out (4s); forcing endpoint retirement");
+    }
     runtime.retire_endpoint();
     log::logger().flush();
     Ok(())

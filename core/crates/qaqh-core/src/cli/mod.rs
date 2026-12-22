@@ -69,13 +69,24 @@ fn serve(args: &[String]) {
     let result = runtime.block_on(async {
         let result = crate::server::run().await;
 
-        qaqh_mcp::shutdown_global().await;
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            qaqh_mcp::shutdown_global(),
+        )
+        .await
+        .is_err()
+        {
+            log::warn!("[core] qaqh_mcp::shutdown_global() timed out (3s)");
+        }
         result
     });
+    // 绝不让默认 Runtime::drop 无限期阻塞在残留的 spawn_blocking 线程（如 PTY/管道/监听）上。
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     if let Err(error) = result {
         eprintln!("qaqh: {error}");
         std::process::exit(1);
     }
+    std::process::exit(0);
 }
 
 fn acp() {

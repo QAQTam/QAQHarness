@@ -447,25 +447,29 @@ pub fn shimmer_label(
 }
 
 /// 顶部渐隐过渡层:覆盖于有限高度滚动视窗上缘,让旧轨迹柔和淡入舞台背景。
+/// 当舞台色为半透明(启用了分层背景贴图)时跳过同色渐变叠加,避免产生二次 alpha 暗带与分界线。
 pub fn top_fade_mask(stage_color: Hsla, height_px: f32) -> Div {
-    div()
-        .h(px(height_px))
-        .w_full()
-        .bg(linear_gradient(
-            0.,
-            linear_color_stop(crate::kit::soft(stage_color, 0.0), 0.0),
-            linear_color_stop(stage_color, 1.0),
-        ))
+    let base = div().h(px(height_px)).w_full();
+    if stage_color.a < 0.999 {
+        return base;
+    }
+    base.bg(linear_gradient(
+        0.,
+        linear_color_stop(crate::kit::soft(stage_color, 0.0), 0.0),
+        linear_color_stop(stage_color, 1.0),
+    ))
 }
 
 /// 底部渐隐过渡层:覆盖于时间线视口底缘,让滚动文本柔和沉入悬浮 Composer 后方。
+/// 当舞台色为半透明(启用了分层背景贴图)时跳过同色渐变叠加,避免产生二次 alpha 暗带与分界线。
 pub fn bottom_fade_mask(stage_color: Hsla, height_px: f32) -> Div {
-    div()
-        .h(px(height_px))
-        .w_full()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(crate::kit::soft(stage_color, 0.0), 0.0),
-            linear_color_stop(stage_color, 1.0),
-        ))
+    let base = div().h(px(height_px)).w_full();
+    if stage_color.a < 0.999 {
+        return base;
+    }
+    base.bg(linear_gradient(
+        180.,
+        linear_color_stop(crate::kit::soft(stage_color, 0.0), 0.0),
+        linear_color_stop(stage_color, 1.0),
+    ))
 }
