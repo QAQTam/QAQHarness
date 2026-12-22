@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-client"
-version = "27.0.3"
+version = "27.0.4"
 dependencies = [
  "bytes",
  "futures-util",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.0.3"
+version = "27.0.4"
 dependencies = [
  "bytes",
  "hex",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.0.3"
+version = "27.0.4"
 dependencies = [
  "log",
  "qaqh-protocol",
