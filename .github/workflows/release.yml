@@ -162,6 +162,12 @@ jobs:
         if: runner.os != 'Windows'
         run: chmod +x core/target/release/qaqh desktop/target/release/qaqh-gpui tui/target/release/qaqh-tui
 
+      - name: Install Linux runtime libraries for --version check
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-0 libxkbcommon0 libwayland-client0 libvulkan1 libfontconfig1 libasound2-dev
+
       - name: Package Unix archive (just package release)
         if: runner.os != 'Windows'
         run: just package release
