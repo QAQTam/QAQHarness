@@ -177,7 +177,13 @@ fn seccomp_supported_at(status_path: &std::path::Path) -> bool {
 #[cfg(target_os = "linux")]
 fn detect_linux() -> SandboxCapabilities {
     let lsm = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
-    let landlock = lsm.split(',').any(|entry| entry.trim() == "landlock");
+    let landlock_lsm = lsm.split(',').any(|entry| entry.trim() == "landlock");
+    let landlock_abi = if landlock_lsm {
+        crate::linux::detected_landlock_abi()
+    } else {
+        0
+    };
+    let landlock = landlock_lsm && landlock_abi >= 4;
 
     let seccomp = seccomp_supported_at(std::path::Path::new("/proc/self/status"));
     let bubblewrap = bubblewrap_support();
@@ -185,13 +191,16 @@ fn detect_linux() -> SandboxCapabilities {
     let (backend, detail) = if bubblewrap.available {
         (
             SandboxBackend::LinuxBubblewrap,
-            format!("bubblewrap available: {}", bubblewrap.detail),
+            format!(
+                "bubblewrap available ({}); landlock_abi={landlock_abi}, seccomp={seccomp}",
+                bubblewrap.detail
+            ),
         )
     } else if landlock && seccomp {
         (
             SandboxBackend::LinuxLandlockSeccomp,
             format!(
-                "Landlock LSM + seccomp-bpf available; bubblewrap unavailable: {}",
+                "Landlock ABI {landlock_abi} + seccomp-bpf available; bubblewrap unavailable: {}",
                 bubblewrap.detail
             ),
         )
@@ -199,10 +208,28 @@ fn detect_linux() -> SandboxCapabilities {
         (
             SandboxBackend::ProcessHardening,
             format!(
-                "Landlock unavailable (landlock={landlock}, seccomp={seccomp}); bubblewrap unavailable: {}",
+                "sandbox unavailable (landlock_lsm={landlock_lsm}, landlock_abi={landlock_abi}, seccomp={seccomp}); bubblewrap unavailable: {}",
                 bubblewrap.detail
             ),
         )
+    };
+
+    let (write_proven, network_proven, proof_note) = match crate::enforcement::current() {
+        Some(proof) if proof.holds_for(backend) => (
+            proof.write_enforced() && proof.read_enforced(),
+            proof.network_enforced(),
+            format!(
+                "live behavioral proof in this process: write/read={}, network={}",
+                proof.write_enforced() && proof.read_enforced(),
+                proof.network_enforced()
+            ),
+        ),
+        _ => (
+            false,
+            false,
+            "no live behavioral proof in this process yet (fail-closed until preflight passes)"
+                .to_owned(),
+        ),
     };
 
     SandboxCapabilities {
@@ -211,17 +238,28 @@ fn detect_linux() -> SandboxCapabilities {
         landlock,
         seccomp,
         bubblewrap: bubblewrap.available,
-        filesystem_write_isolation: backend != SandboxBackend::ProcessHardening,
-        network_isolation: backend != SandboxBackend::ProcessHardening,
+        filesystem_write_isolation: write_proven,
+        network_isolation: network_proven,
         process_hardening: true,
-        detail,
+        detail: format!("{detail}; {proof_note}"),
     }
 }
 
 #[cfg(target_os = "linux")]
 fn bubblewrap_support() -> &'static BubblewrapSupport {
     BUBBLEWRAP_SUPPORT.get_or_init(|| {
-        let version = match Command::new("bwrap").arg("--version").output() {
+        let Some(bwrap_exe) = crate::linux::bwrap::trusted_bwrap_path() else {
+            return BubblewrapSupport {
+                available: false,
+                detail: "trusted bwrap binary (/usr/bin/bwrap or /bin/bwrap) not found".into(),
+            };
+        };
+        let version = match Command::new(bwrap_exe)
+            .arg("--version")
+            .env_clear()
+            .envs(crate::linux::env::WrapperEnv::minimal().into_pairs())
+            .output()
+        {
             Ok(output) if output.status.success() => {
                 String::from_utf8_lossy(&output.stdout).trim().to_string()
             }
@@ -229,7 +267,8 @@ fn bubblewrap_support() -> &'static BubblewrapSupport {
                 return BubblewrapSupport {
                     available: false,
                     detail: format!(
-                        "bwrap --version failed: {}",
+                        "{} --version failed: {}",
+                        bwrap_exe.display(),
                         String::from_utf8_lossy(&output.stderr).trim()
                     ),
                 };
@@ -237,20 +276,28 @@ fn bubblewrap_support() -> &'static BubblewrapSupport {
             Err(error) => {
                 return BubblewrapSupport {
                     available: false,
-                    detail: format!("bwrap not found on PATH: {error}"),
+                    detail: format!("{} --version spawn failed: {error}", bwrap_exe.display()),
                 };
             }
         };
 
-        match Command::new("bwrap")
-            .args([
-                "--unshare-user",
-                "--unshare-net",
-                "--ro-bind",
-                "/",
-                "/",
-                "/bin/true",
-            ])
+        let mut probe_args = vec![
+            "--unshare-user".into(),
+            "--unshare-net".into(),
+            "--new-session".into(),
+            "--clearenv".into(),
+        ];
+        if let Err(error) = crate::linux::bwrap::push_minimal_system_root(&mut probe_args) {
+            return BubblewrapSupport {
+                available: false,
+                detail: format!("{version}; minimal root probe setup failed: {error}"),
+            };
+        }
+        probe_args.push("/bin/true".into());
+        match Command::new(bwrap_exe)
+            .args(&probe_args)
+            .env_clear()
+            .envs(crate::linux::env::WrapperEnv::minimal().into_pairs())
             .output()
         {
             Ok(output) if output.status.success() => BubblewrapSupport {

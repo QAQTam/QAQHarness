@@ -31,13 +31,9 @@ fn spec(workspace: &std::path::Path) -> SandboxSpec {
 }
 
 fn configure_helper_exe() {
-
-    unsafe {
-        std::env::set_var(
-            qaqh_sandbox::HELPER_ENV,
-            env!("CARGO_BIN_EXE_qaqh-tools-sandbox-exec"),
-        );
-    }
+    qaqh_sandbox::set_helper_path(std::path::PathBuf::from(env!(
+        "CARGO_BIN_EXE_qaqh-tools-sandbox-exec"
+    )));
 }
 
 struct Watchdog {
@@ -94,7 +90,7 @@ fn landlock_write_isolation_survives_pty_helper() {
         outside.to_string_lossy().into_owned(),
     ];
 
-    let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &spec(&workspace))
+    let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &helper_env(), &spec(&workspace))
         .expect("prepare pty launch");
     assert_eq!(launch.backend, SandboxBackend::LinuxLandlockSeccomp);
     let payload_path = launch
@@ -107,7 +103,7 @@ fn landlock_write_isolation_survives_pty_helper() {
     );
 
     let mut session_spec = qaqh_tools::pty::SessionSpec::new(launch.argv);
-    session_spec.env = helper_env();
+    session_spec.env = launch.wrapper_env.expect("wrapper_env must be set");
     let mut session = spawn_pty(&session_spec).expect("spawn sandboxed pty");
     let watchdog = Watchdog::arm("landlock pty", session.pid);
 
@@ -146,10 +142,10 @@ fn stdin_stays_a_tty_under_pty_helper() {
         "test -t 0 && echo TTY-UNDER-SANDBOX".into(),
     ];
 
-    let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &spec(&workspace))
+    let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &helper_env(), &spec(&workspace))
         .expect("prepare pty launch");
     let mut session_spec = qaqh_tools::pty::SessionSpec::new(launch.argv);
-    session_spec.env = helper_env();
+    session_spec.env = launch.wrapper_env.expect("wrapper_env must be set");
     let mut session = spawn_pty(&session_spec).expect("spawn sandboxed pty");
     let watchdog = Watchdog::arm("tty under sandbox", session.pid);
 
@@ -174,10 +170,10 @@ fn network_denial_survives_pty_helper() {
     let helper = env!("CARGO_BIN_EXE_qaqh-tools-sandbox-exec");
     let argv = vec![helper.into(), "--probe-network".into()];
 
-    let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &spec(&workspace))
+    let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &helper_env(), &spec(&workspace))
         .expect("prepare pty launch");
     let mut session_spec = qaqh_tools::pty::SessionSpec::new(launch.argv);
-    session_spec.env = helper_env();
+    session_spec.env = launch.wrapper_env.expect("wrapper_env must be set");
     let mut session = spawn_pty(&session_spec).expect("spawn sandboxed pty");
     let watchdog = Watchdog::arm("network probe", session.pid);
 
@@ -200,7 +196,7 @@ fn prepare_pty_launch_passthrough_when_disabled() {
     disabled.enabled = false;
     let argv = vec!["true".into()];
     let launch =
-        qaqh_sandbox::prepare_pty_launch(&argv, None, &disabled).expect("prepare disabled");
+        qaqh_sandbox::prepare_pty_launch(&argv, None, &helper_env(), &disabled).expect("prepare disabled");
     assert_eq!(launch.backend, qaqh_sandbox::SandboxBackend::None);
     assert_eq!(launch.argv, argv);
     assert!(launch.payload_path.is_none());

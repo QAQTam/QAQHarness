@@ -29,10 +29,10 @@ fn self_admin_guard_covers_db_trust_and_exec_session_data() {
     let sessions = qaqh_config::platform::sessions_dir();
     let session_file = sessions.join("seed-a").join("messages.jsonl");
 
-    // 文件读写工具仍可免审批读取普通会话数据（既有契约，见 permission.rs 的测试）。
+    // Decision 1 (Option A): `sessions_dir()` 纳入自管理保护面，防止文件工具直接读取或改写会话凭据/记录。
     assert!(
-        !is_self_administration_path(&session_file),
-        "ordinary session data must not be reclassified as daemon self-configuration"
+        is_self_administration_path(&session_file),
+        "sessions dir data must be protected as self-administration"
     );
 
     // exec 的 cwd / 参数落在会话数据目录时必须按自管理面处理（相对路径也不放行）。

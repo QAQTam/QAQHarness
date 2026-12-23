@@ -78,9 +78,22 @@ fn credential_bases_expand_to_verified_absolute_paths() {
             VerifiedAbsPath::parse_windows("C:\\Users\\tester\\AppData\\Local")
                 .expect("localappdata path"),
         ),
+        home: None,
+        xdg_config: None,
     };
+    let expected_win = CREDENTIAL_PROTECTED
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.base,
+                CredentialBase::UserProfile
+                    | CredentialBase::AppData
+                    | CredentialBase::LocalAppData
+            )
+        })
+        .count();
     let paths = bases.credential_paths().expect("expanded");
-    assert_eq!(paths.len(), CREDENTIAL_PROTECTED.len());
+    assert_eq!(paths.len(), expected_win);
     let ssh = VerifiedAbsPath::parse_windows("C:\\Users\\tester\\.ssh").expect("ssh path");
     assert!(paths.contains(&ssh));
     let chrome = VerifiedAbsPath::parse_windows(
@@ -88,8 +101,24 @@ fn credential_bases_expand_to_verified_absolute_paths() {
     )
     .expect("chrome path");
     assert!(paths.contains(&chrome));
+
+    let unix_bases = CredentialBases {
+        home: Some(VerifiedAbsPath::parse_unix("/home/tester").expect("home path")),
+        xdg_config: Some(VerifiedAbsPath::parse_unix("/home/tester/.config").expect("xdg path")),
+        ..CredentialBases::default()
+    };
+    let expected_unix = CREDENTIAL_PROTECTED
+        .iter()
+        .filter(|e| matches!(e.base, CredentialBase::Home | CredentialBase::XdgConfig))
+        .count();
+    let unix_paths = unix_bases.credential_paths().expect("expanded unix");
+    assert_eq!(unix_paths.len(), expected_unix);
+    assert!(unix_paths.contains(&VerifiedAbsPath::parse_unix("/home/tester/.ssh").expect("ssh")));
+    assert!(
+        unix_paths.contains(&VerifiedAbsPath::parse_unix("/home/tester/.config/qaqh").expect("qaqh"))
+    );
     // Every candidate is directly below one of the bases, never a grant.
-    for path in &paths {
+    for path in paths.iter().chain(unix_paths.iter()) {
         assert!(!path.is_root());
     }
 }

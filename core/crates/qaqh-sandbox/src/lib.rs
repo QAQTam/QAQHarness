@@ -39,17 +39,42 @@ pub const HELPER_SUBCOMMAND: &str = "__qaqh-sandbox-exec";
 pub const HELPER_PTY_SUBCOMMAND: &str = "__qaqh-sandbox-exec-pty";
 
 #[cfg(feature = "host")]
+pub const HELPER_PROBE_NETWORK_SUBCOMMAND: &str = "__qaqh-sandbox-probe-network";
+
+#[cfg(feature = "host")]
 pub const HELPER_ENV: &str = "QAQH_SANDBOX_EXEC";
+
+#[cfg(feature = "host")]
+static HELPER_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Register the executable path implementing [`helper_main`] without mutating
+/// process environment variables (replaces legacy `unsafe set_var`).
+#[cfg(feature = "host")]
+pub fn set_helper_path(path: PathBuf) {
+    let _ = HELPER_EXE.set(path);
+}
+
+/// Resolve the registered sandbox helper executable path.
+#[cfg(feature = "host")]
+pub fn helper_exe_path() -> Option<PathBuf> {
+    if let Some(path) = HELPER_EXE.get() {
+        return Some(path.clone());
+    }
+    std::env::var_os(HELPER_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
 
 #[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxLaunch {
-
     pub backend: SandboxBackend,
-
     pub request: Option<Vec<u8>>,
-
     pub sbx_policy_json: Option<String>,
+    /// B3: fixed minimal environment for the outer wrapper process (`bwrap` /
+    /// helper). When `Some`, callers MUST clear the command env and apply ONLY
+    /// these variables; caller env travels inside `request`.
+    pub wrapper_env: Option<Vec<(String, String)>>,
 }
 
 #[cfg(feature = "host")]
@@ -71,17 +96,14 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
             capabilities.platform_str()
         );
     }
-    if capabilities.landlock && capabilities.seccomp {
+    if capabilities.bubblewrap || (capabilities.landlock && capabilities.seccomp) {
         match std::env::current_exe() {
             Ok(current) => {
-
-                unsafe {
-                    std::env::set_var(HELPER_ENV, current);
-                }
+                set_helper_path(current);
             }
             Err(error) => {
                 log::warn!(
-                    "sandbox: current executable unavailable; Landlock fallback helper disabled: {error}"
+                    "sandbox: current executable unavailable; Linux sandbox helper disabled: {error}"
                 );
             }
         }
@@ -126,14 +148,16 @@ pub fn wrap_command(
     command: &mut Command,
     argv: &[String],
     cwd: Option<&str>,
+    env: &[(String, String)],
     spec: &SandboxSpec,
 ) -> Result<SandboxLaunch, String> {
-    let _ = (command, argv, cwd);
+    let _ = (command, argv, cwd, env);
     if !spec.enabled {
         return Ok(SandboxLaunch {
             backend: SandboxBackend::None,
             request: None,
             sbx_policy_json: None,
+            wrapper_env: None,
         });
     }
     Err("Windows sandbox uses qaqh_sandbox::mxc::run_blocking / mxc::spawn (MXC ProcessContainer); wrap_command is not supported and will not run unsandboxed".into())
@@ -144,6 +168,7 @@ pub fn wrap_command(
     command: &mut Command,
     argv: &[String],
     cwd: Option<&str>,
+    env: &[(String, String)],
     spec: &SandboxSpec,
 ) -> Result<SandboxLaunch, String> {
     if !spec.enabled {
@@ -151,120 +176,109 @@ pub fn wrap_command(
             backend: SandboxBackend::None,
             request: None,
             sbx_policy_json: None,
+            wrapper_env: None,
         });
     }
 
-    if !cfg!(target_os = "linux") {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (command, argv, cwd, env);
         warn_spec_unenforced(spec);
-        return Ok(SandboxLaunch {
-            backend: SandboxBackend::None,
-            request: None,
-            sbx_policy_json: None,
-        });
+        return Err(format!(
+            "sandbox backend is unavailable on {} (fail-closed; request explicit escalated execution to run outside the sandbox)",
+            std::env::consts::OS
+        ));
     }
 
-    let capabilities = SandboxCapabilities::detect();
-    let resolved_spec = canonicalize_spec(spec)?;
-    let backend = resolve_backend(spec.backend, &capabilities)?;
-
-    if backend == SandboxBackend::ProcessHardening {
-        warn_spec_unenforced(spec);
-    }
-    log::debug!(
-        target: "qaqh_sandbox",
-        "{}",
-        serde_json::json!({
-            "event": "sandbox_backend_selected",
-            "requested": spec.backend,
-            "resolved": backend,
-            "bubblewrap": capabilities.bubblewrap,
-            "landlock": capabilities.landlock,
-            "seccomp": capabilities.seccomp,
-            "network": spec.network,
-            "writable_roots": resolved_spec.writable_roots,
-        })
-    );
-
-    match backend {
-        SandboxBackend::LinuxBubblewrap => {
-            configure_bubblewrap(command, argv, cwd, &resolved_spec)?;
-            Ok(SandboxLaunch {
-                backend,
-                request: None,
-                sbx_policy_json: None,
-            })
+    #[cfg(target_os = "linux")]
+    {
+        if argv.is_empty() {
+            return Err("sandbox target argv is empty".into());
         }
-        SandboxBackend::LinuxLandlockSeccomp => {
-            let Some(helper) = std::env::var_os(HELPER_ENV) else {
-                if spec.backend == SandboxBackend::Auto {
-                    return Ok(SandboxLaunch {
-                        backend: SandboxBackend::None,
-                        request: None,
-                        sbx_policy_json: None,
-                    });
-                }
-                return Err("Landlock/seccomp helper is not configured".into());
-            };
-            if helper.is_empty() {
-                return Err("Landlock/seccomp helper path is empty".into());
+        let capabilities = SandboxCapabilities::detect();
+        let resolved_spec = canonicalize_spec(spec)?;
+        let backend = resolve_backend(spec.backend, &capabilities)?;
+
+        let helper = helper_exe_path().ok_or_else(|| {
+            "Linux sandbox helper is not configured (fail-closed; refusing unsandboxed execution)"
+                .to_owned()
+        })?;
+        if helper.as_os_str().is_empty() {
+            return Err("Linux sandbox helper path is empty".into());
+        }
+        let child_env = linux::env::ChildEnv::from_pairs(env)?.into_pairs();
+        let mut inner_spec = resolved_spec.clone();
+        inner_spec.backend = backend;
+        let request = SandboxRequest {
+            spec: inner_spec,
+            argv: argv.to_vec(),
+            env: child_env,
+        };
+        let payload = serde_json::to_vec(&request)
+            .map_err(|error| format!("serialize sandbox request: {error}"))?;
+        let wrapper_env = linux::env::WrapperEnv::minimal().into_pairs();
+
+        log::debug!(
+            target: "qaqh_sandbox",
+            "{}",
+            serde_json::json!({
+                "event": "sandbox_backend_selected",
+                "requested": spec.backend,
+                "resolved": backend,
+                "bubblewrap": capabilities.bubblewrap,
+                "landlock": capabilities.landlock,
+                "seccomp": capabilities.seccomp,
+                "network": spec.network,
+                "writable_roots": resolved_spec.writable_roots,
+            })
+        );
+
+        match backend {
+            SandboxBackend::LinuxBubblewrap => {
+                let (bwrap_exe, bwrap_args) =
+                    linux::bwrap::build_bwrap_argv(&resolved_spec, &helper, cwd, None)?;
+                let mut cmd = Command::new(bwrap_exe);
+                cmd.args(&bwrap_args);
+                *command = cmd;
+                Ok(SandboxLaunch {
+                    backend,
+                    request: Some(payload),
+                    sbx_policy_json: None,
+                    wrapper_env: Some(wrapper_env),
+                })
             }
-            let request = SandboxRequest {
-                spec: resolved_spec,
-                argv: argv.to_vec(),
-            };
-            let payload = serde_json::to_vec(&request)
-                .map_err(|error| format!("serialize sandbox request: {error}"))?;
-            *command = Command::new(helper);
-            command.arg(HELPER_SUBCOMMAND);
-            Ok(SandboxLaunch {
-                backend,
-                request: Some(payload),
-                sbx_policy_json: None,
-            })
+            SandboxBackend::LinuxLandlockSeccomp => {
+                let mut cmd = Command::new(helper);
+                cmd.arg(HELPER_SUBCOMMAND);
+                *command = cmd;
+                Ok(SandboxLaunch {
+                    backend,
+                    request: Some(payload),
+                    sbx_policy_json: None,
+                    wrapper_env: Some(wrapper_env),
+                })
+            }
+            SandboxBackend::ProcessHardening | SandboxBackend::None => Err(format!(
+                "no enforcing Linux sandbox backend available (fail-closed): {}",
+                capabilities.detail
+            )),
+            SandboxBackend::WindowsProcessContainer => {
+                Err("Windows ProcessContainer backend is only available on Windows".into())
+            }
+            SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
         }
-        SandboxBackend::ProcessHardening | SandboxBackend::None => Ok(SandboxLaunch {
-            backend,
-            request: None,
-            sbx_policy_json: None,
-        }),
-        SandboxBackend::WindowsProcessContainer => {
-            Err("Windows ProcessContainer backend is only available on Windows".into())
-        }
-        SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
     }
 }
 
 #[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtySandboxLaunch {
-
     pub backend: SandboxBackend,
-
     pub argv: Vec<String>,
-
     pub payload_path: Option<PathBuf>,
-}
-
-#[cfg(all(feature = "host", not(windows)))]
-static PTY_PAYLOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(all(feature = "host", not(windows)))]
-fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
-    let payload = serde_json::to_vec(request)
-        .map_err(|error| format!("serialize sandbox request: {error}"))?;
-    let seq = PTY_PAYLOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "qaqh-sandbox-pty-{}-{seq}.json",
-        std::process::id()
-    ));
-
-    std::fs::write(&path, &payload).map_err(|error| format!("write sandbox payload: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(path)
+    /// B3: fixed minimal environment for the outer PTY wrapper process.
+    /// When `Some`, callers MUST pass ONLY these vars to the spawned PTY.
+    pub wrapper_env: Option<Vec<(String, String)>>,
 }
 
 // ADR-0080: sandboxed Windows sessions use MXC pipes (mxc::spawn), not PTY.
@@ -273,9 +287,10 @@ fn write_pty_payload(request: &SandboxRequest) -> Result<PathBuf, String> {
 pub fn prepare_pty_launch(
     argv: &[String],
     cwd: Option<&str>,
+    env: &[(String, String)],
     spec: &SandboxSpec,
 ) -> Result<PtySandboxLaunch, String> {
-    let _ = cwd;
+    let _ = (cwd, env);
     if argv.is_empty() {
         return Err("pty sandbox target argv is empty".into());
     }
@@ -284,6 +299,7 @@ pub fn prepare_pty_launch(
             backend: SandboxBackend::None,
             argv: argv.to_vec(),
             payload_path: None,
+            wrapper_env: None,
         });
     }
     Err("Windows sandbox sessions use pipes via qaqh_sandbox::mxc::spawn; prepare_pty_launch does not support MXC ProcessContainer and will not run unsandboxed".into())
@@ -293,6 +309,7 @@ pub fn prepare_pty_launch(
 pub fn prepare_pty_launch(
     argv: &[String],
     cwd: Option<&str>,
+    env: &[(String, String)],
     spec: &SandboxSpec,
 ) -> Result<PtySandboxLaunch, String> {
     if argv.is_empty() {
@@ -303,109 +320,105 @@ pub fn prepare_pty_launch(
             backend: SandboxBackend::None,
             argv: argv.to_vec(),
             payload_path: None,
+            wrapper_env: None,
         });
     }
-    if !cfg!(target_os = "linux") {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (cwd, env);
         warn_spec_unenforced(spec);
-        return Ok(PtySandboxLaunch {
-            backend: SandboxBackend::None,
+        return Err(format!(
+            "sandbox backend is unavailable on {} (fail-closed; request explicit escalated execution to run outside the sandbox)",
+            std::env::consts::OS
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let capabilities = SandboxCapabilities::detect();
+        let resolved_spec = canonicalize_spec(spec)?;
+        let backend = resolve_backend(spec.backend, &capabilities)?;
+        let helper = helper_exe_path().ok_or_else(|| {
+            "Linux sandbox helper is not configured (fail-closed; refusing unsandboxed PTY launch)"
+                .to_owned()
+        })?;
+        if helper.as_os_str().is_empty() {
+            return Err("Linux sandbox helper path is empty".into());
+        }
+        let child_env = linux::env::ChildEnv::from_pairs(env)?.into_pairs();
+        let mut inner_spec = resolved_spec.clone();
+        inner_spec.backend = backend;
+        let request = SandboxRequest {
+            spec: inner_spec,
             argv: argv.to_vec(),
-            payload_path: None,
-        });
-    }
+            env: child_env,
+        };
+        let wrapper_env = linux::env::WrapperEnv::minimal().into_pairs();
 
-    let capabilities = SandboxCapabilities::detect();
-    let resolved_spec = canonicalize_spec(spec)?;
-    let backend = resolve_backend(spec.backend, &capabilities)?;
-    if backend == SandboxBackend::ProcessHardening {
-        warn_spec_unenforced(spec);
-    }
-    log::debug!(
-        target: "qaqh_sandbox",
-        "{}",
-        serde_json::json!({
-            "event": "sandbox_pty_backend_selected",
-            "requested": spec.backend,
-            "resolved": backend,
-            "network": spec.network,
-            "writable_roots": resolved_spec.writable_roots,
-        })
-    );
+        log::debug!(
+            target: "qaqh_sandbox",
+            "{}",
+            serde_json::json!({
+                "event": "sandbox_pty_backend_selected",
+                "requested": spec.backend,
+                "resolved": backend,
+                "network": spec.network,
+                "writable_roots": resolved_spec.writable_roots,
+            })
+        );
 
-    match backend {
-        SandboxBackend::LinuxLandlockSeccomp => {
-            let Some(helper) = std::env::var_os(HELPER_ENV) else {
-                if spec.backend == SandboxBackend::Auto {
-                    return Ok(PtySandboxLaunch {
-                        backend: SandboxBackend::None,
-                        argv: argv.to_vec(),
-                        payload_path: None,
-                    });
+        match backend {
+            SandboxBackend::LinuxLandlockSeccomp => {
+                let payload_path = linux::payload::write_pty_payload(&request)?;
+                Ok(PtySandboxLaunch {
+                    backend,
+                    argv: vec![
+                        helper.to_string_lossy().into_owned(),
+                        HELPER_PTY_SUBCOMMAND.to_string(),
+                        payload_path.to_string_lossy().into_owned(),
+                    ],
+                    payload_path: Some(payload_path),
+                    wrapper_env: Some(wrapper_env),
+                })
+            }
+            SandboxBackend::LinuxBubblewrap => {
+                let payload_path = linux::payload::write_pty_payload(&request)?;
+                match linux::bwrap::build_bwrap_argv(
+                    &resolved_spec,
+                    &helper,
+                    cwd,
+                    Some(&payload_path),
+                ) {
+                    Ok((bwrap_exe, mut bwrap_args)) => {
+                        let mut full_argv = Vec::with_capacity(bwrap_args.len() + 1);
+                        full_argv.push(bwrap_exe.to_string_lossy().into_owned());
+                        full_argv.append(&mut bwrap_args);
+                        Ok(PtySandboxLaunch {
+                            backend,
+                            argv: full_argv,
+                            payload_path: Some(payload_path),
+                            wrapper_env: Some(wrapper_env),
+                        })
+                    }
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&payload_path);
+                        Err(error)
+                    }
                 }
-                return Err("Landlock/seccomp helper is not configured".into());
-            };
-            if helper.is_empty() {
-                return Err("Landlock/seccomp helper path is empty".into());
             }
-            let request = SandboxRequest {
-                spec: resolved_spec,
-                argv: argv.to_vec(),
-            };
-            let payload_path = write_pty_payload(&request)?;
-            Ok(PtySandboxLaunch {
-                backend,
-                argv: vec![
-                    helper.to_string_lossy().into_owned(),
-                    HELPER_PTY_SUBCOMMAND.to_string(),
-                    payload_path.to_string_lossy().into_owned(),
-                ],
-                payload_path: Some(payload_path),
-            })
+            SandboxBackend::ProcessHardening | SandboxBackend::None => Err(format!(
+                "no enforcing Linux sandbox backend available (fail-closed): {}",
+                capabilities.detail
+            )),
+            SandboxBackend::WindowsProcessContainer => {
+                Err("Windows ProcessContainer backend is only available on Windows".into())
+            }
+            SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
         }
-        SandboxBackend::LinuxBubblewrap => {
-            let mut bwrap_argv: Vec<String> = vec![
-                "bwrap".into(),
-                "--die-with-parent".into(),
-                "--unshare-all".into(),
-            ];
-            if spec.network == NetworkPolicy::Allow {
-                bwrap_argv.push("--share-net".into());
-            }
-            bwrap_argv.extend(["--ro-bind".into(), "/".into(), "/".into()]);
-            for root in &resolved_spec.writable_roots {
-                let root = root.to_string_lossy().into_owned();
-                bwrap_argv.extend(["--bind".into(), root.clone(), root]);
-            }
-            bwrap_argv.extend([
-                "--dev".into(),
-                "/dev".into(),
-                "--proc".into(),
-                "/proc".into(),
-            ]);
-            if let Some(cwd) = cwd {
-                bwrap_argv.extend(["--chdir".into(), cwd.to_string()]);
-            }
-            bwrap_argv.push("--".into());
-            bwrap_argv.extend(argv.iter().cloned());
-            Ok(PtySandboxLaunch {
-                backend,
-                argv: bwrap_argv,
-                payload_path: None,
-            })
-        }
-        SandboxBackend::ProcessHardening | SandboxBackend::None => Ok(PtySandboxLaunch {
-            backend,
-            argv: argv.to_vec(),
-            payload_path: None,
-        }),
-        SandboxBackend::WindowsProcessContainer => {
-            Err("Windows ProcessContainer backend is only available on Windows".into())
-        }
-        SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
     }
 }
 
-#[cfg(all(feature = "host", not(windows)))]
+#[cfg(all(feature = "host", not(any(windows, target_os = "linux"))))]
 fn warn_spec_unenforced(spec: &SandboxSpec) {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_ok() {
@@ -476,35 +489,6 @@ fn resolve_backend(
         }
         other => Ok(other),
     }
-}
-
-#[cfg(all(feature = "host", not(windows)))]
-fn configure_bubblewrap(
-    command: &mut Command,
-    argv: &[String],
-    cwd: Option<&str>,
-    spec: &SandboxSpec,
-) -> Result<(), String> {
-    if argv.is_empty() {
-        return Err("bubblewrap target argv is empty".into());
-    }
-    let mut bwrap = Command::new("bwrap");
-    bwrap.args(["--die-with-parent", "--unshare-all"]);
-    if spec.network == NetworkPolicy::Allow {
-        bwrap.arg("--share-net");
-    }
-    bwrap.args(["--ro-bind", "/", "/"]);
-    for root in &spec.writable_roots {
-        let root = root.to_string_lossy();
-        bwrap.arg("--bind").arg(root.as_ref()).arg(root.as_ref());
-    }
-    bwrap.args(["--dev", "/dev", "--proc", "/proc"]);
-    if let Some(cwd) = cwd {
-        bwrap.arg("--chdir").arg(cwd);
-    }
-    bwrap.arg("--").args(argv);
-    *command = bwrap;
-    Ok(())
 }
 
 #[cfg(feature = "host")]
@@ -624,12 +608,60 @@ pub fn redact_text(text: &str, secrets: &[String]) -> String {
 }
 
 #[cfg(feature = "host")]
+pub fn probe_network_main(unix_sock_path: Option<&str>) -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut denied_details = Vec::new();
+        match std::net::TcpStream::connect("127.0.0.1:9") {
+            Ok(_) => {
+                eprintln!("network unexpectedly allowed: ipv4");
+                return 2;
+            }
+            Err(error) => denied_details.push(format!("ipv4={error}")),
+        }
+        match std::net::TcpStream::connect("[::1]:9") {
+            Ok(_) => {
+                eprintln!("network unexpectedly allowed: ipv6");
+                return 2;
+            }
+            Err(error) => denied_details.push(format!("ipv6={error}")),
+        }
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        if fd >= 0 {
+            unsafe { libc::close(fd) };
+            if let Some(sock) = unix_sock_path {
+                if std::os::unix::net::UnixStream::connect(sock).is_ok() {
+                    eprintln!("network unexpectedly allowed: af_unix_connect");
+                    return 2;
+                }
+            }
+            eprintln!("network unexpectedly allowed: af_unix_socket");
+            return 2;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EPERM) {
+            eprintln!("af_unix socket failed with unexpected errno: {err}");
+            return 2;
+        }
+        denied_details.push(format!("af_unix={err}"));
+        eprintln!("network denied: {}", denied_details.join(", "));
+        23
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = unix_sock_path;
+        eprintln!("qaqh-sandbox: network probe is Linux-only");
+        1
+    }
+}
+
+#[cfg(feature = "host")]
 pub fn helper_main() -> i32 {
     #[cfg(target_os = "linux")]
     {
         let mut args = std::env::args().skip(1);
-        if args.next().as_deref() == Some(HELPER_PTY_SUBCOMMAND) {
-            return match args.next() {
+        match args.next().as_deref() {
+            Some(HELPER_PTY_SUBCOMMAND) => match args.next() {
                 Some(payload_path) => match linux::run_helper_pty(&payload_path) {
                     Ok(()) => 0,
                     Err(error) => {
@@ -639,15 +671,26 @@ pub fn helper_main() -> i32 {
                 },
                 None => {
                     eprintln!("qaqh-sandbox: {HELPER_PTY_SUBCOMMAND} requires a payload path");
+                    2
+                }
+            },
+            Some(HELPER_SUBCOMMAND) => match linux::run_helper() {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("qaqh-sandbox: {error}");
                     1
                 }
-            };
-        }
-        match linux::run_helper() {
-            Ok(()) => 0,
-            Err(error) => {
-                eprintln!("qaqh-sandbox: {error}");
-                1
+            },
+            Some(HELPER_PROBE_NETWORK_SUBCOMMAND) => {
+                probe_network_main(args.next().as_deref())
+            }
+            Some(unknown) => {
+                eprintln!("qaqh-sandbox: unknown helper subcommand: {unknown}");
+                2
+            }
+            None => {
+                eprintln!("qaqh-sandbox: missing helper subcommand");
+                2
             }
         }
     }
@@ -669,7 +712,7 @@ pub struct SandboxSupport {
 pub fn support() -> SandboxSupport {
     SandboxSupport {
         capabilities: SandboxCapabilities::detect(),
-        helper_path: std::env::var_os(HELPER_ENV).map(PathBuf::from),
+        helper_path: helper_exe_path(),
     }
 }
 

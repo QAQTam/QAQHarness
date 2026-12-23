@@ -13,7 +13,9 @@ mod tui;
 pub fn run() {
     if matches!(
         std::env::args().nth(1).as_deref(),
-        Some(qaqh_sandbox::HELPER_SUBCOMMAND) | Some(qaqh_sandbox::HELPER_PTY_SUBCOMMAND)
+        Some(qaqh_sandbox::HELPER_SUBCOMMAND)
+            | Some(qaqh_sandbox::HELPER_PTY_SUBCOMMAND)
+            | Some(qaqh_sandbox::HELPER_PROBE_NETWORK_SUBCOMMAND)
     ) {
         std::process::exit(qaqh_sandbox::helper_main());
     }

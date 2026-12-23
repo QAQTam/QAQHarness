@@ -144,26 +144,29 @@ impl ExecCommandTool {
         // `prepare_pty_launch` is only consulted for disabled/escalated or
         // non-Windows sessions and its error is returned as-is (no auto-retry).
         let windows_mxc_pipes = cfg!(windows) && effective_sandbox.enabled;
-        let mut payload_path = None;
-        let host_argv = if windows_mxc_pipes {
-            argv.clone()
-        } else {
-            let launch =
-                qaqh_sandbox::prepare_pty_launch(&argv, cwd.as_deref(), &effective_sandbox)
-                    .map_err(|message| {
-                        ToolExecutionError::from(ToolError::new(ToolErrorKind::Execution, message))
-                    })?;
-            payload_path = launch.payload_path;
-            launch.argv
-        };
-        let mut env = crate::process::exec::direct::minimal_child_env();
-        if !windows_mxc_pipes && !env.iter().any(|(key, _)| key == "TERM") {
-            env.push(("TERM".into(), "xterm-256color".into()));
+        let mut child_env = crate::process::exec::direct::minimal_child_env();
+        if !windows_mxc_pipes && !child_env.iter().any(|(key, _)| key == "TERM") {
+            child_env.push(("TERM".into(), "xterm-256color".into()));
         }
+        child_env.extend(crate::process::exec::env_overlay::snapshot());
+        child_env.extend(crate::process::exec::direct::forced_child_env());
 
-        env.extend(crate::process::exec::env_overlay::snapshot());
-
-        env.extend(crate::process::exec::direct::forced_child_env());
+        let mut payload_path = None;
+        let (host_argv, env) = if windows_mxc_pipes {
+            (argv.clone(), child_env)
+        } else {
+            let launch = qaqh_sandbox::prepare_pty_launch(
+                &argv,
+                cwd.as_deref(),
+                &child_env,
+                &effective_sandbox,
+            )
+            .map_err(|message| {
+                ToolExecutionError::from(ToolError::new(ToolErrorKind::Execution, message))
+            })?;
+            payload_path = launch.payload_path;
+            (launch.argv, launch.wrapper_env.unwrap_or(child_env))
+        };
         let host = context.exec_host.as_ref().ok_or_else(|| {
             ToolExecutionError::from(ToolError::new(
                 ToolErrorKind::Unavailable,

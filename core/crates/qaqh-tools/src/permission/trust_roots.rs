@@ -31,6 +31,7 @@ pub(crate) fn self_administration_paths() -> Vec<PathBuf> {
             .join("security")
             .join("workspace-hook-trust-v1.json"),
         qaqh_config::platform::sessions_dir(),
+        data_dir.join("workspace").join("sessions"),
         data_dir.join("hooks"),
         data_dir.join("siwc"),
         data_dir.join("deepseek-account.json"),

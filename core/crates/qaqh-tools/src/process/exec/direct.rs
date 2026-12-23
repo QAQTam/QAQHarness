@@ -128,46 +128,67 @@ fn direct_exec_inner(
         backend: qaqh_sandbox::SandboxBackend::None,
         request: None,
         sbx_policy_json: None,
+        wrapper_env: None,
+    };
+    #[cfg(not(windows))]
+    let child_env = {
+        let mut pairs = minimal_child_env();
+        pairs.extend(crate::process::exec::env_overlay::snapshot());
+        if let Some(env) = env {
+            pairs.extend(env.iter().cloned());
+        }
+        pairs.extend(forced_child_env());
+        pairs
     };
     #[cfg(not(windows))]
     let sandbox_launch = match sandbox {
-        Some(spec) => match qaqh_sandbox::wrap_command(&mut cmd, argv, cwd, spec) {
+        Some(spec) => match qaqh_sandbox::wrap_command(&mut cmd, argv, cwd, &child_env, spec) {
             Ok(launch) => launch,
             Err(error) => {
-                return Ok(ExecOutput {
-                    status: "completed".to_string(),
-                    command: display_name,
-                    exit_code: Some(-1),
-                    output: format!("SANDBOX PREPARE FAILED: {error}"),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    timed_out: false,
-                    cancelled: false,
-                    process_id: None,
-                    output_omitted_bytes: 0,
-                    protocol_dropped_bytes: 0,
-                });
+                let code = if error.contains("unavailable") || error.contains("not found") {
+                    "sandbox_unavailable"
+                } else {
+                    "sandbox_policy_rejected"
+                };
+                return Err(crate::file::file_mutate::mutation_error_with_retryable(
+                    code,
+                    error.clone(),
+                    Some(false),
+                    Some("The command was not run outside the sandbox. Fix the sandbox backend/policy/environment issue, or request explicit escalated execution."),
+                    serde_json::json!({
+                        "sandbox": {"stage": "prepare", "code": code, "message": error}
+                    }),
+                ));
             }
         },
         None => qaqh_sandbox::SandboxLaunch {
             backend: qaqh_sandbox::SandboxBackend::None,
             request: None,
             sbx_policy_json: None,
+            wrapper_env: None,
         },
     };
     let sandbox_backend = sandbox_launch.backend;
     let sandbox_request = sandbox_launch.request;
 
     cmd.env_clear();
-    cmd.envs(minimal_child_env());
-
-    cmd.envs(crate::process::exec::env_overlay::snapshot());
-    if let Some(env) = env {
-        cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    if let Some(wrapper_env) = sandbox_launch.wrapper_env {
+        // B3: outer wrapper (`bwrap` / `qaqh-sandbox-exec`) gets ONLY the fixed
+        // minimal whitelist; caller env travels inside `sandbox_request`.
+        cmd.envs(wrapper_env);
+    } else {
+        #[cfg(not(windows))]
+        cmd.envs(child_env);
+        #[cfg(windows)]
+        {
+            cmd.envs(minimal_child_env());
+            cmd.envs(crate::process::exec::env_overlay::snapshot());
+            if let Some(env) = env {
+                cmd.envs(env.iter().map(|(k, v)| (k, v)));
+            }
+            cmd.envs(forced_child_env().iter().map(|(k, v)| (k, v)));
+        }
     }
-
-    cmd.envs(forced_child_env().iter().map(|(k, v)| (k, v)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

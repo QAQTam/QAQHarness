@@ -41,13 +41,32 @@ pub(crate) fn pty_exec(
         // ConPTY for an enabled sandbox spec.
         return Err(windows_sandbox_tty_error(&display_name));
     }
-    let launch = match qaqh_sandbox::prepare_pty_launch(argv, cwd, spec) {
+    let mut child_env = super::direct::minimal_child_env();
+    if !child_env.iter().any(|(key, _)| key == "TERM") {
+        child_env.push(("TERM".to_string(), "xterm-256color".to_string()));
+    }
+    child_env.extend(crate::process::exec::env_overlay::snapshot());
+    if let Some(env) = env {
+        child_env.extend(env.iter().cloned());
+    }
+    child_env.extend(super::direct::forced_child_env());
+
+    let launch = match qaqh_sandbox::prepare_pty_launch(argv, cwd, &child_env, spec) {
         Ok(launch) => launch,
         Err(error) => {
-
-            return Ok(failure_output(
-                &display_name,
-                &format!("SANDBOX PREPARE FAILED: {error}"),
+            let code = if error.contains("unavailable") || error.contains("not found") {
+                "sandbox_unavailable"
+            } else {
+                "sandbox_policy_rejected"
+            };
+            return Err(crate::file::file_mutate::mutation_error_with_retryable(
+                code,
+                error.clone(),
+                Some(false),
+                Some("The command was not run outside the sandbox. Fix the sandbox backend/policy/environment issue, or request explicit escalated execution."),
+                serde_json::json!({
+                    "sandbox": {"stage": "prepare", "code": code, "message": error}
+                }),
             ));
         }
     };
@@ -56,18 +75,8 @@ pub(crate) fn pty_exec(
 
     let mut session_spec = crate::pty::SessionSpec::new(launch.argv);
     session_spec.cols = 160;
-    let mut env_pairs = super::direct::minimal_child_env();
-    if !env_pairs.iter().any(|(key, _)| key == "TERM") {
-        env_pairs.push(("TERM".to_string(), "xterm-256color".to_string()));
-    }
-
-    env_pairs.extend(crate::process::exec::env_overlay::snapshot());
-    if let Some(env) = env {
-        env_pairs.extend(env.iter().cloned());
-    }
-
-    env_pairs.extend(super::direct::forced_child_env());
-    session_spec.env = env_pairs;
+    // B3: outer PTY wrapper gets ONLY the fixed minimal whitelist when present.
+    session_spec.env = launch.wrapper_env.unwrap_or(child_env);
     session_spec.cwd = cwd.map(std::path::PathBuf::from);
 
     let session = match crate::pty::spawn_pty(&session_spec) {

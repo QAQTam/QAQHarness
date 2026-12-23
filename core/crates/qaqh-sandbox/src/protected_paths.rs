@@ -75,6 +75,8 @@ pub enum CredentialBase {
     UserProfile,
     AppData,
     LocalAppData,
+    Home,
+    XdgConfig,
 }
 
 /// A credential/secret directory that must be explicitly denied when reachable.
@@ -85,9 +87,10 @@ pub struct CredentialProtected {
 }
 
 /// Credential and browser-profile directories. Never granted read-only or
-/// read-write by QAQH; existing targets go to MXC `denied_paths` so they also
-/// override the implicit `ALL_APPLICATION_PACKAGES` baseline reads.
+/// read-write by QAQH; existing targets are explicitly denied on both Windows
+/// MXC and Linux bwrap when reachable.
 pub const CREDENTIAL_PROTECTED: &[CredentialProtected] = &[
+    // Windows entries
     CredentialProtected {
         base: CredentialBase::UserProfile,
         relative: &[".ssh"],
@@ -144,6 +147,63 @@ pub const CREDENTIAL_PROTECTED: &[CredentialProtected] = &[
         base: CredentialBase::LocalAppData,
         relative: &["BraveSoftware", "Brave-Browser", "User Data"],
     },
+    // Unix / Linux entries (single source, consumed by bwrap overlay protection)
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".ssh"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".aws"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".kube"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".docker"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".gnupg"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".azure"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".netrc"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".git-credentials"],
+    },
+    CredentialProtected {
+        base: CredentialBase::Home,
+        relative: &[".mozilla", "firefox"],
+    },
+    CredentialProtected {
+        base: CredentialBase::XdgConfig,
+        relative: &["qaqh"],
+    },
+    CredentialProtected {
+        base: CredentialBase::XdgConfig,
+        relative: &["gcloud"],
+    },
+    CredentialProtected {
+        base: CredentialBase::XdgConfig,
+        relative: &["google-chrome"],
+    },
+    CredentialProtected {
+        base: CredentialBase::XdgConfig,
+        relative: &["chromium"],
+    },
+    CredentialProtected {
+        base: CredentialBase::XdgConfig,
+        relative: &["BraveSoftware", "Brave-Browser"],
+    },
 ];
 
 /// Platform base directories used to expand [`CREDENTIAL_PROTECTED`].
@@ -152,6 +212,8 @@ pub struct CredentialBases {
     pub user_profile: Option<VerifiedAbsPath>,
     pub app_data: Option<VerifiedAbsPath>,
     pub local_app_data: Option<VerifiedAbsPath>,
+    pub home: Option<VerifiedAbsPath>,
+    pub xdg_config: Option<VerifiedAbsPath>,
 }
 
 /// Failure while deriving protected paths from the cross-platform manifest.
@@ -197,6 +259,31 @@ impl CredentialBases {
             user_profile: Some(read("USERPROFILE")?),
             app_data: Some(read("APPDATA")?),
             local_app_data: Some(read("LOCALAPPDATA")?),
+            home: None,
+            xdg_config: None,
+        })
+    }
+
+    /// Resolve the Unix credential bases from the host process environment.
+    #[cfg(unix)]
+    pub fn from_unix_environment() -> Result<Self, ProtectedPathError> {
+        let home_raw = std::env::var("HOME")
+            .map_err(|_| ProtectedPathError::MissingEnvironment("HOME"))?;
+        let home = VerifiedAbsPath::parse_unix(&home_raw)
+            .map_err(|error| ProtectedPathError::InvalidBase("HOME", error))?;
+        let xdg_config = match std::env::var("XDG_CONFIG_HOME") {
+            Ok(raw) if !raw.is_empty() => VerifiedAbsPath::parse_unix(&raw)
+                .map_err(|error| ProtectedPathError::InvalidBase("XDG_CONFIG_HOME", error))?,
+            _ => home
+                .join_component(".config")
+                .map_err(|error| ProtectedPathError::InvalidJoin(".config", error))?,
+        };
+        Ok(Self {
+            user_profile: None,
+            app_data: None,
+            local_app_data: None,
+            home: Some(home),
+            xdg_config: Some(xdg_config),
         })
     }
 
@@ -205,6 +292,8 @@ impl CredentialBases {
             CredentialBase::UserProfile => self.user_profile.as_ref(),
             CredentialBase::AppData => self.app_data.as_ref(),
             CredentialBase::LocalAppData => self.local_app_data.as_ref(),
+            CredentialBase::Home => self.home.as_ref(),
+            CredentialBase::XdgConfig => self.xdg_config.as_ref(),
         }
     }
 

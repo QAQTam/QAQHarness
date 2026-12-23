@@ -185,13 +185,10 @@ pub fn effective_exec_backend(spec: &SandboxSpec) -> Option<SandboxBackend> {
     {
         let capabilities = crate::SandboxCapabilities::detect();
         match crate::resolve_backend(spec.backend, &capabilities) {
-            Ok(SandboxBackend::LinuxBubblewrap) => Some(SandboxBackend::LinuxBubblewrap),
-            Ok(SandboxBackend::LinuxLandlockSeccomp) => {
-                match std::env::var_os(crate::HELPER_ENV) {
-                    Some(helper) if !helper.is_empty() => Some(SandboxBackend::LinuxLandlockSeccomp),
-                    _ => None,
-                }
-            }
+            Ok(SandboxBackend::LinuxBubblewrap) => crate::helper_exe_path()
+                .map(|_| SandboxBackend::LinuxBubblewrap),
+            Ok(SandboxBackend::LinuxLandlockSeccomp) => crate::helper_exe_path()
+                .map(|_| SandboxBackend::LinuxLandlockSeccomp),
             _ => None,
         }
     }
@@ -266,6 +263,43 @@ pub(crate) fn settle_mxc_run(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let issue = outcome == SandboxPreflightState::Completed
         && backend == SandboxBackend::WindowsProcessContainer
+        && verdict.write_verified
+        && verdict.read_verified;
+    state.current = if issue {
+        Some(EnforcementProof {
+            backend,
+            run_id: run_id.to_owned(),
+            generation: state.generation,
+            write_verified: verdict.write_verified,
+            read_verified: verdict.read_verified,
+            network_verified: verdict.network_verified,
+            issued_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0),
+        })
+    } else {
+        None
+    };
+}
+
+/// 由 Linux preflight 在行为探针跑完后调用。只有 Completed、后端为真实
+/// Linux 沙箱后端且写/读正负对照全部通过才签发；network 维度如实记录。
+#[cfg(target_os = "linux")]
+pub(crate) fn settle_linux_run(
+    run_id: &str,
+    outcome: SandboxPreflightState,
+    backend: SandboxBackend,
+    verdict: ProbeVerdict,
+) {
+    let mut state = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let issue = outcome == SandboxPreflightState::Completed
+        && matches!(
+            backend,
+            SandboxBackend::LinuxBubblewrap | SandboxBackend::LinuxLandlockSeccomp
+        )
         && verdict.write_verified
         && verdict.read_verified;
     state.current = if issue {

@@ -34,35 +34,7 @@ fn initial_steps() -> Vec<SandboxPreflightStep> {
     }
     #[cfg(target_os = "linux")]
     {
-        return vec![
-            SandboxPreflightStep {
-                id: "bubblewrap".into(),
-                label: "Bubblewrap 命名空间沙箱探针".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待检测 bwrap 与非特权用户命名空间".into(),
-                remediation: None,
-                required: false,
-                duration_ms: None,
-            },
-            SandboxPreflightStep {
-                id: "landlock_lsm".into(),
-                label: "Landlock LSM 文件系统隔离".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待检测内核 Landlock LSM 支持".into(),
-                remediation: None,
-                required: false,
-                duration_ms: None,
-            },
-            SandboxPreflightStep {
-                id: "seccomp_bpf".into(),
-                label: "Seccomp-BPF 系统调用与网络过滤".into(),
-                status: SandboxPreflightStepStatus::Pending,
-                detail: "等待检测内核 Seccomp 过滤器支持".into(),
-                remediation: None,
-                required: false,
-                duration_ms: None,
-            },
-        ];
+        return crate::linux::preflight::initial_steps();
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -361,6 +333,44 @@ pub(crate) fn finish_mxc_run(
     guard.finished_at_ms = Some(now_ms());
     CACHED_WRITE_ISOLATION.store(if verified { 2 } else { 1 }, Ordering::Release);
     crate::enforcement::settle_mxc_run(run_id, guard.state, guard.effective_backend, verdict);
+}
+
+/// Linux 行为探针结束后的唯一收口：更新报告/缓存并按真实维度签发证明。
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_linux_run(
+    run_id: &str,
+    backend: SandboxBackend,
+    verdict: crate::enforcement::ProbeVerdict,
+) {
+    let verified = verdict.write_verified
+        && verdict.read_verified
+        && matches!(
+            backend,
+            SandboxBackend::LinuxBubblewrap | SandboxBackend::LinuxLandlockSeccomp
+        );
+    let mut guard = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.run_id != run_id {
+        return;
+    }
+    guard.state = if verified {
+        SandboxPreflightState::Completed
+    } else {
+        SandboxPreflightState::Failed
+    };
+    guard.effective_backend = if verified {
+        backend
+    } else {
+        SandboxBackend::None
+    };
+    guard.filesystem_write_enforced = verified;
+    guard.network_isolation_enforced = verified && verdict.network_verified;
+    guard.progress_percent = 100;
+    guard.current_step_id = None;
+    guard.finished_at_ms = Some(now_ms());
+    CACHED_WRITE_ISOLATION.store(if verified { 2 } else { 1 }, Ordering::Release);
+    crate::enforcement::settle_linux_run(run_id, guard.state, guard.effective_backend, verdict);
 }
 
 /// 运行期真实后端错误 / 安全类 warning 后撤销证明，并把报告降级为 Failed。

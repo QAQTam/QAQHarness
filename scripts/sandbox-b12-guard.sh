@@ -83,4 +83,16 @@ if banned="$(find core/crates/qaqh-sandbox/src -name '*.rs' \
   fail "banned MXC toggle or fail-open construct in qaqh-sandbox production code"
 fi
 
-printf 'sandbox-b12-guard: OK (MXC pin, sealed SDK facade, no legacy Windows backend, no fail-open/banned toggles)\n'
+# 6. Linux B3/B4/B12 static guards: no bare "bwrap", no --ro-bind / /, no set_var in lib.rs.
+if bare_bwrap="$(find core/crates/qaqh-sandbox/src -name '*.rs' \
+    ! -path '*/tests/*' ! -name 'tests.rs' ! -name '*_tests.rs' -print0 \
+  | xargs -0 grep -nE 'Command::new\("bwrap"\)|"bwrap"\.into\(\)|"--ro-bind",[[:space:]]*"/",[[:space:]]*"/"|"--ro-bind"\.into\(\),[[:space:]]*"/"\.into\(\)' \
+  || true)" && [ -n "$bare_bwrap" ]; then
+  printf '%s\n' "$bare_bwrap" >&2
+  fail "bare bwrap invocation or full-root --ro-bind / / found in qaqh-sandbox production code"
+fi
+if grep -nE 'std::env::set_var\(' core/crates/qaqh-sandbox/src/lib.rs >/dev/null 2>&1; then
+  fail "std::env::set_var must not be used in qaqh-sandbox/src/lib.rs (use OnceLock set_helper_path)"
+fi
+
+printf 'sandbox-b12-guard: OK (MXC pin, sealed SDK facade, no legacy Windows backend, Linux bwrap/env guards, no fail-open/banned toggles)\n'

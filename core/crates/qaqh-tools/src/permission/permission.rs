@@ -1059,13 +1059,21 @@ mod tests {
             qaqh_config::platform::sessions_dir()
                 .join("abc")
                 .join("meta.json"),
-            data.join("token_stats.jsonl"),
+            data.join("workspace")
+                .join("sessions")
+                .join("abc")
+                .join("trusted_folders.json"),
         ] {
             assert!(
-                !is_self_administration_path(&path),
-                "{path:?} must not be treated as self-configuration"
+                is_self_administration_path(&path),
+                "{path:?} must be protected as session/trust data"
             );
         }
+
+        assert!(
+            !is_self_administration_path(&data.join("token_stats.jsonl")),
+            "token_stats.jsonl must not be treated as self-configuration"
+        );
 
         for path in [
             std::path::Path::new("C:/elsewhere/config.toml"),

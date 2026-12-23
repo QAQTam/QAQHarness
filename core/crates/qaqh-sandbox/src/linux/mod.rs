@@ -1,3 +1,7 @@
+pub(crate) mod bwrap;
+pub(crate) mod env;
+pub(crate) mod payload;
+pub(crate) mod preflight;
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -13,7 +17,8 @@ use seccompiler::{
     TargetArch,
 };
 
-use crate::{NetworkPolicy, protocol::SandboxRequest};
+use crate::protected_paths::TOP_LEVEL_PROTECTED;
+use crate::{NetworkPolicy, SandboxBackend, protocol::SandboxRequest};
 
 #[derive(Debug)]
 pub enum SandboxError {
@@ -52,6 +57,36 @@ impl From<serde_json::Error> for SandboxError {
     }
 }
 
+/// Query the running kernel's Landlock ABI version (0 if unavailable).
+pub(crate) fn detected_landlock_abi() -> i32 {
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    if ret >= 1 {
+        ret.min(i32::MAX as libc::c_long) as i32
+    } else {
+        0
+    }
+}
+
+fn select_landlock_abi(kernel_abi: i32) -> Option<ABI> {
+    match kernel_abi {
+        i32::MIN..=3 => None,
+        4 => Some(ABI::V4),
+        5 => Some(ABI::V5),
+        6 => Some(ABI::V6),
+        7 => Some(ABI::V7),
+        8 => Some(ABI::V8),
+        _ => Some(ABI::V9),
+    }
+}
+
 pub(crate) fn run_helper() -> Result<(), SandboxError> {
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input)?;
@@ -59,15 +94,16 @@ pub(crate) fn run_helper() -> Result<(), SandboxError> {
     validate_request(&request)?;
     apply_request(&request)?;
     redirect_stdin_to_dev_null()?;
+    apply_child_env(&request.env)?;
     exec_target(&request.argv)
 }
 
 pub(crate) fn run_helper_pty(payload_path: &str) -> Result<(), SandboxError> {
-    let input = std::fs::read(payload_path)?;
-    let _ = std::fs::remove_file(payload_path);
+    let input = payload::read_and_unlink_pty_payload(payload_path)?;
     let request: SandboxRequest = serde_json::from_slice(&input)?;
     validate_request(&request)?;
     apply_request(&request)?;
+    apply_child_env(&request.env)?;
     exec_target(&request.argv)
 }
 
@@ -94,17 +130,14 @@ fn set_resource_limits(request: &SandboxRequest) -> Result<(), SandboxError> {
         rlim_cur: 0,
         rlim_max: 0,
     };
-
     if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &core) } != 0 {
         return Err(SandboxError::Io(std::io::Error::last_os_error()));
     }
-
     if let Some(max_open_files) = request.spec.max_open_files {
         let nofile = libc::rlimit {
             rlim_cur: max_open_files,
             rlim_max: max_open_files,
         };
-
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &nofile) } != 0 {
             return Err(SandboxError::Io(std::io::Error::last_os_error()));
         }
@@ -112,8 +145,44 @@ fn set_resource_limits(request: &SandboxRequest) -> Result<(), SandboxError> {
     Ok(())
 }
 
+fn ensure_landlock_only_safe(request: &SandboxRequest) -> Result<(), SandboxError> {
+    if request.spec.backend != SandboxBackend::LinuxLandlockSeccomp {
+        return Ok(());
+    }
+    if !request.spec.deny_write_paths.is_empty() {
+        return Err(SandboxError::Unsupported(
+            "Landlock-only backend cannot enforce deny_write_paths; bubblewrap is required".into(),
+        ));
+    }
+    for root in &request.spec.writable_roots {
+        for entry in TOP_LEVEL_PROTECTED {
+            let candidate = root.join(entry.name);
+            if std::fs::symlink_metadata(&candidate).is_ok() {
+                return Err(SandboxError::Unsupported(format!(
+                    "Landlock-only backend cannot protect existing {} inside writable root; bubblewrap is required",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn apply_landlock(request: &SandboxRequest) -> Result<(), SandboxError> {
-    let abi = ABI::V4;
+    ensure_landlock_only_safe(request)?;
+
+    let kernel_abi = detected_landlock_abi();
+    let Some(abi) = select_landlock_abi(kernel_abi) else {
+        if request.spec.backend == SandboxBackend::LinuxBubblewrap {
+            // Under bwrap, namespaces + read-only mounts + seccomp remain enforced
+            // on kernels without Landlock ABI >= 4.
+            return Ok(());
+        }
+        return Err(SandboxError::Landlock(format!(
+            "Landlock ABI >= 4 is required (detected ABI {kernel_abi})"
+        )));
+    };
+
     let fs_access = AccessFs::from_write(abi);
     let net_access = AccessNet::from_all(abi);
 
@@ -137,6 +206,23 @@ fn apply_landlock(request: &SandboxRequest) -> Result<(), SandboxError> {
             .add_rule(PathBeneath::new(path, fs_access))
             .map_err(|error| SandboxError::Landlock(error.to_string()))?;
     }
+    for file in &request.spec.writable_files {
+        let path = PathFd::new(file)
+            .map_err(|error| SandboxError::Landlock(format!("{}: {error}", file.display())))?;
+        let file_write = fs_access & AccessFs::from_file(abi);
+        created = created
+            .add_rule(PathBeneath::new(path, file_write))
+            .map_err(|error| SandboxError::Landlock(error.to_string()))?;
+    }
+    // Under bwrap, shells/tools routinely open `/dev/null` for redirection.
+    if request.spec.backend == SandboxBackend::LinuxBubblewrap {
+        if let Ok(dev_null) = PathFd::new("/dev/null") {
+            let file_write = fs_access & AccessFs::from_file(abi);
+            created = created
+                .add_rule(PathBeneath::new(dev_null, file_write))
+                .map_err(|error| SandboxError::Landlock(error.to_string()))?;
+        }
+    }
 
     let status = created
         .restrict_self()
@@ -157,8 +243,36 @@ fn apply_seccomp(request: &SandboxRequest) -> Result<(), SandboxError> {
         rules.insert(syscall, Vec::new());
     }
 
+    // Block legacy TIOCSTI terminal injection ioctl unconditionally.
+    rules.insert(
+        libc::SYS_ioctl,
+        vec![
+            SeccompRule::new(vec![
+                SeccompCondition::new(
+                    1,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Eq,
+                    libc::TIOCSTI as u64,
+                )
+                .map_err(|error| SandboxError::Seccomp(error.to_string()))?,
+            ])
+            .map_err(|error| SandboxError::Seccomp(error.to_string()))?,
+        ],
+    );
+
     if request.spec.network == NetworkPolicy::Deny {
-        let socket_rules = [libc::AF_INET, libc::AF_INET6, libc::AF_PACKET]
+        // Decision 3 (Option A): default-deny network families including AF_UNIX,
+        // AF_NETLINK, AF_VSOCK, AF_ALG, AF_INET, AF_INET6, and AF_PACKET.
+        let denied_domains = [
+            libc::AF_UNIX,
+            libc::AF_INET,
+            libc::AF_INET6,
+            libc::AF_NETLINK,
+            libc::AF_PACKET,
+            libc::AF_VSOCK,
+            libc::AF_ALG,
+        ];
+        let socket_rules = denied_domains
             .into_iter()
             .map(|domain| {
                 SeccompRule::new(vec![
@@ -173,7 +287,8 @@ fn apply_seccomp(request: &SandboxRequest) -> Result<(), SandboxError> {
                 .map_err(|error| SandboxError::Seccomp(error.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        rules.insert(libc::SYS_socket, socket_rules);
+        rules.insert(libc::SYS_socket, socket_rules.clone());
+        rules.insert(libc::SYS_socketpair, socket_rules);
     }
 
     let arch = TargetArch::try_from(std::env::consts::ARCH)
@@ -194,11 +309,17 @@ fn apply_seccomp(request: &SandboxRequest) -> Result<(), SandboxError> {
 fn dangerous_syscalls() -> Vec<i64> {
     vec![
         libc::SYS_bpf,
-        libc::SYS_io_uring_setup,
+        libc::SYS_fsmount,
+        libc::SYS_fsopen,
+        libc::SYS_io_uring_enter,
         libc::SYS_io_uring_register,
+        libc::SYS_io_uring_setup,
         libc::SYS_kexec_load,
+        libc::SYS_keyctl,
         libc::SYS_mount,
+        libc::SYS_move_mount,
         libc::SYS_open_by_handle_at,
+        libc::SYS_open_tree,
         libc::SYS_perf_event_open,
         libc::SYS_pivot_root,
         libc::SYS_process_vm_readv,
@@ -214,9 +335,26 @@ fn dangerous_syscalls() -> Vec<i64> {
 
 fn redirect_stdin_to_dev_null() -> Result<(), SandboxError> {
     let null = std::fs::OpenOptions::new().read(true).open("/dev/null")?;
-
     if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
         return Err(SandboxError::Io(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn apply_child_env(raw_env: &[(String, String)]) -> Result<(), SandboxError> {
+    let child_env = env::ChildEnv::from_pairs(raw_env).map_err(SandboxError::Unsupported)?;
+    let existing_keys: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect();
+    for key in existing_keys {
+        unsafe {
+            std::env::remove_var(&key);
+        }
+    }
+    for (key, value) in child_env.into_pairs() {
+        unsafe {
+            std::env::set_var(&key, &value);
+        }
     }
     Ok(())
 }

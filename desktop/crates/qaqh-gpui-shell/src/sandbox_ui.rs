@@ -174,7 +174,7 @@ fn card_subtitle(report: Option<&SandboxPreflightReportView>) -> String {
             backend_label(report.effective_backend),
             report.platform
         ),
-        None => "检测 MXC ProcessContainer 的读隔离、写隔离、网络隔离与受保护路径边界".to_string(),
+        None => "检测当前平台沙箱的读隔离、写隔离、网络隔离与受保护路径边界".to_string(),
     }
 }
 
@@ -634,10 +634,10 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_describes_mxc_read_write_network_and_protected_paths() {
+    fn subtitle_describes_platform_read_write_network_and_protected_paths() {
         assert_eq!(
             card_subtitle(None),
-            "检测 MXC ProcessContainer 的读隔离、写隔离、网络隔离与受保护路径边界"
+            "检测当前平台沙箱的读隔离、写隔离、网络隔离与受保护路径边界"
         );
         let completed = report(
             SandboxPreflightStateView::Completed,
