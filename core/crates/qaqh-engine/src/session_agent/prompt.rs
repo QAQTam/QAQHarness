@@ -240,14 +240,19 @@ fn desktop_system_prompt(
          3. No compatibility shims for retired generations; delete old code in the same change.\n\
          4. State unverified paths honestly; never claim unverified work.\n",
     );
-    prompt.push_str(
+    let explore_tip = if present("explore") {
+        "Start unfamiliar repos with `explore`; for "
+    } else {
+        "For "
+    };
+    prompt.push_str(&format!(
         "\n[Working loop]\n\
-         1. For broad exploration, issue all independent `glob`/`grep`/`read` calls in parallel in one turn; \
+         1. {explore_tip}broad exploration, issue all independent `glob`/`grep`/`read` calls in parallel in one turn; \
          a single read-only `exec_command` may batch multi-file summaries or stats (use `read` for inspecting individual files, and `grep` with `context` for small edit anchors).\n\
          2. Read unfamiliar core files directly instead of slicing tiny chunks; use `start_line`/`end_line` when you already know the target range.\n\
          3. Plan multi-step work via `todo_write`/`todo_update`.\n\
-         4. Batch independent edits cleanly, then verify with targeted builds or tests.\n",
-    );
+         4. Batch independent edits cleanly, then verify with targeted builds or tests.\n"
+    ));
 
     prompt.push_str(PromptTier::for_model(&spec.provider.model).slot());
 

@@ -14,6 +14,8 @@ use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 use crate::file::apply_patch::ApplyPatchTool;
 use crate::file::copy_range::CopyRangeTool;
 use crate::file::edit::handler::EditTool;
+#[cfg(feature = "explore")]
+use crate::file::explore::ExploreTool;
 use crate::file::file_glob::GlobTool;
 use crate::file::file_mutate::{DeleteTool, WriteTool};
 use crate::file::file_query::ReadTool;
@@ -690,8 +692,64 @@ impl AsyncTool for ReadImageTool {
     }
 }
 
+#[cfg(feature = "explore")]
+impl AsyncTool for ExploreTool {
+    type Args = crate::file::explore::ExploreArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of(
+            "explore",
+            ToolDomain::Search,
+            "Map a directory with AST symbols, imports, and hotspot files (Rust, C/C++, TS/JS, Kotlin/Java, manifests, Markdown).",
+            ToolCategory::Read,
+            ToolRisk::ReadOnly,
+            READ_ONLY,
+            Duration::from_secs(30),
+        )
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        match args.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => ResourceScope::Declared(vec![ResourceAccess::ReadPath {
+                path: path.to_owned(),
+            }]),
+            None => ResourceScope::None,
+        }
+    }
+
+    fn mode_membership(&self) -> ToolModeMembership {
+        ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: false,
+        }
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Search,
+            "探索项目",
+            "已探索项目",
+        )
+    }
+
+    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            ExploreTool.execute(&ctx, args).map_err(to_failure).map(|output| {
+                ToolArtifact::ControlAck {
+                    tool: "explore".to_owned(),
+                    message: output.summary,
+                }
+            })
+        })
+    }
+}
+
 pub fn v2_tools(files: &FileRuntime) -> Vec<ErasedAsyncTool> {
-    vec![
+    #[cfg_attr(not(feature = "explore"), allow(unused_mut))]
+    let mut tools = vec![
         ErasedAsyncTool::erase(ReadTool {
             files: files.clone(),
         }),
@@ -715,7 +773,10 @@ pub fn v2_tools(files: &FileRuntime) -> Vec<ErasedAsyncTool> {
             files: files.clone(),
         }),
         read_image_tool(),
-    ]
+    ];
+    #[cfg(feature = "explore")]
+    tools.push(ErasedAsyncTool::erase(ExploreTool));
+    tools
 }
 
 pub fn read_image_tool() -> ErasedAsyncTool {
@@ -761,16 +822,19 @@ mod tests {
     fn all_nine_specs_are_declared_and_match_capability_table() {
         let files = FileRuntime::default();
         let tools = v2_tools(&files);
-        assert_eq!(tools.len(), 9);
+        let expected_len = if cfg!(feature = "explore") { 10 } else { 9 };
+        assert_eq!(tools.len(), expected_len);
         let mut names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
         names.sort();
-        assert_eq!(
-            names,
-            vec![
-                "apply_patch", "copy_range", "delete", "edit", "glob", "grep",
-                "read", "read_image", "write",
-            ]
-        );
+        let mut expected = vec![
+            "apply_patch", "copy_range", "delete", "edit", "glob", "grep",
+            "read", "read_image", "write",
+        ];
+        if cfg!(feature = "explore") {
+            expected.push("explore");
+            expected.sort();
+        }
+        assert_eq!(names, expected);
         for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
             erased_args(tool, &name);

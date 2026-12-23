@@ -71,31 +71,33 @@ mod tests {
             .into_iter()
             .map(|def| def.function.name)
             .collect();
-        assert_eq!(
-            names,
-            vec![
-                "a2ui",
-                "apply_patch",
-                "ask",
-                "copy_range",
-                "delete",
-                "edit",
-                "exec_command",
-                "glob",
-                "grep",
-                "read",
-                "read_image",
-                "search",
-                "skill_list",
-                "todo_update",
-                "todo_write",
-                "tool_call",
-                "tool_search",
-                "web_fetch",
-                "write",
-                "write_stdin",
-            ]
-        );
+        let mut expected = vec![
+            "a2ui",
+            "apply_patch",
+            "ask",
+            "copy_range",
+            "delete",
+            "edit",
+            "exec_command",
+            "glob",
+            "grep",
+            "read",
+            "read_image",
+            "search",
+            "skill_list",
+            "todo_update",
+            "todo_write",
+            "tool_call",
+            "tool_search",
+            "web_fetch",
+            "write",
+            "write_stdin",
+        ];
+        if cfg!(feature = "explore") {
+            expected.push("explore");
+            expected.sort();
+        }
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -104,62 +106,76 @@ mod tests {
         let surface = build_session_tool_surface(host, Vec::new());
         let reg = &surface.registry;
 
-        assert_eq!(
-            reg.ptc_wrapped_names(),
-            vec![
-                "apply_patch",
-                "copy_range",
-                "edit",
-                "exec_command",
-                "glob",
-                "grep",
-                "read",
-                "read_image",
-                "write",
-                "write_stdin",
-            ]
-        );
-        assert_eq!(
-            reg.standard_direct_names(),
-            vec![
-                "a2ui",
-                "apply_patch",
-                "edit",
-                "exec_command",
-                "glob",
-                "grep",
-                "read",
-                "skill_list",
-                "todo_update",
-                "todo_write",
-                "tool_call",
-                "tool_search",
-                "write",
-                "write_stdin",
-            ]
-        );
+        let mut expected_ptc = vec![
+            "apply_patch",
+            "copy_range",
+            "edit",
+            "exec_command",
+            "glob",
+            "grep",
+            "read",
+            "read_image",
+            "write",
+            "write_stdin",
+        ];
+        if cfg!(feature = "explore") {
+            expected_ptc.push("explore");
+            expected_ptc.sort();
+        }
+        assert_eq!(reg.ptc_wrapped_names(), expected_ptc);
+        let mut expected_std = vec![
+            "a2ui",
+            "apply_patch",
+            "edit",
+            "exec_command",
+            "glob",
+            "grep",
+            "read",
+            "skill_list",
+            "todo_update",
+            "todo_write",
+            "tool_call",
+            "tool_search",
+            "write",
+            "write_stdin",
+        ];
+        if cfg!(feature = "explore") {
+            expected_std.push("explore");
+            expected_std.sort();
+        }
+        assert_eq!(reg.standard_direct_names(), expected_std);
+        let mut expected_min = vec![
+            "edit",
+            "exec_command",
+            "glob",
+            "grep",
+            "read",
+            "write",
+            "write_stdin",
+        ];
+        if cfg!(feature = "explore") {
+            expected_min.push("explore");
+            expected_min.sort();
+        }
         assert_eq!(
             reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL).unwrap(),
-            vec![
-                "edit",
-                "exec_command",
-                "glob",
-                "grep",
-                "read",
-                "write",
-                "write_stdin",
-            ]
+            expected_min
         );
+        let mut expected_min_b = vec![
+            "edit",
+            "exec_command",
+            "glob",
+            "grep",
+            "read",
+            "write_stdin",
+        ];
+        if cfg!(feature = "explore") {
+            expected_min_b.push("explore");
+            expected_min_b.sort();
+        }
         assert_eq!(
             reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL_B).unwrap(),
-            vec![
-                "edit",
-                "exec_command",
-                "glob",
-                "grep",
-                "read",
-                "write_stdin",
-            ]
+            expected_min_b
         );
         assert_eq!(
             reg.preset_names(qaqh_tool_core::tool_mode::MINIMAL_C).unwrap(),

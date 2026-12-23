@@ -84,9 +84,11 @@ desktop = [
     "dep:jsonc-parser",
     "dep:mimalloc",
     "dep:libmimalloc-sys",
+    "qaqh-engine/explore",
     "qaqh-engine/mcp",
     "qaqh-engine/gitx",
     "qaqh-engine/ptc",
+    "qaqh-tools/explore",
     "qaqh-tools/ptc",
 ]
 

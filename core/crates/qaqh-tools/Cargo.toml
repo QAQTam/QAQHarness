@@ -43,6 +43,14 @@ serde_json = "1"
 similar = { version = "3.1", features = ["text"] }
 tempfile = { workspace = true }
 tokio = { version = "1", features = ["rt"] }
+tree-sitter = { version = "0.25", optional = true }
+tree-sitter-c = { version = "0.24", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
+tree-sitter-java = { version = "0.23", optional = true }
+tree-sitter-javascript = { version = "0.23", optional = true }
+tree-sitter-kotlin-ng = { version = "1.1", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
 ulid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -71,11 +79,23 @@ required-features = ["local-exec"]
 workspace = true
 
 [features]
-default = ["local-fs", "local-exec"]
+default = ["local-fs", "local-exec", "explore"]
 # 桌面本地文件读写工具组（read/write/edit/delete/glob/grep/apply_patch）
 local-fs = []
 # 桌面本地进程/PTY/沙箱工具组（exec_command/write_stdin + qaqh-sandbox + portable-pty）
 local-exec = ["dep:qaqh-sandbox", "dep:portable-pty", "dep:ulid"]
+# 多语言无状态结构图谱工具（ADR-0085；独立 feature，避免移动端 qaqh-ffi 编译 C 语法包）
+explore = [
+    "local-fs",
+    "dep:tree-sitter",
+    "dep:tree-sitter-c",
+    "dep:tree-sitter-cpp",
+    "dep:tree-sitter-java",
+    "dep:tree-sitter-javascript",
+    "dep:tree-sitter-kotlin-ng",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-typescript",
+]
 ptc = [
     "dep:oxc_allocator",
     "dep:oxc_ast",

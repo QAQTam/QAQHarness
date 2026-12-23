@@ -5,6 +5,8 @@ pub mod apply_patch_engine;
 pub mod arg_estimate;
 pub mod copy_range;
 pub mod edit;
+#[cfg(feature = "explore")]
+pub mod explore;
 pub mod file_glob;
 pub mod file_mutate;
 pub mod file_query;

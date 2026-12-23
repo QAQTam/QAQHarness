@@ -32,9 +32,10 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 ulid = { workspace = true }
 
 [features]
-default = ["local-fs", "local-exec", "mcp", "gitx"]
+default = ["local-fs", "local-exec", "explore", "mcp", "gitx"]
 local-fs = ["qaqh-tools/local-fs"]
 local-exec = ["qaqh-tools/local-exec", "dep:qaqh-sandbox"]
+explore = ["qaqh-tools/explore"]
 mcp = ["dep:qaqh-mcp"]
 gitx = ["dep:qaqh-gitx"]
 ptc = ["qaqh-tools/ptc"]

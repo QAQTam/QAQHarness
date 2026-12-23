@@ -112,6 +112,7 @@
 | [0081](0081-unified-release-packaging-and-ci.md) | **统一发布打包入口与 CI Release 产物口径**：`just release [profile]` 成为三平台唯一发布命令（Windows=NSIS / Linux·macOS=package.py 归档），产物统一落根 `package/`；`nsis` 改 `--binaries-dir` + `--out-dir` 并写 `.sha256`；`release.yml` 改为 setup-just → `just release` → 上传 `package/` → GitHub Release，不再手写 cargo build/7z/tar | 已采纳（本地静态验证；GitHub Actions 三平台实跑未验）· 2026-12-21 |
 | [0082](0082-local-self-signed-windows-packaging-signing.md) | **Windows 打包接入本机自签 Authenticode 签名**：本机自签证书 + sudo 导入 Root/TrustedPublisher；cargo-packager 签 `qaqh-gpui` 与安装包，`signtool` 签其余三个二进制；thumbprint 经 `scripts/packager-config.py` 运行时注入，CI 显式关闭；验签后再写 `.sha256` | 已采纳（本机签名链实测；CI 保持未签名）· 2026-12-21 |
 | [0084](0084-cap-std-boundary-pilot.md) | **`cap-std` 高危固定根边界试点与渐进解耦**：锁定 `cap-std` / `cap-tempfile` `>= 4.0.3`（规避 RUSTSEC-2026-0482），仅对 `qaqh-skills`/`qaqh-engine`/`qaqh-core` 的 5 个固定根高危边界试点替换并收口尾 `/` Fail-Open、`apply_patch_engine`（对齐 Codex `e3e5ad2847`/`658c5dcb97`）、`trust_roots`、`web::persist_output` 与 `code_panel` 绝对路径越权；严禁污染 `qaqh-protocol` 与 `desktop/` 依赖面 | 已实施（Windows 红→绿全验，待合入 main）· 2026-12-22 |
+| [0085](0085-explore-2-stateless-repomap.md) | **`explore 2.0` 无状态多语言结构图谱工具**：独立 `explore` feature（移动端零膨胀），`ignore` + `tree-sitter 0.25` 即时构图（Rust/C/C++/TS/JS/Kotlin/Java + manifest/Markdown/JSON）+ RepoMap 入度排序 + 四条安全护栏（禁 symlink 逃逸、禁隐藏/密钥/二进制、DoS 硬限、注入清洗） | 已实施（待实机 Magpie 复测）· 2026-12-23 |
 
 ## 阅读顺序
 
