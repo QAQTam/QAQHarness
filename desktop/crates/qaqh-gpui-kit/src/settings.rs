@@ -271,6 +271,11 @@ pub fn init(cx: &mut App) {
     cx.set_global(SettingsState { content, path });
 }
 
+#[cfg(test)]
+pub(crate) fn init_for_test(cx: &mut App, content: SettingsContent, path: PathBuf) {
+    cx.set_global(SettingsState { content, path });
+}
+
 pub fn get(cx: &App) -> &SettingsContent {
     &cx.global::<SettingsState>().content
 }

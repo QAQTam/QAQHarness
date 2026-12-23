@@ -68,6 +68,7 @@ pub fn render(
     }
 
     let summary_bar = render_summary_bar(store, t, cx);
+    let github_panel = crate::github::panel::render(store, t, cx);
     let main_body = if card_width >= 480.0 {
         let rail = render_file_rail(store, t, cx);
         let detail = render_detail_pane(store, wrap, t, cx);
@@ -101,6 +102,7 @@ pub fn render(
         .flex()
         .flex_col()
         .child(summary_bar)
+        .children(github_panel)
         .child(main_body)
         .child(commit_bar)
 }

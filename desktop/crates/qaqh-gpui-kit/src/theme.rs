@@ -441,7 +441,9 @@ pub fn sync_component_theme(cx: &mut App) {
     };
     let light_theme = p.bg.l > 0.5;
     let danger_step = if light_theme { -0.06 } else { 0.06 };
-    let custom_ui_font = crate::settings::get(cx).typography.ui_font_family.trim().to_owned();
+    let typography = &crate::settings::get(cx).typography;
+    let custom_ui_font = typography.ui_font_family.trim().to_owned();
+    let ui_font_size = typography.ui_font_size;
     let ui_font = if custom_ui_font.is_empty() {
         crate::fonts::ui_font_family()
     } else {
@@ -451,6 +453,8 @@ pub fn sync_component_theme(cx: &mut App) {
     gpui_kit::component::Theme::update(cx, |theme| {
         theme.font_family = ui_font;
         theme.mono_font_family = mono_font;
+        // gpui-component 的 Root 每帧用 cx.theme().font_size 重置 window rem_size
+        theme.font_size = px_val(ui_font_size);
         theme.radius = px_val(crate::kit::RADIUS_CONTROL);
         let c = &mut theme.colors;
         c.background = p.stage;
@@ -668,5 +672,43 @@ mod tests {
         assert_eq!(id, BUILTIN_CHRISTMAS_HEARTH);
         assert!((p_xmas.stage.a - 0.40).abs() < 0.001);
         assert!(p_xmas.chrome.a < p_xmas.stage.a);
+    }
+
+    #[test]
+    fn sync_component_theme_updates_font_size_for_root_rem() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "qaqh-theme-font-size-test-{}",
+            std::process::id()
+        ));
+        let tmp_path = tmp_dir.join("settings.json");
+        let applied = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let applied_out = applied.clone();
+
+        gpui_kit::platform::headless().run(move |cx| {
+            let mut content = crate::settings::SettingsContent::default();
+            content.typography.ui_font_size = 18.0;
+            crate::settings::init_for_test(cx, content, tmp_path);
+            gpui_kit::init(cx);
+            super::init(cx);
+            let initial = gpui_kit::component::Theme::global(cx).font_size;
+
+            crate::settings::update(cx, |s| s.typography.ui_font_size = 19.0);
+            let after_update = gpui_kit::component::Theme::global(cx).font_size;
+
+            super::apply_mode(ThemeMode::Dark, cx);
+            let after_mode = gpui_kit::component::Theme::global(cx).font_size;
+
+            *applied_out.lock().expect("lock") = Some((initial, after_update, after_mode));
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let (initial, after_update, after_mode) = applied.lock().expect("lock").expect("ran");
+        assert_eq!(initial, px_val(18.0));
+        assert_eq!(after_update, px_val(19.0));
+        assert_eq!(after_mode, px_val(19.0));
     }
 }

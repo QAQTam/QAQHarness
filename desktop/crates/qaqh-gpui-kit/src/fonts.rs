@@ -13,10 +13,10 @@ pub const MONO_FONT_FAMILY: &str = "Google Sans Code";
 
 const UI_CJK_CANDIDATES: &[&str] = &[
     "PingFang SC",
-    "Microsoft YaHei UI",
-    "Microsoft YaHei",
     "Noto Sans CJK SC",
     "Source Han Sans SC",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
     "WenQuanYi Micro Hei",
     "Sarasa UI SC",
     "Noto Sans",
@@ -131,5 +131,23 @@ mod tests {
             &["Noto Sans Mono CJK SC".to_owned(), "Noto Sans Mono".to_owned()]
         );
         assert!(pick_fallbacks(&["NonExistentFont"], &installed).is_none());
+    }
+
+    #[test]
+    fn ui_cjk_prefers_noto_over_yahei() {
+        let installed = vec![
+            "Microsoft YaHei UI".to_owned(),
+            "Microsoft YaHei".to_owned(),
+            "Noto Sans CJK SC".to_owned(),
+        ];
+        let fb = pick_fallbacks(UI_CJK_CANDIDATES, &installed).expect("should match installed");
+        assert_eq!(
+            fb.fallback_list(),
+            &[
+                "Noto Sans CJK SC".to_owned(),
+                "Microsoft YaHei UI".to_owned(),
+                "Microsoft YaHei".to_owned(),
+            ]
+        );
     }
 }

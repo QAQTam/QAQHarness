@@ -18,7 +18,7 @@ pub mod composer_git;
 pub mod controls;
 pub mod git_state;
 pub mod git_ui;
-pub mod github_preview;
+pub mod github;
 pub mod goal;
 pub mod handoff;
 pub mod handoff_facts;

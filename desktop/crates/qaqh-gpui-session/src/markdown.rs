@@ -8,10 +8,8 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::HoverCard;
 use gpui_kit::base::text::{
     CodeBlock, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode,
     MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle, markdown_ast,
@@ -19,16 +17,12 @@ use gpui_kit::base::text::{
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Div, FontWeight,
-    HighlightStyle, Hsla, Overflow, SharedString, Stateful, StyleRefinement, WeakEntity, Window,
-    div, px, relative, rems,
+    AnyElement, App, ClipboardItem, HighlightStyle, Hsla, Overflow, SharedString,
+    StyleRefinement, WeakEntity, Window, div, px, relative, rems,
 };
 use qaqh_gpui_kit::icons::{AppIcon, file_icon, render_app_icon};
-use qaqh_gpui_kit::kit::{
-    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, shadow_popover, soft,
-};
-use qaqh_gpui_kit::motion::effective_motion;
-use qaqh_gpui_kit::settings::{MotionLevel, Typography};
+use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, soft};
+use qaqh_gpui_kit::settings::Typography;
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 
 use crate::store::SessionStore;
@@ -44,7 +38,7 @@ const WIDE_TABLE_SCROLL_COLS: usize = 5;
 #[derive(Clone, PartialEq, Eq)]
 enum LinkTarget {
     Web(String),
-    GitHub(crate::github_preview::GitHubRef),
+    GitHub(crate::github::GitHubRef),
     Source(crate::code_panel::Location),
 }
 
@@ -89,7 +83,7 @@ fn is_http_url(url: &str) -> bool {
 }
 
 fn classify_href(url: &str) -> Option<LinkTarget> {
-    if let Some(gh) = crate::github_preview::GitHubRef::parse_url(url) {
+    if let Some(gh) = crate::github::parse_url(url) {
         Some(LinkTarget::GitHub(gh))
     } else if is_http_url(url) {
         Some(LinkTarget::Web(url.to_owned()))
@@ -307,7 +301,7 @@ impl MarkdownPlugin for LinkIconPlugin {
         let t = *cx.colors();
         let id_offset = node.source_range().map_or(0, |r| r.start);
         if let LinkTarget::GitHub(gh_ref) = data.target {
-            return Some(render_github_pill(
+            return Some(crate::github::render_github_pill(
                 gh_ref,
                 data.label,
                 id_offset,
@@ -377,254 +371,6 @@ impl MarkdownPlugin for LinkIconPlugin {
 
         Some(InlineElement::new(row))
     }
-}
-
-fn github_state_visual(
-    kind: crate::github_preview::GitHubKind,
-    state: crate::github_preview::GitHubItemState,
-    t: &Palette,
-) -> (IconName, Hsla) {
-    use crate::github_preview::{GitHubItemState, GitHubKind};
-    match (kind, state) {
-        (GitHubKind::Pull, GitHubItemState::Open) => (IconName::GitPullRequest, t.ok),
-        (GitHubKind::Pull, GitHubItemState::Merged) => (IconName::GitMerge, t.syn_keyword),
-        (GitHubKind::Pull, GitHubItemState::Closed) => (IconName::GitPullRequestClosed, t.bad),
-        (GitHubKind::Pull, GitHubItemState::Draft) => (IconName::GitPullRequestDraft, t.dim),
-        (GitHubKind::Issue, GitHubItemState::Open) => (IconName::CircleDot, t.ok),
-        (GitHubKind::Issue, GitHubItemState::Merged | GitHubItemState::Closed) => {
-            (IconName::CircleCheck, t.syn_keyword)
-        }
-        (GitHubKind::Issue, GitHubItemState::Draft) => (IconName::CircleDot, t.dim),
-    }
-}
-
-fn render_github_pill(
-    gh_ref: crate::github_preview::GitHubRef,
-    label: String,
-    id_offset: usize,
-    context: &InlineRenderContext,
-    session: WeakEntity<SessionStore>,
-    t: &Palette,
-    cx: &App,
-) -> InlineElement {
-    let (ready_meta, is_loading) = crate::github_preview::snapshot(cx, &gh_ref);
-    let animate = effective_motion(cx) != MotionLevel::Off;
-
-    let lead_icon: AnyElement = if is_loading {
-        let spinner = Icon::new(IconName::LoaderCircle)
-            .with_size(Size::XSmall)
-            .text_color(t.dim);
-        if animate {
-            spinner
-                .with_animation(
-                    SharedString::from(format!("gh-spin-{}-{}", id_offset, gh_ref.number)),
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |icon, delta| icon.rotate(gpui_kit::Radians(delta * std::f32::consts::TAU)),
-                )
-                .into_any_element()
-        } else {
-            spinner.into_any_element()
-        }
-    } else if let Some(meta) = &ready_meta {
-        let (icon_name, color) = github_state_visual(meta.reference.kind, meta.state, t);
-        Icon::new(icon_name)
-            .with_size(Size::XSmall)
-            .text_color(color)
-            .into_any_element()
-    } else {
-        Icon::new(IconName::Github)
-            .with_size(Size::XSmall)
-            .text_color(t.dim)
-            .into_any_element()
-    };
-
-    let gh_for_hover = gh_ref.clone();
-    let url_for_click = gh_ref.url.clone();
-    let pill = div()
-        .id(("md-gh-pill", id_offset ^ (gh_ref.number as usize)))
-        .px(px(5.))
-        .py(px(1.))
-        .rounded(px(RADIUS_CHIP))
-        .bg(t.surface_subtle)
-        .border_1()
-        .border_color(t.border_subtle)
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(context.font_size())
-        .line_height(context.line_height())
-        .cursor_pointer()
-        .hover(|style| style.bg(t.hover))
-        .on_hover(move |hovered, _window, cx| {
-            if *hovered {
-                crate::github_preview::request_on_hover(
-                    gh_for_hover.clone(),
-                    session.clone(),
-                    cx,
-                );
-            }
-        })
-        .on_click(move |_, _, cx| cx.open_url(&url_for_click))
-        .child(lead_icon)
-        .child(
-            div()
-                .text_color(t.syn_function)
-                .child(SharedString::from(label)),
-        );
-
-    let card_id = SharedString::from(format!(
-        "gh-hover-{}-{}-{}-{}",
-        gh_ref.owner, gh_ref.repo, gh_ref.number, id_offset
-    ));
-    let hover_card = HoverCard::new(card_id)
-        .anchor(Anchor::TopLeft)
-        .open_delay(Duration::from_millis(220))
-        .close_delay(Duration::from_millis(260))
-        .trigger(pill)
-        .when_some(ready_meta, |card, meta| {
-            card.content(move |_, _, cx| render_github_hover_card(&meta, cx))
-        });
-
-    InlineElement::new(hover_card)
-}
-
-fn render_github_hover_card(
-    meta: &crate::github_preview::GitHubItemMeta,
-    cx: &App,
-) -> Stateful<Div> {
-    let t = *cx.colors();
-    let (state_icon, state_color) = github_state_visual(meta.reference.kind, meta.state, &t);
-    let url = meta.reference.url.clone();
-
-    let header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .id("gh-card-repo-link")
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .min_w_0()
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.85))
-                .on_click(move |_, _, cx| cx.open_url(&url))
-                .child(
-                    Icon::new(IconName::Github)
-                        .with_size(Size::XSmall)
-                        .text_color(t.text),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.syn_function)
-                        .child(SharedString::from(meta.reference.full_label())),
-                ),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py(px(1.))
-                .rounded_full()
-                .bg(soft(state_color, 0.14))
-                .border_1()
-                .border_color(soft(state_color, 0.28))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(state_color)
-                .child(
-                    Icon::new(state_icon)
-                        .with_size(Size::XSmall)
-                        .text_color(state_color),
-                )
-                .child(meta.state.label()),
-        );
-
-    let mut card = div()
-        .id("gh-pr-hover-card")
-        .w(px(360.))
-        .max_w(px(400.))
-        .p_3()
-        .rounded(px(RADIUS_POPOVER))
-        .bg(t.card)
-        .border_1()
-        .border_color(t.border)
-        .shadow(shadow_popover(&t))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(header)
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text)
-                .child(SharedString::from(meta.title.clone())),
-        );
-
-    if meta.branch.is_some() || meta.author.is_some() {
-        let mut rows = div().flex().flex_col().gap_1();
-        if let Some((head, base)) = &meta.branch {
-            rows = rows.child(github_meta_row(
-                "Branch",
-                div()
-                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                    .text_xs()
-                    .text_color(t.text)
-                    .child(SharedString::from(format!("{head} → {base}"))),
-                &t,
-            ));
-        }
-        if let Some(author) = &meta.author {
-            rows = rows.child(github_meta_row(
-                "Author",
-                div()
-                    .text_xs()
-                    .text_color(t.text)
-                    .child(SharedString::from(format!("@{author}"))),
-                &t,
-            ));
-        }
-        card = card.child(rows);
-    }
-
-    if let Some(summary) = &meta.summary {
-        card = card
-            .child(div().h(px(1.)).w_full().bg(t.border_subtle))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.dim)
-                    .child(SharedString::from(summary.clone())),
-            );
-    }
-
-    card
-}
-
-fn github_meta_row(label: &'static str, value: impl IntoElement, t: &Palette) -> Div {
-    div()
-        .flex()
-        .items_start()
-        .gap_2()
-        .child(
-            div()
-                .w(px(52.))
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(t.faint)
-                .child(label),
-        )
-        .child(div().flex_1().min_w_0().child(value))
 }
 
 /// 每个会话构建一次的稳定 Markdown 扩展配置(避免每帧触发 AST 重解析)。

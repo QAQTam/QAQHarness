@@ -359,6 +359,8 @@ pub struct SessionStore {
     pub workspace_fs: crate::workspace_fs::WorkspaceFsState,
     /// Git 状态机（`GitxRequest` / `GitxResponse`）。
     pub git_state: crate::git_state::GitState,
+    /// 会话级被动发现的 GitHub 引用与轮询状态（纯前端增强）。
+    pub github: crate::github::GitHubSessionState,
     /// Overview 抽屉惰性控件状态。
     pub overview: crate::overview_panel::OverviewState,
     /// Composer 模型选择器「管理」弹出卡片开关与行内输入框。
@@ -517,6 +519,7 @@ provider_retry: None,
             inline_todo: crate::inline_todo::InlineTodoState::default(),
             workspace_fs: crate::workspace_fs::WorkspaceFsState::default(),
             git_state: crate::git_state::GitState::default(),
+            github: crate::github::GitHubSessionState::default(),
             overview: crate::overview_panel::OverviewState::default(),
             model_params_open: false,
             model_params_max_output: None,

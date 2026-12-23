@@ -37,12 +37,6 @@ impl Render for DaemonStore {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.colors();
         let settings = settings::get(cx).clone();
-        // 字号只在设置真正变化时才写入窗口(否则每帧无条件 set_rem_size 会写脏整树)。
-        let rem_size = settings.typography.ui_font_size;
-        if self.applied_rem_size != Some(rem_size) {
-            self.applied_rem_size = Some(rem_size);
-            window.set_rem_size(px(rem_size));
-        }
 
         let query = self.session_search.read(cx).value().to_lowercase();
         let visible: Vec<_> = self

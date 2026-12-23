@@ -174,8 +174,6 @@ pub struct DaemonStore {
     pub blobs: qaqh_gpui_session::blob_cache::SharedBlobCache,
     /// 当前会话推来的极小投影:侧栏/标题栏只读这里,渲染期不再碰 `SessionStore`。
     pub projection: SessionProjection,
-    /// 上次应用的 rem 字号(仅字号设置变化时才写 `window.set_rem_size`)。
-    pub applied_rem_size: Option<f32>,
     /// 当前会话的 todo 快照(seed, items)。
     pub todos: Option<(SessionId, Vec<TodoRow>)>,
     /// 当前会话的 team 快照(ADR-0014):无推送,选中/轮询刷新。
@@ -342,7 +340,6 @@ impl DaemonStore {
             current: None,
             blobs: qaqh_gpui_session::blob_cache::SharedBlobCache::default(),
             projection: SessionProjection::default(),
-            applied_rem_size: None,
             todos: None,
             team: None,
             shell_dock_open: false,

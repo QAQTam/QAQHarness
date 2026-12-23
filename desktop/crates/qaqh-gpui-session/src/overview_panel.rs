@@ -246,6 +246,7 @@ pub fn render(
         cx,
     ) else {
         store.sync_git_poll_task(false, cx);
+        store.sync_github_poll_task(false, cx);
         store.code_panel.clear_view_when_closed();
         return None;
     };
@@ -255,6 +256,7 @@ pub fn render(
         store.code_panel.is_open() && tab == DrawerTab::Git && !store.git_state.poll_paused,
         cx,
     );
+    store.sync_github_poll_task(store.code_panel.is_open() && tab == DrawerTab::Git, cx);
     let wrap = store.code_panel.wrap();
 
     let tabs = segmented_strip(
