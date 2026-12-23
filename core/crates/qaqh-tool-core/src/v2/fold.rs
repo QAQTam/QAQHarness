@@ -181,8 +181,8 @@ pub(crate) fn fold_exec_output(
     log_path: Option<&str>,
 ) -> (String, Option<Continuation>) {
     const EXEC_YIELDED_MAX_CHARS: usize = 2_000;
-    const EXEC_OK_MAX_CHARS: usize = 4_000;
-    const EXEC_FAIL_MAX_CHARS: usize = 6_000;
+    const EXEC_OK_MAX_CHARS: usize = 12_000;
+    const EXEC_FAIL_MAX_CHARS: usize = 12_000;
 
     let continuation = log_path.map(|path| Continuation::ReadPath {
         path: path.to_owned(),

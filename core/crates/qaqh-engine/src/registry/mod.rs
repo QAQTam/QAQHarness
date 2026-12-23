@@ -115,7 +115,7 @@ pub fn detect_os_info() {
                 };
                 let value = String::from_utf8_lossy(value).trim().to_string();
                 if !value.is_empty() {
-                    tools.push(value);
+                    tools.push(format_probe_value(program, &value));
                     break;
                 }
             }
@@ -129,6 +129,17 @@ pub fn detect_os_info() {
         }
     }
     let _ = crate::agent::prompt::TOOLS_INFO.set(tools.join(", "));
+}
+
+fn format_probe_value(program: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let base = program.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    if !base.is_empty() && lower.starts_with(base) {
+        trimmed.to_string()
+    } else {
+        format!("{program} {trimmed}")
+    }
 }
 
 fn probe_output(mut command: Command, timeout: Duration) -> Option<Output> {

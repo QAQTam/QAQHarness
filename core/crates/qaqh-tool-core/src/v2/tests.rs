@@ -525,16 +525,13 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
 #[test]
 fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
     let fold = FoldPolicy::default();
-    let budget = OutputBudget {
-        model_chars: Some(6_000),
-        ..OutputBudget::default()
-    };
+    let budget = OutputBudget::default();
 
-    let ok_3k = format!("OK_HEAD\n{}OK_TAIL", "a".repeat(3_000));
+    let ok_10k = format!("OK_HEAD\n{}OK_TAIL", "a".repeat(10_000));
     let ok_small = project_model(
         &ToolArtifact::ExecOutput {
             exit_code: Some(0),
-            output: ContentRef2::Inline { text: ok_3k },
+            output: ContentRef2::Inline { text: ok_10k },
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/ok.log".to_string()),
@@ -545,11 +542,11 @@ fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
     assert!(ok_small.text.contains("OK_HEAD") && ok_small.text.contains("OK_TAIL"));
     assert!(ok_small.continuation.is_none());
 
-    let ok_6k = format!("OK_HEAD\n{}\nOK_TAIL", "b\n".repeat(3_000));
+    let ok_16k = format!("OK_HEAD\n{}\nOK_TAIL", "b\n".repeat(8_000));
     let ok_large = project_model(
         &ToolArtifact::ExecOutput {
             exit_code: Some(0),
-            output: ContentRef2::Inline { text: ok_6k },
+            output: ContentRef2::Inline { text: ok_16k },
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/ok.log".to_string()),
@@ -561,13 +558,13 @@ fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
     assert!(ok_large.text.contains("OK_TAIL"));
     assert!(ok_large.text.contains("/tmp/ok.log"));
     let ok_body = ok_large.text.split_once('\n').map(|(_, b)| b).unwrap_or("");
-    assert!(ok_body.chars().count() <= 4_000, "exit=0 body {} > 4000", ok_body.chars().count());
+    assert!(ok_body.chars().count() <= 12_000, "exit=0 body {} > 12000", ok_body.chars().count());
 
-    let fail_8k = format!("ERR_ROOT_CAUSE\n{}\nSUMMARY_FAIL", "c\n".repeat(4_500));
+    let fail_16k = format!("ERR_ROOT_CAUSE\n{}\nSUMMARY_FAIL", "c\n".repeat(8_000));
     let fail_large = project_model(
         &ToolArtifact::ExecOutput {
             exit_code: Some(1),
-            output: ContentRef2::Inline { text: fail_8k },
+            output: ContentRef2::Inline { text: fail_16k },
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/fail.log".to_string()),
@@ -579,7 +576,7 @@ fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
     assert!(fail_large.text.contains("SUMMARY_FAIL"), "exit!=0 must preserve tail summary");
     assert!(fail_large.text.contains("/tmp/fail.log"));
     let fail_body = fail_large.text.split_once('\n').map(|(_, b)| b).unwrap_or("");
-    assert!(fail_body.chars().count() <= 6_000, "exit!=0 body {} > 6000", fail_body.chars().count());
+    assert!(fail_body.chars().count() <= 12_000, "exit!=0 body {} > 12000", fail_body.chars().count());
 }
 
 #[test]

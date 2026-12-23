@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 use crate::workspace::permission::PermissionLevel;
 use crate::workspace::tool_api::{CancellationToken, SandboxMode, ToolCallContext, ToolCallSource};
 
-pub(crate) const EXEC_MAX_OUTPUT_CHARS: u32 = 16_000;
-
 #[derive(Debug)]
 pub struct ToolExecResult {
     pub content: String,
@@ -119,7 +117,7 @@ pub async fn execute_with_context(
                     workspace_root.clone()
                 }
             };
-            let mut context = ToolCallContext {
+            let context = ToolCallContext {
                 call_id: authorized.call_id().to_string(),
                 session_id: ctx.session_id.clone(),
                 workspace_root: context_workspace.clone(),
@@ -139,7 +137,6 @@ pub async fn execute_with_context(
                 official_web: None,
                 source: ToolCallSource::Model,
             };
-            context.exec_max_output_chars = Some(EXEC_MAX_OUTPUT_CHARS);
 
             if let Some(manager) = crate::workspace::runtime::process_manager_arc() {
                 return dispatch_authorized_v2(authorized, context, &manager)
@@ -489,10 +486,7 @@ pub async fn dispatch_authorized_v2_with_causal(
         }
     }
 
-    let mut dispatch_context = context.clone();
-    if dispatch_context.exec_max_output_chars.is_none() {
-        dispatch_context.exec_max_output_chars = Some(EXEC_MAX_OUTPUT_CHARS);
-    }
+    let dispatch_context = context.clone();
     let dispatch_call = DispatchCall {
         call_id: invocation.call_id.clone(),
         tool,

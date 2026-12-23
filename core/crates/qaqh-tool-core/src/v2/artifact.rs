@@ -320,10 +320,14 @@ pub struct FoldPolicy {
     pub model_chars: usize,
 }
 
+impl FoldPolicy {
+    pub const DEFAULT_MODEL_CHARS: usize = 24_000;
+}
+
 impl Default for FoldPolicy {
     fn default() -> Self {
         Self {
-            model_chars: 12_000,
+            model_chars: Self::DEFAULT_MODEL_CHARS,
         }
     }
 }

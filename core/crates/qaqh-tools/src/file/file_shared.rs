@@ -3,7 +3,6 @@ use std::io::Write;
 use std::path::Path;
 
 pub const READ_MAX_LINES: usize = 400;
-pub const READ_MAX_CHARS: usize = 12_000;
 
 pub const READ_MAX_LINE_CHARS: usize = 2_000;
 

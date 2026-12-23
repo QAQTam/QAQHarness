@@ -242,10 +242,11 @@ fn desktop_system_prompt(
     );
     prompt.push_str(
         "\n[Working loop]\n\
-         1. Locate targets with `glob`/`grep` first (pass `context` to skip a follow-up `read` when you only need a small edit anchor), then `read` bounded line ranges; \
-         do not shell out (`cat`/`sed`/`head`/`tail`) via `exec_command` to read workspace files.\n\
-         2. Plan multi-step work via `todo_write`/`todo_update`.\n\
-         3. Batch independent reads/edits cleanly, then verify with targeted builds or tests.\n",
+         1. For broad exploration, issue all independent `glob`/`grep`/`read` calls in parallel in one turn; \
+         a single read-only `exec_command` may batch multi-file summaries or stats (use `read` for inspecting individual files, and `grep` with `context` for small edit anchors).\n\
+         2. Read unfamiliar core files directly instead of slicing tiny chunks; use `start_line`/`end_line` when you already know the target range.\n\
+         3. Plan multi-step work via `todo_write`/`todo_update`.\n\
+         4. Batch independent edits cleanly, then verify with targeted builds or tests.\n",
     );
 
     prompt.push_str(PromptTier::for_model(&spec.provider.model).slot());

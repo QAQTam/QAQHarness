@@ -122,10 +122,7 @@ pub enum ToolSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OutputBudget {
-
     pub model_chars: Option<usize>,
-
-    pub exec_max_output_chars: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

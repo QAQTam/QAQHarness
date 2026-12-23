@@ -1799,3 +1799,18 @@ async fn idle_unload_evicts_empty_root_actor_and_preserves_subscribed_owner() {
     assert!(directory.all_trees().is_empty());
     drop(root_id);
 }
+
+#[test]
+fn format_probe_value_prefixes_bare_versions() {
+    assert_eq!(format_probe_value("node", "v22.12.0"), "node v22.12.0");
+    assert_eq!(format_probe_value("pnpm", "9.15.0"), "pnpm 9.15.0");
+    assert_eq!(format_probe_value("python3", "Python 3.12.0"), "Python 3.12.0");
+    assert_eq!(
+        format_probe_value("git", "git version 2.47.0"),
+        "git version 2.47.0"
+    );
+    assert_eq!(
+        format_probe_value("rustc", "rustc 1.85.0 (4d91de4e4 2025-02-17)"),
+        "rustc 1.85.0 (4d91de4e4 2025-02-17)"
+    );
+}

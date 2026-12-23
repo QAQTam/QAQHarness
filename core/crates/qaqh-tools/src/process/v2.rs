@@ -24,11 +24,6 @@ const EXEC: ToolCapabilities = ToolCapabilities {
     image_output: false,
 };
 
-const EXEC_MODEL_BUDGET: OutputBudget = OutputBudget {
-    model_chars: Some(6_000),
-    exec_max_output_chars: None,
-};
-
 fn spec_of(
     name: &'static str,
     domain: ToolDomain,
@@ -45,7 +40,7 @@ fn spec_of(
         category,
         risk,
         capabilities,
-        output_budget: EXEC_MODEL_BUDGET,
+        output_budget: OutputBudget::default(),
         default_timeout,
     }
 }
@@ -239,7 +234,7 @@ mod tests {
             assert_eq!(tool.spec().domain, ToolDomain::Process);
 
             assert_eq!(tool.spec().capabilities, EXEC, "{name} capability drift");
-            assert_eq!(tool.spec().output_budget, EXEC_MODEL_BUDGET, "{name} output budget drift");
+            assert_eq!(tool.spec().output_budget, OutputBudget::default(), "{name} output budget drift");
         }
 
         for tool in &tools {

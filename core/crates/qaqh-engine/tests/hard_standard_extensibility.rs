@@ -61,7 +61,6 @@ impl AsyncTool for ProbeTool {
             capabilities: ToolCapabilities::default(),
             output_budget: OutputBudget {
                 model_chars: Some(4_096),
-                exec_max_output_chars: None,
             },
             default_timeout: std::time::Duration::from_secs(5),
         }

@@ -82,7 +82,7 @@ impl ReadTool {
             ctx,
             &self.files,
             &args,
-            crate::file::file_shared::READ_MAX_CHARS,
+            qaqh_tool_core::v2::FoldPolicy::DEFAULT_MODEL_CHARS,
         )?;
         Ok(ReadOutput {
             files: vec![part.metadata],
@@ -808,7 +808,7 @@ fn read_clamps_oversized_explicit_range_with_continuation_notice() {
     assert!(text.contains("L100: let line_100 = 100;"), "{text}");
     assert!(text.contains("[truncated at line "), "{text}");
     assert!(text.contains("start_line="), "{text}");
-    assert!(text.chars().count() <= crate::file::file_shared::READ_MAX_CHARS);
+    assert!(text.chars().count() <= qaqh_tool_core::v2::FoldPolicy::DEFAULT_MODEL_CHARS);
     assert_eq!(r.output["files"][0]["truncated"], serde_json::json!(true));
     let end_line = r.output["files"][0]["end_line"].as_u64().unwrap();
     assert!(end_line < 580 && end_line >= 100);

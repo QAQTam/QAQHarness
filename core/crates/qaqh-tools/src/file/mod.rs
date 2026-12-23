@@ -25,7 +25,7 @@ pub use qaqh_tool_core::ToolOutputPayload;
 pub use qaqh_tool_core::tool_payload::ToolStatus;
 
 pub use file_shared::{
-    LineIndex, READ_MAX_BYTES, READ_MAX_CHARS, READ_MAX_LINE_CHARS, READ_MAX_LINES, content_hash,
+    LineIndex, READ_MAX_BYTES, READ_MAX_LINE_CHARS, READ_MAX_LINES, content_hash,
     is_binary_read_error, normalize_newlines,
 };
 
