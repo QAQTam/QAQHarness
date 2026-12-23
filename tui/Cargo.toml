@@ -1,6 +1,6 @@
 [package]
 name = "qaqh-tui"
-version = "27.1.0"
+version = "27.2.0"
 edition = "2024"
 description = "Terminal UI client for QAQ-Harness (RingingV3)"
 license = "MIT OR Apache-2.0"
