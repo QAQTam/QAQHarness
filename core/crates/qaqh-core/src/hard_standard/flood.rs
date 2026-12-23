@@ -104,7 +104,7 @@ async fn drain_turn_census(events: &mut super::Events, budget: Duration) -> Cens
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hs03_32mib_exec_flood_spill_gate_bounds_rss_and_preserves_full_log() {
     let exec_args = serde_json::json!({
-        "cmd": "yes HS03-32MIB-FLOOD-PATTERN | head -c 33554432",
+        "cmd": "stty -onlcr 2>/dev/null || true; yes HS03-32MIB-FLOOD-PATTERN | head -c 33554432",
         "timeout_ms": 120_000,
     })
     .to_string();
@@ -124,7 +124,8 @@ async fn hs03_32mib_exec_flood_spill_gate_bounds_rss_and_preserves_full_log() {
         ScriptedReply::sse(final_frames, Duration::from_millis(2)),
     ])
     .await;
-    let harness = Harness::start().await;
+    let harness =
+        Harness::start_with_config("permission_tier = 3\n\n[sandbox]\nenabled = false\n").await;
     harness.seed_chat_provider(&provider.url).await;
     harness.insert_session(FLOOD_SESSION, "hs03 flood");
 

@@ -83,12 +83,10 @@ async fn hs03_concurrent_tool_batch_read_parallel_write_serial_and_cancel_shortc
     let read_args_b = serde_json::json!({ "pattern": "hs03-needle-b", "path": "batch-scan-b.txt" });
     let sleep_args_a = serde_json::json!({
         "cmd": "sleep 0.2 && printf hs03-write-a",
-        "tty": false,
         "timeout_ms": 60_000,
     });
     let sleep_args_b = serde_json::json!({
         "cmd": "sleep 0.2 && printf hs03-write-b",
-        "tty": false,
         "timeout_ms": 60_000,
     });
 
@@ -169,7 +167,8 @@ async fn hs03_concurrent_tool_batch_read_parallel_write_serial_and_cancel_shortc
     ])
     .await;
 
-    let harness = Harness::start().await;
+    let harness =
+        Harness::start_with_config("permission_tier = 3\n\n[sandbox]\nenabled = false\n").await;
     harness.seed_chat_provider(&provider.url).await;
     harness.insert_session(BATCH_SESSION, "hs03 batch");
     std::fs::write(
@@ -271,6 +270,13 @@ async fn hs03_concurrent_tool_batch_read_parallel_write_serial_and_cancel_shortc
     );
     assert_eq!(serial_results[0].call_id, "call-serial-write-0", "写波次结果卡顺序");
     assert_eq!(serial_results[1].call_id, "call-serial-write-1", "写波次结果卡顺序");
+    for (index, result) in serial_results.iter().enumerate() {
+        assert!(
+            result.text.contains(&format!("hs03-write-{}", ["a", "b"][index])),
+            "串行写工具 {index} 必须真实执行，实际 {}",
+            result.text.chars().take(160).collect::<String>()
+        );
+    }
     let serial_elapsed = serial_finished.saturating_duration_since(serial_started);
     println!(
         "[hs03][batch] 单写回合 {baseline_elapsed:?} / 双写回合 {serial_elapsed:?}（串行须多 {SERIAL_EXTRA_MIN:?}）"
@@ -279,13 +285,6 @@ async fn hs03_concurrent_tool_batch_read_parallel_write_serial_and_cancel_shortc
         serial_elapsed >= baseline_elapsed + SERIAL_EXTRA_MIN,
         "写工具未严格串行：双写回合 {serial_elapsed:?} 未比单写回合 {baseline_elapsed:?} 多出 {SERIAL_EXTRA_MIN:?}"
     );
-    for (index, result) in serial_results.iter().enumerate() {
-        assert!(
-            result.text.contains(&format!("hs03-write-{}", ["a", "b"][index])),
-            "串行写工具 {index} 必须真实执行，实际 {}",
-            result.text.chars().take(160).collect::<String>()
-        );
-    }
 
     harness
         .send_prompt(&session_id, "hs03-batch-4", "先失败写再写第二份")
