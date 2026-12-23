@@ -336,6 +336,10 @@ clean-package:
 clean-package:
     if (Test-Path package) { Remove-Item -Recurse -Force package }
 
+# 一键同步 core/desktop/tui 版本号并刷新 4 个 Cargo.lock（支持 27.3.0 / 27.3.0-canary.1）
+bump version:
+    python3 scripts/bump-version.py "{{version}}"
+
 # 清理 core target 中的过期缓存（默认保留最近 7 天活跃产物，同时清掉非 core crate 污染）
 [unix]
 clean-core-stale days="7":
