@@ -103,7 +103,10 @@ pub(crate) fn resolve_command(command: &str, extra_search_paths: &[String]) -> O
 
 /// Windows 的 `Command::new("agy")` 会按 `PATHEXT` 解析到 `agy.exe`；手动探测必须
 /// 复刻同一语义，否则内置预设在 Windows 上永远显示「未检测到」。
-fn resolve_candidate(candidate: &Path, command: &str) -> Option<PathBuf> {
+fn resolve_candidate(
+    candidate: &Path,
+    #[cfg_attr(not(windows), allow(unused_variables))] command: &str,
+) -> Option<PathBuf> {
     if is_executable_file(candidate) {
         return Some(candidate.to_path_buf());
     }
