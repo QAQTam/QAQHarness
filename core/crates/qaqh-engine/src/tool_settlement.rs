@@ -302,6 +302,49 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
         qaqh_tool_core::v2::V3ToolView::ControlAck { tool, message } => {
             ToolArtifactView::ControlAck { tool, message }
         }
+        qaqh_tool_core::v2::V3ToolView::ExploreMap {
+            root,
+            query,
+            files_scanned,
+            files_parsed,
+            total_bytes,
+            truncated,
+            languages,
+            manifests,
+            hotspots,
+        } => ToolArtifactView::ExploreMap {
+            root,
+            query,
+            files_scanned,
+            files_parsed,
+            total_bytes,
+            truncated,
+            languages: languages
+                .into_iter()
+                .map(|lang| qaqh_protocol::ExploreLangCountView {
+                    label: lang.label,
+                    count: lang.count,
+                })
+                .collect(),
+            manifests: manifests
+                .into_iter()
+                .map(|entry| qaqh_protocol::ExploreEntryView {
+                    path: entry.path,
+                    lines: entry.lines,
+                    refs: entry.refs,
+                    summary: entry.summary,
+                })
+                .collect(),
+            hotspots: hotspots
+                .into_iter()
+                .map(|entry| qaqh_protocol::ExploreEntryView {
+                    path: entry.path,
+                    lines: entry.lines,
+                    refs: entry.refs,
+                    summary: entry.summary,
+                })
+                .collect(),
+        },
         qaqh_tool_core::v2::V3ToolView::External { server, tool, payload, preview } => {
             ToolArtifactView::External { server, tool, payload: content_ref(payload), preview }
         }

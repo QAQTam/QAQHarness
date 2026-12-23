@@ -738,9 +738,17 @@ impl AsyncTool for ExploreTool {
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
             ExploreTool.execute(&ctx, args).map_err(to_failure).map(|output| {
-                ToolArtifact::ControlAck {
-                    tool: "explore".to_owned(),
-                    message: output.summary,
+                ToolArtifact::ExploreMap {
+                    root: output.root,
+                    query: output.query,
+                    files_scanned: output.files_scanned.min(u32::MAX as usize) as u32,
+                    files_parsed: output.files_parsed.min(u32::MAX as usize) as u32,
+                    total_bytes: output.total_bytes,
+                    truncated: output.truncated,
+                    languages: output.languages,
+                    manifests: output.manifests,
+                    hotspots: output.hotspots,
+                    model_summary: output.summary,
                 }
             })
         })

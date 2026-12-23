@@ -73,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 18, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 19, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -1741,6 +1741,30 @@ fn all_artifact_view_variants() -> Vec<ToolArtifactView> {
             tool: "write_stdin".into(),
             message: "accepted".into(),
         },
+        ToolArtifactView::ExploreMap {
+            root: ".".into(),
+            query: Some("ringing".into()),
+            files_scanned: 120,
+            files_parsed: 80,
+            total_bytes: 1_048_576,
+            truncated: false,
+            languages: vec![crate::stream::ExploreLangCountView {
+                label: "Rust".into(),
+                count: 80,
+            }],
+            manifests: vec![crate::stream::ExploreEntryView {
+                path: "Cargo.toml".into(),
+                lines: 0,
+                refs: 0,
+                summary: "pkg: demo".into(),
+            }],
+            hotspots: vec![crate::stream::ExploreEntryView {
+                path: "src/lib.rs".into(),
+                lines: 120,
+                refs: 6,
+                summary: "pub fn boot()".into(),
+            }],
+        },
         ToolArtifactView::External {
             server: "ext".into(),
             tool: "mcp_tool".into(),
@@ -1798,7 +1822,7 @@ fn call_with(view: Option<ToolArtifactView>, failure: Option<ToolFailureView>) -
 #[test]
 fn tool_call_view_with_all_artifact_variants_and_failure_roundtrips_through_postcard() {
     let variants = all_artifact_view_variants();
-    assert_eq!(variants.len(), 17, "ToolArtifactView 变体必须全覆盖");
+    assert_eq!(variants.len(), 18, "ToolArtifactView 变体必须全覆盖");
     for view in variants {
         round_trip(call_with(Some(view), None));
     }

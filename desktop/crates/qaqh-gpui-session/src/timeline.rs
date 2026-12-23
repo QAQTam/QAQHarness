@@ -756,6 +756,10 @@ fn args_summary(args: &serde_json::Value) -> Option<String> {
 /// 内容——文本猜测解析（serde_json 信封探测）的替代数据源。
 fn tool_view_output_text(store: &SessionStore, tool: &ToolCallView) -> Option<String> {
     let view = tool.view.as_ref()?;
+    if matches!(view, ToolArtifactView::ExploreMap { .. }) {
+        // ExploreMap 由 `explore_map_body` 渲染结构化视图，绝不把 24K 原文砸进时间线。
+        return Some(String::new());
+    }
     let content = match view {
         ToolArtifactView::FileRead { content, .. } => Some(content),
         ToolArtifactView::FileMutation { diff, .. } => Some(diff),
@@ -765,6 +769,104 @@ fn tool_view_output_text(store: &SessionStore, tool: &ToolCallView) -> Option<St
         _ => None,
     }?;
     Some(store.content_text(content))
+}
+
+fn explore_map_body(tool: &ToolCallView, t: &Palette) -> Option<Div> {
+    let Some(ToolArtifactView::ExploreMap {
+        manifests,
+        hotspots,
+        ..
+    }) = tool.view.as_ref()
+    else {
+        return None;
+    };
+    if manifests.is_empty() && hotspots.is_empty() {
+        return None;
+    }
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_2p5()
+        .py_2()
+        .rounded(px(RADIUS_CONTROL))
+        .border_1()
+        .border_color(t.border_subtle)
+        .bg(t.surface_subtle);
+    if !manifests.is_empty() {
+        let mut group = div().flex().flex_col().gap_0p5();
+        group = group.child(div().text_xs().text_color(t.faint).child("Manifests"));
+        for entry in manifests {
+            group = group.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                            .text_color(t.text)
+                            .child(SharedString::from(entry.path.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(t.faint)
+                            .child(SharedString::from(entry.summary.clone())),
+                    ),
+            );
+        }
+        card = card.child(group);
+    }
+    if !hotspots.is_empty() {
+        let mut group = div().flex().flex_col().gap_1();
+        group = group.child(div().text_xs().text_color(t.faint).child("热点文件"));
+        for entry in hotspots {
+            let meta = if entry.refs > 0 {
+                format!("{}L · refs {}", entry.lines, entry.refs)
+            } else {
+                format!("{}L", entry.lines)
+            };
+            group = group.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                                    .text_color(t.text)
+                                    .child(SharedString::from(entry.path.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(t.faint)
+                                    .child(SharedString::from(meta)),
+                            ),
+                    )
+                    .children((!entry.summary.is_empty()).then(|| {
+                        div()
+                            .truncate()
+                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                            .text_xs()
+                            .text_color(t.dim)
+                            .child(SharedString::from(entry.summary.clone()))
+                    })),
+            );
+        }
+        card = card.child(group);
+    }
+    Some(card)
 }
 
 /// D1-1 §6.1：5 字段脱敏失败卡（stage / code / retryable / summary /
@@ -920,6 +1022,40 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
             lines.push(("工具".into(), tool.clone()));
             lines.push(("回执".into(), message.clone()));
         }
+        ToolArtifactView::ExploreMap {
+            root,
+            query,
+            files_scanned,
+            files_parsed,
+            total_bytes,
+            truncated,
+            languages,
+            ..
+        } => {
+            let size = if *total_bytes >= 1024 * 1024 {
+                format!("{:.1} MiB", *total_bytes as f64 / (1024.0 * 1024.0))
+            } else if *total_bytes >= 1024 {
+                format!("{:.1} KiB", *total_bytes as f64 / 1024.0)
+            } else {
+                format!("{total_bytes} B")
+            };
+            let suffix = if *truncated { "（已截断）" } else { "" };
+            lines.push((
+                "扫描".into(),
+                format!("{root} · {files_scanned} 文件 · {files_parsed} 解析 · {size}{suffix}"),
+            ));
+            if !languages.is_empty() {
+                let summary = languages
+                    .iter()
+                    .map(|l| format!("{} {}", l.label, l.count))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                lines.push(("语言".into(), summary));
+            }
+            if let Some(q) = query.as_deref().filter(|q| !q.is_empty()) {
+                lines.push(("聚焦".into(), q.to_owned()));
+            }
+        }
         ToolArtifactView::External { server, tool: ext_tool, preview, .. } => {
             lines.push(("来源".into(), format!("{server} / {ext_tool}")));
             if !preview.is_empty() {
@@ -1068,6 +1204,9 @@ fn tool_card(
             );
         }
         body = body.child(details);
+    }
+    if let Some(explore_card) = explore_map_body(tool, t) {
+        body = body.child(explore_card);
     }
     if let Some(ToolArtifactView::ImageArtifact {
         mime,

@@ -802,6 +802,13 @@ fn artifact_header(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> Opti
         ToolArtifactView::ControlAck { tool, .. } => Some(ToolHeader::Other {
             label: tool.clone(),
         }),
+        ToolArtifactView::ExploreMap { root, query, .. } => {
+            let label = match query.as_deref().filter(|q| !q.is_empty()) {
+                Some(q) => format!("explore {root} · {q}"),
+                None => format!("explore {root}"),
+            };
+            Some(ToolHeader::Other { label })
+        }
         ToolArtifactView::External { server, tool, .. } => Some(ToolHeader::Other {
             label: format!("{server}/{tool}"),
         }),
@@ -831,6 +838,15 @@ fn artifact_outcome(artifact: Option<&ToolArtifactView>) -> Option<String> {
             } else {
                 Some(format!("{total} 处命中"))
             }
+        }
+        ToolArtifactView::ExploreMap {
+            files_scanned,
+            files_parsed,
+            truncated,
+            ..
+        } => {
+            let suffix = if *truncated { " · 截断" } else { "" };
+            Some(format!("{files_scanned} 文件 · {files_parsed} 解析{suffix}"))
         }
         _ => None,
     }
@@ -921,6 +937,40 @@ fn artifact_body(artifact: Option<&ToolArtifactView>, _tool: &ToolCard) -> Artif
             {
                 text.push_str("\n");
                 text.push_str(task);
+            }
+            ArtifactBody {
+                output: non_empty(&text),
+                ..ArtifactBody::default()
+            }
+        }
+        ToolArtifactView::ExploreMap {
+            languages,
+            manifests,
+            hotspots,
+            ..
+        } => {
+            let mut text = String::new();
+            if !languages.is_empty() {
+                let langs = languages
+                    .iter()
+                    .map(|l| format!("{}:{}", l.label, l.count))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                text.push_str(&format!("langs: {langs}\n"));
+            }
+            for entry in manifests.iter().take(6) {
+                text.push_str(&format!("manifest {} — {}\n", entry.path, entry.summary));
+            }
+            for entry in hotspots.iter().take(10) {
+                let refs = if entry.refs > 0 {
+                    format!(" refs={}", entry.refs)
+                } else {
+                    String::new()
+                };
+                text.push_str(&format!(
+                    "{} ({}L{refs})\n",
+                    entry.path, entry.lines
+                ));
             }
             ArtifactBody {
                 output: non_empty(&text),

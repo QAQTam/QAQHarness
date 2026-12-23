@@ -21,8 +21,9 @@ use crate::session::{BlockView, SessionSummary};
 use crate::team::{GoalView, SubagentSummary, TodoListSnapshot};
 
 pub use crate::tool_view::{
-    McpServerView, McpToolView, ToolArtifactView, ToolFailureView, ToolFileOp, ToolSearchHitView,
-    ToolSubagentOpKind, ToolTaskBoardOpKind, ToolWorktreeOpKind,
+    ExploreEntryView, ExploreLangCountView, McpServerView, McpToolView, ToolArtifactView,
+    ToolFailureView, ToolFileOp, ToolSearchHitView, ToolSubagentOpKind, ToolTaskBoardOpKind,
+    ToolWorktreeOpKind,
 };
 
 /// Blob 流方向角色（同时支撑服务端主动推、客户端按哈希拉与客户端上传附件）。

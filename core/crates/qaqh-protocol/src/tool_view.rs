@@ -241,6 +241,27 @@ pub enum ToolArtifactView {
         /// 回执消息。
         message: String,
     },
+    /// 多语言项目探索图谱（双投影：模型面走紧凑文本，前端只收结构化 Top 摘要）。
+    ExploreMap {
+        /// 探索根展示路径。
+        root: String,
+        /// 可选聚焦关键词。
+        query: Option<String>,
+        /// 扫描到的文件数。
+        files_scanned: u32,
+        /// 执行 AST/结构解析的文件数。
+        files_parsed: u32,
+        /// 扫描总字节数。
+        total_bytes: u64,
+        /// 是否因预算或文件数上限截断。
+        truncated: bool,
+        /// 语言分布。
+        languages: Vec<ExploreLangCountView>,
+        /// 根/关键 manifest 摘要（有限 Top 条目）。
+        manifests: Vec<ExploreEntryView>,
+        /// 热点源码文件（有限 Top 条目）。
+        hotspots: Vec<ExploreEntryView>,
+    },
     /// 外部（MCP）工具产出。
     External {
         /// 服务名。
@@ -252,6 +273,28 @@ pub enum ToolArtifactView {
         /// 预览摘要。
         preview: String,
     },
+}
+
+/// 探索图谱里的单语言文件计数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreLangCountView {
+    /// 语言标签（如 `Rust` / `TS` / `Kotlin`）。
+    pub label: String,
+    /// 文件数量。
+    pub count: u32,
+}
+
+/// 探索图谱里的单条热点或 manifest 条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreEntryView {
+    /// 相对工作区/探索根路径。
+    pub path: String,
+    /// 行数（manifest 条目为 `0`）。
+    pub lines: u32,
+    /// import 引用计数（manifest 条目为 `0`）。
+    pub refs: u32,
+    /// 紧凑摘要或代表性导出符号列表。
+    pub summary: String,
 }
 
 /// 面向前端的脱敏工具失败卡片（物理无 `internal_cause_chain`，

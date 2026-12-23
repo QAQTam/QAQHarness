@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ignore::WalkState;
-use qaqh_tool_core::v2::FoldPolicy;
+use qaqh_tool_core::v2::{ExploreEntry, ExploreLangCount, FoldPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -45,12 +45,28 @@ pub struct ExploreArgs {
     pub max_depth: Option<u64>,
 }
 
+const MAX_VIEW_MANIFESTS: usize = 8;
+const MAX_VIEW_HOTSPOTS: usize = 12;
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ExploreOutput {
+    pub root: String,
+    #[serde(default)]
+    pub query: Option<String>,
     pub summary: String,
     pub files_scanned: usize,
     pub files_parsed: usize,
+    pub total_bytes: u64,
     pub truncated: bool,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub languages: Vec<ExploreLangCount>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub manifests: Vec<ExploreEntry>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub hotspots: Vec<ExploreEntry>,
     #[serde(skip)]
     #[schemars(skip)]
     pub deadline_hit: bool,
@@ -369,11 +385,56 @@ impl ExploreTool {
             budget,
         );
 
+        let languages: Vec<ExploreLangCount> = lang_counts
+            .iter()
+            .map(|(label, count)| ExploreLangCount {
+                label: (*label).to_owned(),
+                count: (*count).min(u32::MAX as usize) as u32,
+            })
+            .collect();
+        let view_manifests: Vec<ExploreEntry> = manifests
+            .iter()
+            .take(MAX_VIEW_MANIFESTS)
+            .map(|(path, items)| ExploreEntry {
+                path: path.clone(),
+                lines: 0,
+                refs: 0,
+                summary: truncate_chars(&items.join(" | "), 120),
+            })
+            .collect();
+        let view_hotspots: Vec<ExploreEntry> = analyzed
+            .iter()
+            .filter(|item| item.lang.is_some() && !item.symbols.is_empty())
+            .take(MAX_VIEW_HOTSPOTS)
+            .map(|item| {
+                let top_syms = item
+                    .symbols
+                    .iter()
+                    .take(4)
+                    .map(|s| s.trim())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                ExploreEntry {
+                    path: item.rel.clone(),
+                    lines: item.lines.min(u32::MAX as usize) as u32,
+                    refs: item.in_degree.min(u32::MAX as usize) as u32,
+                    summary: truncate_chars(&top_syms, 140),
+                }
+            })
+            .collect();
+        let query_clean = (!query_terms.is_empty()).then(|| query_terms.join(" "));
+
         Ok(ExploreOutput {
+            root: display_root.to_owned(),
+            query: query_clean,
             summary,
             files_scanned: scanned.len(),
             files_parsed: parsed_count,
+            total_bytes,
             truncated: truncated_scan || truncated_out,
+            languages,
+            manifests: view_manifests,
+            hotspots: view_hotspots,
             deadline_hit: deadline,
             cancelled_hit: cancelled,
         })

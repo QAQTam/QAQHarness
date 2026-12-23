@@ -171,6 +171,20 @@ pub struct McpToolInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreLangCount {
+    pub label: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreEntry {
+    pub path: String,
+    pub lines: u32,
+    pub refs: u32,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolArtifact {
 
     FileRead {
@@ -262,6 +276,19 @@ pub enum ToolArtifact {
 
     ControlAck { tool: String, message: String },
 
+    ExploreMap {
+        root: String,
+        query: Option<String>,
+        files_scanned: u32,
+        files_parsed: u32,
+        total_bytes: u64,
+        truncated: bool,
+        languages: Vec<ExploreLangCount>,
+        manifests: Vec<ExploreEntry>,
+        hotspots: Vec<ExploreEntry>,
+        model_summary: String,
+    },
+
     External {
         server: String,
         tool: String,
@@ -290,6 +317,7 @@ impl ToolArtifact {
             Self::SurfaceAck { .. } => "surface_ack",
             Self::McpCatalog { .. } => "mcp_catalog",
             Self::ControlAck { .. } => "control_ack",
+            Self::ExploreMap { .. } => "explore_map",
             Self::External { .. } => "external",
         }
     }
@@ -706,6 +734,7 @@ fn summary_line(artifact: &ToolArtifact) -> String {
             out
         }
         ToolArtifact::ControlAck { tool, message } => format!("[{tool}] {message}"),
+        ToolArtifact::ExploreMap { model_summary, .. } => model_summary.clone(),
         _ => artifact.kind().to_string(),
     }
 }
@@ -876,6 +905,17 @@ pub enum V3ToolView {
         tool: String,
         message: String,
     },
+    ExploreMap {
+        root: String,
+        query: Option<String>,
+        files_scanned: u32,
+        files_parsed: u32,
+        total_bytes: u64,
+        truncated: bool,
+        languages: Vec<ExploreLangCount>,
+        manifests: Vec<ExploreEntry>,
+        hotspots: Vec<ExploreEntry>,
+    },
     External {
         server: String,
         tool: String,
@@ -992,6 +1032,28 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
         }
         ToolArtifact::McpCatalog { servers } => V3ToolView::McpCatalog { servers },
         ToolArtifact::ControlAck { tool, message } => V3ToolView::ControlAck { tool, message },
+        ToolArtifact::ExploreMap {
+            root,
+            query,
+            files_scanned,
+            files_parsed,
+            total_bytes,
+            truncated,
+            languages,
+            manifests,
+            hotspots,
+            model_summary: _,
+        } => V3ToolView::ExploreMap {
+            root,
+            query,
+            files_scanned,
+            files_parsed,
+            total_bytes,
+            truncated,
+            languages,
+            manifests,
+            hotspots,
+        },
         ToolArtifact::External {
             server,
             tool,

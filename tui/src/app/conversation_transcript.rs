@@ -123,7 +123,8 @@ fn collect_artifact_content(view: &ToolArtifactView, ids: &mut HashSet<String>) 
         | ToolArtifactView::SkillListing { .. }
         | ToolArtifactView::SurfaceAck { .. }
         | ToolArtifactView::McpCatalog { .. }
-        | ToolArtifactView::ControlAck { .. } => {}
+        | ToolArtifactView::ControlAck { .. }
+        | ToolArtifactView::ExploreMap { .. } => {}
     }
 }
 
