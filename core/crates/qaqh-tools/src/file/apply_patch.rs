@@ -469,14 +469,16 @@ mod tests {
             &ws,
             &serde_json::json!({ "patch": patch }),
         );
-        let envelope = result.payload.render_xml_envelope();
+        let error = result
+            .payload
+            .error
+            .as_ref()
+            .expect("expected structured no_match error");
+        assert_eq!(error.code, "no_match", "got: {error:?}");
         assert!(
-            envelope.contains("error_code=\"no_match\""),
-            "got: {envelope}"
-        );
-        assert!(
-            !envelope.contains("already applied:"),
-            "atomic precheck must not report partial writes on no_match: {envelope}"
+            !result.payload.text.contains("already applied:"),
+            "atomic precheck must not report partial writes on no_match: {}",
+            result.payload.text
         );
 
         assert_eq!(
@@ -510,9 +512,17 @@ mod tests {
             &ws,
             &serde_json::json!({ "patch": patch }),
         );
-        let envelope = result.payload.render_xml_envelope();
-        assert!(envelope.contains("error_code=\"no_match\""), "got: {envelope}");
-        assert!(envelope.contains("zz.txt"), "failed path must appear: {envelope}");
+        let error = result
+            .payload
+            .error
+            .as_ref()
+            .expect("expected structured no_match error");
+        assert_eq!(error.code, "no_match", "got: {error:?}");
+        assert!(
+            result.payload.text.contains("zz.txt"),
+            "failed path must appear: {}",
+            result.payload.text
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("d0.txt")).unwrap(),
             "v0\n"

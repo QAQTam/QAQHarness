@@ -244,9 +244,8 @@ fn desktop_system_prompt(
         "\n[Working loop]\n\
          1. Locate targets with `glob`/`grep` first (pass `context` to skip a follow-up `read` when you only need a small edit anchor), then `read` bounded line ranges; \
          do not shell out (`cat`/`sed`/`head`/`tail`) via `exec_command` to read workspace files.\n\
-         2. Do not redirect command stdout/stderr to log files to limit output; full output streams to the user and large outputs auto-spill to a readable log path.\n\
-         3. Plan multi-step work via `todo_write`/`todo_update`.\n\
-         4. Batch independent reads/edits cleanly, then verify with targeted builds or tests.\n",
+         2. Plan multi-step work via `todo_write`/`todo_update`.\n\
+         3. Batch independent reads/edits cleanly, then verify with targeted builds or tests.\n",
     );
 
     prompt.push_str(PromptTier::for_model(&spec.provider.model).slot());

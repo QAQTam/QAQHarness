@@ -86,7 +86,7 @@ impl AsyncTool for ExecCommandTool {
         spec_of(
             "exec_command",
             ToolDomain::Process,
-            "Run a shell command (streams live to user; large outputs auto-spill to a readable log path—do not redirect stdout/stderr just to save context). Returns exec_session_id if still running.",
+            "Run a shell command; returns exec_session_id if still running.",
             ToolCategory::Exec,
             ToolRisk::Destructive,
             EXEC,

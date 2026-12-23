@@ -488,6 +488,11 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
     };
     let projected = project_model(&artifact, &budget, &fold);
     assert!(projected.continuation.is_some());
+    assert!(
+        projected.text.starts_with("[exec] exit=101\n"),
+        "completed exec output must omit session id: {}",
+        projected.text
+    );
     assert!(projected.text.contains("START_CMD"), "{}", projected.text);
     assert!(projected.text.contains("error[E0308]"), "{}", projected.text);
     assert!(projected.text.contains("Summary: FAILED"), "{}", projected.text);

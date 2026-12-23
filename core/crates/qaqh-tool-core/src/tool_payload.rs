@@ -122,35 +122,34 @@ impl ToolOutputPayload {
         self.truncated = truncated;
     }
 
-    pub fn render_xml_envelope(&self) -> String {
-        let status = match self.status {
-            ToolStatus::Ok => "ok",
-            ToolStatus::Error => "error",
-            ToolStatus::Partial => "partial",
-            ToolStatus::Backgrounded => "backgrounded",
-            ToolStatus::Cancelled => "cancelled",
+    /// Plain tool content for wire formats without a dedicated `is_error` field.
+    /// Successful results pass through bare text; non-ok states carry a minimal header.
+    pub fn render_chat_tool_content(&self) -> String {
+        if self.status == ToolStatus::Ok {
+            return self.text.clone();
+        }
+        let header = match self.status {
+            ToolStatus::Ok => unreachable!(),
+            ToolStatus::Error => match &self.error {
+                Some(error) if error.retryable => format!("[error: {} retryable]", error.code),
+                Some(error) => format!("[error: {}]", error.code),
+                None => "[error]".to_string(),
+            },
+            ToolStatus::Partial => "[partial]".to_string(),
+            ToolStatus::Backgrounded => "[backgrounded]".to_string(),
+            ToolStatus::Cancelled => "[cancelled]".to_string(),
         };
-        let mut out = format!("<qaqh_tool_result status=\"{status}\"");
-        if self.truncated {
-            out.push_str(" truncated=\"true\"");
-        }
-        if let Some(error) = &self.error {
-            out.push_str(&format!(" error_code=\"{}\"", error.code));
-            if error.retryable {
-                out.push_str(" retryable=\"true\"");
-            }
-        }
-        out.push_str(">\n");
         let mut body = self.text.trim_end().to_string();
         if body.is_empty()
             && let Some(error) = &self.error
         {
             body = error.message.clone();
         }
-        let body = body.replace("</qaqh_tool_result>", "<\\/qaqh_tool_result>");
-        out.push_str(&body);
-        out.push_str("\n</qaqh_tool_result>");
-        out
+        if body.is_empty() {
+            header
+        } else {
+            format!("{header}\n{body}")
+        }
     }
 }
 
@@ -159,16 +158,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xml_envelope_shape_is_frozen() {
+    fn chat_tool_content_drops_ok_envelope_and_keeps_minimal_status() {
         let ok = ToolOutputPayload::ok("body");
-        assert_eq!(
-            ok.render_xml_envelope(),
-            "<qaqh_tool_result status=\"ok\">\nbody\n</qaqh_tool_result>"
-        );
+        assert_eq!(ok.render_chat_tool_content(), "body");
+
+        let ok_empty = ToolOutputPayload::ok("");
+        assert_eq!(ok_empty.render_chat_tool_content(), "");
+
         let err = ToolOutputPayload::error_with("permission_denied", "", true, None);
         assert_eq!(
-            err.render_xml_envelope(),
-            "<qaqh_tool_result status=\"error\" error_code=\"permission_denied\" retryable=\"true\">\n\n</qaqh_tool_result>"
+            err.render_chat_tool_content(),
+            "[error: permission_denied retryable]"
+        );
+
+        let err_with_msg = ToolOutputPayload::error_with("no_match", "anchor missing", false, None);
+        assert_eq!(
+            err_with_msg.render_chat_tool_content(),
+            "[error: no_match]\nanchor missing"
         );
     }
 

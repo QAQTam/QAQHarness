@@ -500,19 +500,18 @@ pub fn project_model_for_tool(
             yielded,
             log_path,
         } => {
-            let session_part = exec_session_id
-                .as_ref()
-                .map(|id| format!(" session={id}"))
-                .unwrap_or_default();
             let header = if *yielded {
+                let session_part = exec_session_id
+                    .as_ref()
+                    .map(|id| format!(" session={id}"))
+                    .unwrap_or_default();
                 format!("[exec] running{session_part}")
             } else {
                 format!(
-                    "[exec] exit={}{}",
+                    "[exec] exit={}",
                     exit_code
                         .map(|c| c.to_string())
                         .unwrap_or_else(|| "?".to_string()),
-                    session_part
                 )
             };
             let (body, continuation) = match output {

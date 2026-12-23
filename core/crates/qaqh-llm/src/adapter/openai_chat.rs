@@ -541,7 +541,7 @@ pub(crate) fn to_openai_chat_body_with_profile(
                         } else {
                             tool_use_id.clone()
                         },
-                        "content": result.render_xml_envelope(),
+                        "content": result.render_chat_tool_content(),
                     }));
                 }
             }
