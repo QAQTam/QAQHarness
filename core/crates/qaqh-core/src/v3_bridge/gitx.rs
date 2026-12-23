@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use qaqh_protocol::{
-    GitStatus, GitUnpushedCommit, GitxRequest, GitxResponse, RpcError, SessionId, WorktreeView,
+    GitBlameInfo, GitStatus, GitUnpushedCommit, GitxRequest, GitxResponse, RpcError, SessionId,
+    WorktreeView,
 };
 use qaqh_gitx::{GitxError, WorktreeManager};
 use qaqh_session::db::{DbError, sessions, workspace};
@@ -84,6 +85,32 @@ pub(super) async fn handle(
                 .map(map_worktree)
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(GitxResponse::Worktrees(worktrees))
+        }
+        GitxRequest::BlameLine {
+            session_id,
+            path,
+            line,
+        } => {
+            backend.session_for(context, &session_id).await?;
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+
+            let blame = tokio::task::spawn_blocking(move || {
+                let root = super::workspace::effective_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                WorktreeManager::new(root)
+                    .blame_line(&path, line)
+                    .map_err(map_gitx_error)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx blame task: {error}")))??;
+            Ok(GitxResponse::BlameLine(blame.map(|info| GitBlameInfo {
+                commit: info.commit,
+                short_commit: info.short_commit,
+                author: info.author,
+                committed_at_ms: info.committed_at_ms,
+                summary: info.summary,
+            })))
         }
     }
 }

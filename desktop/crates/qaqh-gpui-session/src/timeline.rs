@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, Entity, FollowMode,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, DragMoveEvent, Entity,
+    FollowMode, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     div, list, px, relative,
 };
 use gpui_kit::base::{SelectableText, TextSelection};
@@ -379,30 +379,36 @@ pub(crate) fn display_index_for_entry(
     (0, None)
 }
 
-/// 「复制对话」:跟随最后一条 assistant 输出,把当前时间线全文写进剪贴板。
-fn copy_conversation_chip(entity: &Entity<SessionStore>, t: &Palette) -> AnyElement {
+/// 「复制回复」:跟随最后一条 assistant 输出,把该条回复的原始 Markdown 写入剪贴板（icon-first）。
+fn copy_last_reply_button(
+    entity: &Entity<SessionStore>,
+    entry_idx: usize,
+    t: &Palette,
+) -> AnyElement {
     let entity = entity.downgrade();
     div()
-        .id("copy-conversation")
+        .id("copy-last-reply")
         .mt_1p5()
         .self_start()
+        .size(px(24.))
         .flex()
         .items_center()
-        .gap_1p5()
-        .px_2p5()
-        .py_1()
+        .justify_center()
         .rounded(px(RADIUS_CHIP))
         .cursor_pointer()
-        .text_xs()
         .text_color(t.dim)
         .hover(|style| style.bg(t.hover).text_color(t.text))
-        .child(Icon::new(IconName::Copy).with_size(Size::XSmall).text_color(t.dim))
-        .child("复制全文对话")
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("复制此条回复").build(window, cx)
+        })
+        .child(Icon::new(IconName::Copy).with_size(Size::XSmall))
         .on_click(move |_, _, cx| {
             let _ = entity.update(cx, |store, cx| {
-                let text = crate::controls::conversation_text(store);
-                if !text.is_empty() {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                if let Some(block) = store.entries.get(entry_idx) {
+                    let text = content_text(store, &block.content);
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                    }
                 }
             });
         })
@@ -3103,7 +3109,7 @@ impl Render for SessionStore {
             self.timeline_follow_setting = Some(follow);
         }
 
-        // 仅在非运行态挂载底部「复制全文对话」操作条，避免执行中途在过程旁白下误显。
+        // 仅在非运行态挂载底部「复制此条回复」图标按钮，避免执行中途在过程旁白下误显。
         let last_assistant = (!self.is_running()).then(|| {
             display_items.iter().rev().find_map(|item| match item {
                 TimelineItem::Single(idx)
@@ -3192,7 +3198,11 @@ impl Render for SessionStore {
                                     }
                                 }
                                 if last_assistant == Some(*entry_idx) {
-                                    row = row.child(prose_rail(&ty).child(copy_conversation_chip(&entity, &t)));
+                                    row = row.child(
+                                        prose_rail(&ty).child(copy_last_reply_button(
+                                            &entity, *entry_idx, &t,
+                                        )),
+                                    );
                                 }
                                 row.into_any_element()
                             }
@@ -3636,11 +3646,33 @@ impl Render for SessionStore {
             .child(bottom_dock);
 
         div()
+            .id("session-stage-row")
             .relative()
             .flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .on_drag_move::<crate::overview_panel::OverviewDrag>(cx.listener(
+                |store, event: &DragMoveEvent<crate::overview_panel::OverviewDrag>, _, cx| {
+                    store.update_overview_drag(event.event.position.x, cx);
+                },
+            ))
+            .on_drop::<crate::overview_panel::OverviewDrag>(cx.listener(|store, _, _, cx| {
+                store.finish_overview_drag(cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|store, _, _, cx| {
+                    store.finish_overview_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|store, _, _, cx| {
+                    store.finish_overview_drag(cx);
+                }),
+            )
+            .child(self.overview_stage_probe())
             .child(conversation)
             .children(crate::overview_panel::render(self, &t, &ty, window, cx))
             .children(crate::terminal_panel::render(self, &t, &ty, window, cx))

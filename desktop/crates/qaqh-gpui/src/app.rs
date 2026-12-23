@@ -162,6 +162,9 @@ fn spawn_main_window(cx: &mut App) -> gpui_kit::Task<MainWindow> {
     });
     window_options.window_min_size = Some(size(px(860.), px(560.)));
     window_options.window_background = WindowBackgroundAppearance::MicaBackdrop;
+    // 在 Wayland 首次 commit 前声明 app_id，确保任务栏匹配 .desktop 图标；
+    // 回调内仍调用 window.set_app_id，覆盖仅在该处设置 WM_CLASS 的 X11 后端。
+    window_options.app_id = Some("io.github.QAQTam.QAQHarness".into());
     if let Some(titlebar) = window_options.titlebar.as_mut() {
         titlebar.title = Some("QAQ Harness".into());
     }
@@ -218,8 +221,6 @@ fn spawn_main_window(cx: &mut App) -> gpui_kit::Task<MainWindow> {
                             saving.update(cx, |daemon, cx| {
                                 #[cfg(feature = "acceptance")]
                                 crate::acceptance::poll(daemon, _window, cx);
-                                // 非活跃缓存会话压缩(离开前台 60s:释放终端网格 + 裁时间线尾窗)。
-                                daemon.sweep_inactive_stores(cx);
                                 // 浏览器登录流程:2s 轮询 sign_in.status 至终态。
                                 daemon.poll_sign_in();
                                 for store in &daemon.stores {

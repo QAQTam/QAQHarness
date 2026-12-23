@@ -180,32 +180,42 @@ impl Render for DaemonStore {
                         .rounded(px(RADIUS_CONTROL))
                         .cursor_pointer()
                         .hover(|style| style.bg(t.hover))
-                        .on_click(cx.listener(
+                        .on_aux_click(cx.listener({
+                            let group_id_for_ctx = group_id_for_ctx.clone();
+                            let group_title_for_ctx = group_title_for_ctx.clone();
+                            let group_session_ids = group_session_ids.clone();
                             move |daemon: &mut DaemonStore,
                                   event: &ClickEvent,
                                   window: &mut Window,
                                   cx: &mut Context<DaemonStore>| {
-                                if event.is_secondary() {
-                                    if let Some(workspace_id) = group_id_for_ctx.clone() {
-                                        let position = event.mouse_position().unwrap_or_default();
-                                        let size = window.viewport_size();
-                                        daemon.ctx_menu = Some(crate::daemon::SidebarCtxMenu {
-                                            target: crate::daemon::SidebarCtxTarget::Workspace {
-                                                workspace_id,
-                                                title: group_title_for_ctx.clone(),
-                                                archived_view: daemon.show_archived,
-                                                session_ids: group_session_ids.clone(),
-                                            },
-                                            position: gpui_kit::point(
-                                                position.x.min(size.width - px(180.)).max(px(0.)),
-                                                position.y.min(size.height - px(120.)).max(px(0.)),
-                                            ),
-                                            confirm_delete: false,
-                                        });
-                                        cx.notify();
-                                    }
+                                if !event.is_secondary() {
                                     return;
                                 }
+                                if let Some(workspace_id) = group_id_for_ctx.clone() {
+                                    let position = event.mouse_position().unwrap_or_default();
+                                    let size = window.viewport_size();
+                                    daemon.ctx_menu = Some(crate::daemon::SidebarCtxMenu {
+                                        target: crate::daemon::SidebarCtxTarget::Workspace {
+                                            workspace_id,
+                                            title: group_title_for_ctx.clone(),
+                                            archived_view: daemon.show_archived,
+                                            session_ids: group_session_ids.clone(),
+                                        },
+                                        position: gpui_kit::point(
+                                            position.x.min(size.width - px(180.)).max(px(0.)),
+                                            position.y.min(size.height - px(120.)).max(px(0.)),
+                                        ),
+                                        confirm_delete: false,
+                                    });
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                        .on_click(cx.listener(
+                            move |daemon: &mut DaemonStore,
+                                  _event: &ClickEvent,
+                                  _window: &mut Window,
+                                  cx: &mut Context<DaemonStore>| {
                                 if was_collapsed {
                                     daemon.collapsed.remove(&title);
                                 } else {
@@ -266,6 +276,7 @@ impl Render for DaemonStore {
             let active_id_for_grp = active_id.clone();
             let daemon_for_grp = daemon_entity.clone();
             let anchors_for_grp = self.handoff_anchors.clone();
+            let failed_for_grp = self.failed_sessions.clone();
             let has_more = query.is_empty() && group_rows.len() > WORKSPACE_PREVIEW_LIMIT;
             let show_all = !has_more || self.expanded_more.contains(&key);
             let primary_len = if has_more {
@@ -289,6 +300,7 @@ impl Render for DaemonStore {
                                 &rename_draft,
                                 active_id_for_grp.as_ref(),
                                 active_tone,
+                                &failed_for_grp,
                                 &daemon_for_grp,
                                 &anchors_for_grp,
                                 &t,
@@ -308,6 +320,7 @@ impl Render for DaemonStore {
                     &rename_draft,
                     active_id_for_grp.as_ref(),
                     active_tone,
+                    &failed_for_grp,
                     &daemon_for_grp,
                     &anchors_for_grp,
                     &t,
@@ -422,7 +435,9 @@ impl Render for DaemonStore {
                 IconName::House,
                 "主页",
                 None,
-                !self.settings_open && self.section == PrimarySection::Home,
+                !self.settings_open
+                    && self.section == PrimarySection::Home
+                    && (self.new_session_open || self.current.is_none()),
                 &t,
                 cx.listener(|daemon, _, window, cx| {
                     daemon.navigate(PrimarySection::Home, window, cx);
@@ -879,7 +894,10 @@ fn ctx_menu_element(
                         };
                         let state =
                             cx.new(|cx| InputState::new(window, cx).placeholder("输入新标题…"));
-                        state.update(cx, |field, cx| field.set_value(&title, window, cx));
+                        state.update(cx, |field, cx| {
+                            field.set_value(&title, window, cx);
+                            field.focus(window, cx);
+                        });
                         let emitter = state.clone();
                         let sid = session_id.clone();
                         cx.subscribe(
@@ -1019,7 +1037,10 @@ fn ctx_menu_element(
                     move |daemon: &mut DaemonStore, _, window: &mut Window, cx| {
                         let state = cx
                             .new(|cx| InputState::new(window, cx).placeholder("输入工作区名称…"));
-                        state.update(cx, |field, cx| field.set_value(&current_title, window, cx));
+                        state.update(cx, |field, cx| {
+                            field.set_value(&current_title, window, cx);
+                            field.focus(window, cx);
+                        });
                         let emitter = state.clone();
                         let wid = workspace_id.clone();
                         cx.subscribe(
@@ -1186,6 +1207,10 @@ fn ctx_menu_element(
                 .on_click(cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
                     daemon.ctx_menu = None;
                     cx.notify();
+                }))
+                .on_aux_click(cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
+                    daemon.ctx_menu = None;
+                    cx.notify();
                 })),
         )
         .child(card_el)
@@ -1229,6 +1254,7 @@ fn render_session_rows(
     rename_draft: &Option<(crate::daemon::RenameTarget, gpui_kit::Entity<InputState>)>,
     active_id: Option<&qaqh_protocol::SessionId>,
     active_tone: Option<bool>,
+    failed_sessions: &std::collections::HashSet<qaqh_protocol::SessionId>,
     daemon_entity: &gpui_kit::Entity<DaemonStore>,
     anchors: &qaqh_gpui_session::handoff::HandoffAnchors,
     t: &Palette,
@@ -1267,31 +1293,44 @@ fn render_session_rows(
         }
         let selected = active_id == Some(&row.id);
         let id = row.id.clone();
+        let aux_id = id.clone();
         let archived = row.archived;
         let daemon_click = daemon_entity.clone();
-        let listener = move |event: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+        let daemon_aux = daemon_entity.clone();
+        let on_click = move |_event: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
             let _ = daemon_click.update(cx, |daemon, cx| {
-                if event.is_secondary() {
-                    let position = event.mouse_position().unwrap_or_default();
-                    let size = window.viewport_size();
-                    daemon.ctx_menu = Some(crate::daemon::SidebarCtxMenu {
-                        target: crate::daemon::SidebarCtxTarget::Session {
-                            session_id: id.clone(),
-                            archived,
-                        },
-                        position: gpui_kit::point(
-                            position.x.min(size.width - px(180.)).max(px(0.)),
-                            position.y.min(size.height - px(120.)).max(px(0.)),
-                        ),
-                        confirm_delete: false,
-                    });
-                } else {
-                    daemon.select(id.clone(), window, cx);
-                }
+                daemon.select(id.clone(), window, cx);
                 cx.notify();
             });
         };
-        let tone = if selected { active_tone } else { None };
+        let on_aux_click = move |event: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+            if !event.is_secondary() {
+                return;
+            }
+            let _ = daemon_aux.update(cx, |daemon, cx| {
+                let position = event.mouse_position().unwrap_or_default();
+                let size = window.viewport_size();
+                daemon.ctx_menu = Some(crate::daemon::SidebarCtxMenu {
+                    target: crate::daemon::SidebarCtxTarget::Session {
+                        session_id: aux_id.clone(),
+                        archived,
+                    },
+                    position: gpui_kit::point(
+                        position.x.min(size.width - px(180.)).max(px(0.)),
+                        position.y.min(size.height - px(120.)).max(px(0.)),
+                    ),
+                    confirm_delete: false,
+                });
+                cx.notify();
+            });
+        };
+        let tone = if selected {
+            active_tone
+        } else if failed_sessions.contains(&row.id) {
+            Some(false)
+        } else {
+            None
+        };
         list = list.child(sidebar_row(
             row,
             display_title.as_ref(),
@@ -1301,7 +1340,8 @@ fn render_session_rows(
             tone,
             t,
             animate_motion,
-            listener,
+            on_click,
+            on_aux_click,
         ));
     }
     list

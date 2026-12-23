@@ -91,6 +91,10 @@ pub enum SessionNavEvent {
     SidePanelOpenChanged {
         open: bool,
     },
+    /// Overview 抽屉比例变更（拖拽松手或双击复位时触发持久化）。
+    OverviewRatioChanged {
+        ratio: Option<f32>,
+    },
     OpenAccess,
     /// 交接分叉:壳层建会话并在 `Created` 回执后投递首条 `SendPrompt`(交接文档)。
     HandoffFork {
@@ -1559,9 +1563,10 @@ provider_retry: None,
             .filter(|cwd| !cwd.is_empty())
             .map(|cwd| {
                 let trimmed = cwd.trim_end_matches(['/', '\\']);
-                let tail = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-                gpui_kit::SharedString::from(tail.to_owned())
+                trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
             })
+            .filter(|tail| !tail.is_empty() && !tail.starts_with("ses_"))
+            .map(|tail| gpui_kit::SharedString::from(tail.to_owned()))
     }
 
     /// 清洗后展示标题:拦截空串/"(无标题)"/"ses_*" ULID,避免内部 ID 泄露到标题位。
@@ -1659,11 +1664,6 @@ provider_retry: None,
     /// 跟底滑窗薄调用:裁剪策略全部在 `window_budget` 子模块内。
     pub fn enforce_window_budget(&mut self, allow_head_trim: bool) {
         crate::window_budget::enforce(self, allow_head_trim);
-    }
-
-    /// 非活跃压缩薄调用:释放终端网格并把时间线裁到最近 100 块。
-    pub fn compact_inactive(&mut self) {
-        crate::window_budget::compact_inactive(self);
     }
 
     /// 当前会话的上下文占用与请求缓存命中统计(权威单轮口径，委托给 `telemetry` 子模块)。

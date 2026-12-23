@@ -20,12 +20,56 @@ import os
 import platform
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
+
+APP_ID = "io.github.QAQTam.QAQHarness"
+
+
+def extract_ico_png_icons(ico_path: Path, bundle_dir: Path) -> list[Path]:
+    """从单源 `app.ico` 提取全部 PNG 帧，落盘到标准 freedesktop hicolor 目录。"""
+    if not ico_path.is_file():
+        raise SystemExit(f"FAIL: missing app icon at {ico_path}")
+    data = ico_path.read_bytes()
+    if len(data) < 6:
+        raise SystemExit(f"FAIL: invalid ICO header in {ico_path}")
+    reserved, ico_type, count = struct.unpack_from("<HHH", data, 0)
+    if reserved != 0 or ico_type != 1 or count == 0:
+        raise SystemExit(f"FAIL: unexpected ICO header in {ico_path}")
+    if len(data) < 6 + count * 16:
+        raise SystemExit(f"FAIL: truncated ICO directory in {ico_path}")
+
+    written: list[Path] = []
+    seen_sizes: set[int] = set()
+    for idx in range(count):
+        w, h, _colors, _res, _planes, _bpp, size, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + idx * 16
+        )
+        width = w or 256
+        height = h or 256
+        if width != height:
+            raise SystemExit(f"FAIL: non-square icon frame {width}x{height} in {ico_path}")
+        if offset + size > len(data):
+            raise SystemExit(f"FAIL: truncated icon frame {idx} in {ico_path}")
+        frame = data[offset : offset + size]
+        if not frame.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise SystemExit(
+                f"FAIL: ICO frame {idx} ({width}x{height}) in {ico_path} is not PNG-encoded"
+            )
+        if width in seen_sizes:
+            raise SystemExit(f"FAIL: duplicate icon size {width}x{width} in {ico_path}")
+        seen_sizes.add(width)
+
+        dest = bundle_dir / "icons" / "hicolor" / f"{width}x{width}" / "apps" / f"{APP_ID}.png"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(frame)
+        written.append(dest)
+    return written
 
 
 def read_workspace_version(manifest: Path) -> str:
@@ -69,15 +113,17 @@ def write_text_exec(path: Path, content: str, executable: bool = False) -> None:
 
 
 def render_unix_installer() -> str:
-    return """#!/usr/bin/env bash
+    return f"""#!/usr/bin/env bash
 set -euo pipefail
 
-SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PREFIX="${QAQH_INSTALL_DIR:-$HOME/.local/lib/qaqharness}"
-BIN_DIR="${QAQH_BIN_DIR:-$HOME/.local/bin}"
-APPS_DIR="$HOME/.local/share/applications"
+SRC_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+PREFIX="${{QAQH_INSTALL_DIR:-$HOME/.local/lib/qaqharness}}"
+BIN_DIR="${{QAQH_BIN_DIR:-$HOME/.local/bin}}"
+DATA_DIR="${{XDG_DATA_HOME:-$HOME/.local/share}}"
+APPS_DIR="$DATA_DIR/applications"
+ICON_BASE="$DATA_DIR/icons/hicolor"
 
-mkdir -p "$PREFIX" "$BIN_DIR" "$APPS_DIR"
+mkdir -p "$PREFIX" "$BIN_DIR" "$APPS_DIR" "$ICON_BASE"
 for file in qaqh qaqh-gpui qaqh-tui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
     if [ -f "$SRC_DIR/$file" ]; then
         cp -f "$SRC_DIR/$file" "$PREFIX/$file"
@@ -88,7 +134,19 @@ ln -sf "$PREFIX/qaqh" "$BIN_DIR/qaqh"
 ln -sf "$PREFIX/qaqh-gpui" "$BIN_DIR/qaqh-gpui"
 ln -sf "$PREFIX/qaqh-tui" "$BIN_DIR/qaqh-tui"
 
-cat >"$APPS_DIR/io.github.QAQTam.QAQHarness.desktop" <<EOF
+shopt -s nullglob
+icon_files=("$SRC_DIR"/icons/hicolor/*/apps/{APP_ID}.png)
+shopt -u nullglob
+if [ "${{#icon_files[@]}}" -eq 0 ]; then
+    echo "ERROR: missing bundled icons under $SRC_DIR/icons/hicolor" >&2
+    exit 1
+fi
+for icon in "${{icon_files[@]}}"; do
+    size_dir="$(basename "$(dirname "$(dirname "$icon")")")"
+    install -Dm644 "$icon" "$ICON_BASE/$size_dir/apps/{APP_ID}.png"
+done
+
+cat >"$APPS_DIR/{APP_ID}.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=QAQHarness
@@ -96,7 +154,17 @@ Comment=Rust Native AI Agent Harness
 Exec=$BIN_DIR/qaqh-gpui
 Terminal=false
 Categories=Development;IDE;
+StartupWMClass={APP_ID}
+Icon={APP_ID}
 EOF
+chmod 644 "$APPS_DIR/{APP_ID}.desktop"
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$ICON_BASE" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+fi
 
 echo "Installed QAQHarness to $PREFIX"
 echo "CLI linked at $BIN_DIR/qaqh (ensure $BIN_DIR is in your PATH)"
@@ -106,12 +174,22 @@ echo "Terminal-only client: qaqh-tui  |  qaqh-tui doctor"
 
 
 def render_unix_uninstaller() -> str:
-    return """#!/usr/bin/env bash
+    return f"""#!/usr/bin/env bash
 set -euo pipefail
-PREFIX="${QAQH_INSTALL_DIR:-$HOME/.local/lib/qaqharness}"
-BIN_DIR="${QAQH_BIN_DIR:-$HOME/.local/bin}"
-rm -f "$BIN_DIR/qaqh" "$BIN_DIR/qaqh-gpui" "$BIN_DIR/qaqh-tui" "$HOME/.local/share/applications/io.github.QAQTam.QAQHarness.desktop"
+PREFIX="${{QAQH_INSTALL_DIR:-$HOME/.local/lib/qaqharness}}"
+BIN_DIR="${{QAQH_BIN_DIR:-$HOME/.local/bin}}"
+DATA_DIR="${{XDG_DATA_HOME:-$HOME/.local/share}}"
+APPS_DIR="$DATA_DIR/applications"
+ICON_BASE="$DATA_DIR/icons/hicolor"
+rm -f "$BIN_DIR/qaqh" "$BIN_DIR/qaqh-gpui" "$BIN_DIR/qaqh-tui" "$APPS_DIR/{APP_ID}.desktop"
+rm -f "$ICON_BASE"/*/apps/{APP_ID}.png
 rm -rf "$PREFIX"
+if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d "$ICON_BASE" ]; then
+    gtk-update-icon-cache -f -t "$ICON_BASE" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$APPS_DIR" ]; then
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+fi
 echo "Uninstalled QAQHarness from $PREFIX"
 """
 
@@ -246,6 +324,7 @@ def main() -> None:
         (bundle_dir / "install.ps1").write_text(render_windows_installer(), encoding="utf-8")
         (bundle_dir / "uninstall.ps1").write_text(render_windows_uninstaller(), encoding="utf-8")
     else:
+        extract_ico_png_icons(repo_root / "desktop/packaging/app.ico", bundle_dir)
         write_text_exec(bundle_dir / "install.sh", render_unix_installer(), executable=True)
         write_text_exec(bundle_dir / "uninstall.sh", render_unix_uninstaller(), executable=True)
 
@@ -268,9 +347,9 @@ def main() -> None:
         "git_rev": git_rev,
         "sha256": {},
     }
-    for path in sorted(bundle_dir.iterdir()):
+    for path in sorted(bundle_dir.rglob("*")):
         if path.is_file():
-            manifest["sha256"][path.name] = sha256_file(path)
+            manifest["sha256"][path.relative_to(bundle_dir).as_posix()] = sha256_file(path)
     (bundle_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )

@@ -4,12 +4,52 @@
 //! （工作区/配置/Providers/MCP），不存在任何定时拉取。
 
 use gpui_kit::Context;
+use qaqh_gpui_session::nav_projection::SessionProjection;
 use qaqh_gpui_session::store::rows_from;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_gpui_wire::delivery::DeliveryState;
-use qaqh_protocol::{CommandResponse, DaemonEvent, SessionId, SessionSummary, WorkspaceRequest};
+use qaqh_protocol::{
+    CommandResponse, DaemonEvent, SessionId, SessionSummary, WorkspaceEntry, WorkspaceRequest,
+};
 
 use crate::daemon::{DaemonStore, PrimarySection};
+
+/// 启动首屏路由判定（纯函数）：
+/// - 后端无活动会话（冷启动）→ `None`（停留在新首页）
+/// - 仅 1 个活动会话 → 跳入该会话
+/// - 多个活动会话 → 优先跳回关闭前的 `recent_session`（若在活动集中，其次若未归档存在），否则取最近更新的活动会话。
+pub(crate) fn pick_startup_session(
+    sessions: &[qaqh_gpui_session::store::SessionRow],
+    recent_session: Option<&str>,
+) -> Option<SessionId> {
+    let mut active: Vec<&qaqh_gpui_session::store::SessionRow> = sessions
+        .iter()
+        .filter(|row| !row.archived && !matches!(row.activity, qaqh_protocol::ActivityState::Idle))
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    if active.len() == 1 {
+        return Some(active[0].id.clone());
+    }
+    if let Some(recent_id) = recent_session.and_then(|raw| SessionId::new(raw.to_owned()).ok()) {
+        if active.iter().any(|row| row.id == recent_id) {
+            return Some(recent_id);
+        }
+        if sessions
+            .iter()
+            .any(|row| !row.archived && row.id == recent_id)
+        {
+            return Some(recent_id);
+        }
+    }
+    active.sort_by(|a, b| {
+        b.updated_at_ms
+            .cmp(&a.updated_at_ms)
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
+    Some(active[0].id.clone())
+}
 
 /// 命令回执 → 投递状态（被拒判定沿用 V3 错误文案约定）。
 pub(crate) fn delivered_state(result: &Result<CommandResponse, String>) -> DeliveryState {
@@ -52,7 +92,14 @@ impl DaemonStore {
                     row.activity = activity;
                     changed = true;
                 }
-                if changed {
+                let active_changed = if matches!(activity, qaqh_protocol::ActivityState::Running)
+                    && self.failed_sessions.remove(&session_id)
+                {
+                    true
+                } else {
+                    false
+                };
+                if changed || active_changed {
                     cx.notify();
                 }
             }
@@ -71,6 +118,66 @@ impl DaemonStore {
                 }
             }
         }
+    }
+
+    /// 按已知回合终态色调维护 `failed_sessions`（切走后仍保留红感叹号）。
+    pub(crate) fn sync_failed_session(&mut self, session_id: &SessionId, tone: Option<bool>) {
+        match tone {
+            Some(false) => {
+                self.failed_sessions.insert(session_id.clone());
+            }
+            Some(true) => {
+                self.failed_sessions.remove(session_id);
+            }
+            None => {}
+        }
+    }
+
+    /// 工作区全量权威刷新：替换名册并同步会话 `workspace_id` 归属（覆盖 MoveSession / Delete）。
+    pub(crate) fn apply_workspaces(
+        &mut self,
+        entries: Vec<WorkspaceEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        let membership: std::collections::HashMap<SessionId, qaqh_protocol::WorkspaceId> = entries
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .session_ids
+                    .iter()
+                    .map(|sid| (sid.clone(), entry.id.clone()))
+            })
+            .collect();
+        for summary in &mut self.summaries {
+            summary.workspace_id = membership.get(&summary.session_id).cloned();
+        }
+        for row in &mut self.sessions {
+            row.workspace_id = membership.get(&row.id).cloned();
+        }
+        for store in &self.stores {
+            let sid = store.read(cx).session_id.clone();
+            let next_wid = membership.get(&sid).cloned();
+            store.update(cx, |store, _| {
+                if let Some(settings) = store.settings.as_mut() {
+                    settings.workspace_id = next_wid;
+                }
+            });
+        }
+        self.workspaces = entries;
+        self.splash.mark_workspaces_ready();
+        cx.notify();
+    }
+
+    /// 新建工作区回执即时幂等 upsert（不等后续 `WorkspacesChanged` 重取）。
+    pub(crate) fn upsert_workspace(&mut self, entry: WorkspaceEntry, cx: &mut Context<Self>) {
+        match self.workspaces.iter_mut().find(|slot| slot.id == entry.id) {
+            Some(slot) => *slot = entry,
+            None => self.workspaces.push(entry),
+        }
+        self.workspaces
+            .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        self.splash.mark_workspaces_ready();
+        cx.notify();
     }
 
     /// 会话摘要 upsert：名册行、摘要表与已打开会话 store 三处同时对齐（幂等）。
@@ -137,14 +244,26 @@ impl DaemonStore {
         self.summaries
             .retain(|summary| &summary.session_id != session_id);
         self.sessions.retain(|row| &row.id != session_id);
+        let removed_store = self
+            .stores
+            .iter()
+            .any(|store| &store.read(cx).session_id == session_id);
+        self.stores
+            .retain(|store| &store.read(cx).session_id != session_id);
+        self.session_subs.retain(|(id, _)| id != session_id);
+        self.failed_sessions.remove(session_id);
         let removed_current = self
             .current
             .as_ref()
             .is_some_and(|store| &store.read(cx).session_id == session_id);
         if removed_current {
             self.current = None;
+            self.projection = SessionProjection::default();
         }
-        if before != self.summaries.len() + self.sessions.len() || removed_current {
+        if before != self.summaries.len() + self.sessions.len()
+            || removed_store
+            || removed_current
+        {
             cx.notify();
         }
     }
@@ -468,7 +587,9 @@ mod tests {
             daemon.summaries = vec![old.clone()];
             daemon.sessions = rows_from(&[old.clone()]);
             let store = attach_store(daemon, cx, window, &id, Some(old));
-            daemon.current = Some(store);
+            daemon.current = Some(store.clone());
+            daemon.projection = SessionProjection::of(store.read(cx));
+            drop(store);
 
             daemon.handle(
                 BridgeMsg::Daemon(DaemonEvent::SessionRemoved {
@@ -479,7 +600,10 @@ mod tests {
             );
             assert!(daemon.summaries.is_empty());
             assert!(daemon.sessions.is_empty());
+            assert!(daemon.stores.is_empty(), "删除会话必须同步移除 stores 槽位");
+            assert!(daemon.session_subs.is_empty(), "删除会话必须同步移除订阅");
             assert!(daemon.current.is_none(), "当前会话被删除必须退回欢迎态");
+            assert_eq!(daemon.projection, SessionProjection::default());
             assert!(drain(rx).is_empty());
         });
     }
@@ -618,6 +742,299 @@ mod tests {
                 daemon.config.as_ref(),
                 Some(&authoritative),
                 "权威 FullDocument 必须覆盖本地乐观投影"
+            );
+        });
+    }
+
+    /// 宪法 #12 红→绿：`BridgeMsg::Workspace(Ok(Created|List))` 必须实时更新工作区与会话归属
+    /// （覆盖新建、重命名、移动会话与移除工作区后解绑会话）。
+    #[test]
+    fn workspace_responses_update_list_created_and_session_membership() {
+        use qaqh_protocol::{WorkspaceId, WorkspaceResponse};
+
+        run_headless(|daemon, window, cx, _rx| {
+            let sid = SessionId::new("SES-WS-MEMBER").expect("sid");
+            let wid1 = WorkspaceId::new("ws_one").expect("wid1");
+            let wid2 = WorkspaceId::new("ws_two").expect("wid2");
+            let s = summary(&sid, "会话", 1);
+            daemon.summaries = vec![s.clone()];
+            daemon.sessions = rows_from(&[s.clone()]);
+            let store = attach_store(daemon, cx, window, &sid, Some(s));
+
+            let entry1 = WorkspaceEntry {
+                id: wid1.clone(),
+                path: "/repo/one".into(),
+                title: "One".into(),
+                order: 2,
+                session_ids: Vec::new(),
+                missing_dir: false,
+            };
+            let entry2 = WorkspaceEntry {
+                id: wid2.clone(),
+                path: "/repo/two".into(),
+                title: "Two".into(),
+                order: 1,
+                session_ids: vec![sid.clone()],
+                missing_dir: false,
+            };
+
+            // Created 即时入表并按 (order, id) 排序，幂等重放不重复。
+            daemon.handle(
+                BridgeMsg::Workspace(Ok(WorkspaceResponse::Created(entry1.clone()))),
+                window,
+                cx,
+            );
+            daemon.handle(
+                BridgeMsg::Workspace(Ok(WorkspaceResponse::Created(entry2.clone()))),
+                window,
+                cx,
+            );
+            daemon.handle(
+                BridgeMsg::Workspace(Ok(WorkspaceResponse::Created(entry1.clone()))),
+                window,
+                cx,
+            );
+            assert_eq!(
+                daemon
+                    .workspaces
+                    .iter()
+                    .map(|w| w.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["ws_two", "ws_one"]
+            );
+
+            // List 全量替换并同步会话 workspace_id（模拟 MoveSession）。
+            daemon.handle(
+                BridgeMsg::Workspace(Ok(WorkspaceResponse::List(vec![
+                    WorkspaceEntry {
+                        session_ids: vec![sid.clone()],
+                        title: "One Renamed".into(),
+                        ..entry1.clone()
+                    },
+                    WorkspaceEntry {
+                        session_ids: Vec::new(),
+                        ..entry2
+                    },
+                ]))),
+                window,
+                cx,
+            );
+            assert_eq!(daemon.workspaces[0].title, "One Renamed");
+            assert_eq!(daemon.summaries[0].workspace_id.as_ref(), Some(&wid1));
+            assert_eq!(daemon.sessions[0].workspace_id.as_ref(), Some(&wid1));
+            assert_eq!(
+                store
+                    .read(cx)
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.workspace_id.as_ref()),
+                Some(&wid1)
+            );
+
+            // 工作区被删后，List 不再包含 sid，会话 workspace_id 必须解绑为 None。
+            daemon.handle(
+                BridgeMsg::Workspace(Ok(WorkspaceResponse::List(Vec::new()))),
+                window,
+                cx,
+            );
+            assert!(daemon.workspaces.is_empty());
+            assert!(daemon.summaries[0].workspace_id.is_none());
+            assert!(daemon.sessions[0].workspace_id.is_none());
+            assert!(
+                store
+                    .read(cx)
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.workspace_id.is_none())
+            );
+        });
+    }
+
+    /// 宪法 #12 红→绿：Marketplace `Ack`、MCP `Imported` 与 Account `Ack` 回执必须触发权威刷新。
+    #[test]
+    fn marketplace_mcp_and_account_acks_trigger_authoritative_refresh() {
+        use qaqh_protocol::{
+            AccountRequest, AccountResponse, MarketplaceRequest, MarketplaceResponse,
+            McpImportOutcome, McpResponse,
+        };
+
+        run_headless(|daemon, window, cx, rx| {
+            daemon.handle(
+                BridgeMsg::Marketplace(Ok(MarketplaceResponse::Ack)),
+                window,
+                cx,
+            );
+            let requests = drain(rx);
+            assert!(
+                matches!(
+                    requests.as_slice(),
+                    [
+                        BridgeRequest::Marketplace(MarketplaceRequest::ListMarketplaces),
+                        BridgeRequest::Marketplace(MarketplaceRequest::Installed),
+                    ]
+                ),
+                "Marketplace Ack 必须刷新市场与已装插件：{} 条",
+                requests.len()
+            );
+
+            daemon.handle(
+                BridgeMsg::Mcp(Ok(McpResponse::Imported(McpImportOutcome {
+                    imported: vec!["codex_fs".into()],
+                    skipped: Vec::new(),
+                    rejected: Vec::new(),
+                }))),
+                window,
+                cx,
+            );
+            let requests = drain(rx);
+            assert!(
+                matches!(
+                    requests.as_slice(),
+                    [BridgeRequest::Mcp(McpRequest::ListStatus)]
+                ),
+                "MCP Imported 必须刷新运行快照：{} 条",
+                requests.len()
+            );
+
+            daemon.handle(
+                BridgeMsg::Account(Ok(AccountResponse::Ack)),
+                window,
+                cx,
+            );
+            let requests = drain(rx);
+            assert!(
+                matches!(
+                    requests.as_slice(),
+                    [
+                        BridgeRequest::Account(AccountRequest::SiwcStatus),
+                        BridgeRequest::Account(AccountRequest::DsStatus),
+                    ]
+                ),
+                "Account Ack 必须刷新本地账号状态：{} 条",
+                requests.len()
+            );
+        });
+    }
+
+    #[test]
+    fn clean_session_title_never_leaks_ses_ulid_from_cwd() {
+        let mk = |title: &str, cwd: Option<&str>| qaqh_gpui_session::store::SessionRow {
+            id: SessionId::new("ses_01MAGGNYMJDMC2SW0").expect("sid"),
+            title: title.to_owned(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            activity: ActivityState::Idle,
+            workspace_id: None,
+            cwd: cwd.map(ToOwned::to_owned),
+            archived: false,
+            handoff_from: None,
+            backend: MemberBackend::NativeSession,
+        };
+        assert_eq!(
+            crate::daemon::clean_session_title(
+                &mk("(无标题)", Some("/home/u/.qaqh/workspaces/ses_01MAGGNYMJDMC2SW0")),
+                &[],
+            )
+            .as_ref(),
+            "未命名会话"
+        );
+        assert_eq!(
+            crate::daemon::clean_session_title(
+                &mk("ses_01MAGGNYMJDMC2SW0", Some("/disk02/QAQHarness")),
+                &[],
+            )
+            .as_ref(),
+            "QAQHarness"
+        );
+        assert_eq!(
+            crate::daemon::clean_session_title(&mk("编译排查", Some("/disk02/QAQHarness")), &[])
+                .as_ref(),
+            "编译排查"
+        );
+    }
+
+    #[test]
+    fn pick_startup_session_routes_cold_single_and_multi_active_sessions() {
+        let mk = |id: &str, activity: ActivityState, updated_at_ms: u64, archived: bool| {
+            qaqh_gpui_session::store::SessionRow {
+                id: SessionId::new(id).expect("sid"),
+                title: id.to_owned(),
+                created_at_ms: updated_at_ms,
+                updated_at_ms,
+                activity,
+                workspace_id: None,
+                cwd: None,
+                archived,
+                handoff_from: None,
+                backend: MemberBackend::NativeSession,
+            }
+        };
+
+        // 冷启动（全空闲）→ 新首页
+        let idle = vec![
+            mk("ses_idle_1", ActivityState::Idle, 100, false),
+            mk("ses_idle_2", ActivityState::Idle, 200, false),
+        ];
+        assert_eq!(pick_startup_session(&idle, Some("ses_idle_1")), None);
+
+        // 单个活动会话 → 直接跳入
+        let one = vec![
+            mk("ses_idle", ActivityState::Idle, 300, false),
+            mk("ses_run", ActivityState::WaitingUser, 100, false),
+        ];
+        assert_eq!(
+            pick_startup_session(&one, Some("ses_idle")).as_ref().map(SessionId::as_str),
+            Some("ses_run")
+        );
+
+        // 多个活动会话 → 优先跳回关闭前的 recent_session，否则取最近更新的活动会话
+        let multi = vec![
+            mk("ses_run_old", ActivityState::Running, 100, false),
+            mk("ses_run_new", ActivityState::Running, 500, false),
+            mk("ses_idle_old", ActivityState::Idle, 200, false),
+        ];
+        assert_eq!(
+            pick_startup_session(&multi, Some("ses_run_old")).as_ref().map(SessionId::as_str),
+            Some("ses_run_old")
+        );
+        assert_eq!(
+            pick_startup_session(&multi, Some("ses_idle_old")).as_ref().map(SessionId::as_str),
+            Some("ses_idle_old")
+        );
+        assert_eq!(
+            pick_startup_session(&multi, None).as_ref().map(SessionId::as_str),
+            Some("ses_run_new")
+        );
+    }
+
+    #[test]
+    fn navigate_home_opens_startup_view_even_with_active_session() {
+        run_headless(|daemon, window, cx, _rx| {
+            let sid = SessionId::new("SES-HOME-NAV").expect("sid");
+            let store = attach_store(daemon, cx, window, &sid, None);
+            daemon.current = Some(store);
+            daemon.new_session_open = false;
+
+            daemon.navigate(PrimarySection::Home, window, cx);
+            assert_eq!(daemon.section, PrimarySection::Home);
+            assert!(
+                daemon.new_session_open,
+                "点击主页必须打开新首页，而不是停留在当前会话"
+            );
+
+            daemon.sync_failed_session(&sid, Some(false));
+            assert!(daemon.failed_sessions.contains(&sid));
+            daemon.handle(
+                BridgeMsg::Daemon(DaemonEvent::SessionActivityChanged {
+                    session_id: sid.clone(),
+                    activity: ActivityState::Running,
+                }),
+                window,
+                cx,
+            );
+            assert!(
+                !daemon.failed_sessions.contains(&sid),
+                "重新开始运行后应清除旧失败标记"
             );
         });
     }

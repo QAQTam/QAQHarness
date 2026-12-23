@@ -182,6 +182,10 @@ impl WorktreeManager {
         git::commit(&self.source_root, message)
     }
 
+    pub fn blame_line(&self, path: &str, line: u32) -> Result<Option<git::BlameInfo>> {
+        git::blame_line(&self.source_root, path, line)
+    }
+
     pub fn record_for_session(&self, session_id: &str) -> Result<Option<WorktreeRecord>> {
         let registry = self.load_registry()?;
         // C-02（v27.0.1）：registry.json 位于 `.qaqh`（工作区文件工具审批面之外），

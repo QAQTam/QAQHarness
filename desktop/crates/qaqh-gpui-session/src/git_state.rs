@@ -7,13 +7,21 @@
 //! - `Commit` / `Worktrees` 仅限 Owner，失败原样保留错误文本与用户草稿（Fail-Closed）。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
-    ContentHash, ContentRef, GitFileStatus, GitStatus, GitxRequest, GitxResponse, SessionId,
-    WorktreeView,
+    ContentHash, ContentRef, GitBlameInfo, GitFileStatus, GitStatus, GitxRequest, GitxResponse,
+    SessionId, WorktreeView,
 };
+
+use crate::code_panel::{Patch, parse_diff};
+
+/// 超过该行数时默认关闭 tree-sitter 语法着色（仍保留 `+`/`-` 行背景淡染）。
+pub const DIFF_SYNTAX_HIGHLIGHT_MAX_LINES: usize = 1000;
+/// 单个 Diff / 未追踪预览默认渲染的最大行数，避免万行锁文件拖慢 UI 布局。
+pub const DIFF_INITIAL_VISIBLE_ROWS: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum GitOp {
@@ -21,14 +29,45 @@ enum GitOp {
     Worktrees,
     Diff { path: Option<String>, expected_gen: u64 },
     Commit,
+    Blame { expected_gen: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GitDiffContent {
+pub enum GitBlameState {
     Loading,
-    AwaitingBlob { hash: ContentHash, len: u64 },
-    Ready { text: String, truncated: bool },
+    Ready(Option<GitBlameInfo>),
     Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GitDiffContent {
+    Loading,
+    AwaitingBlob {
+        hash: ContentHash,
+        len: u64,
+    },
+    Ready {
+        text: String,
+        truncated: bool,
+        patches: Arc<Vec<Patch>>,
+        total_rows: usize,
+    },
+    Error(String),
+}
+
+fn build_ready_diff(text: String, truncated: bool) -> GitDiffContent {
+    let parsed = parse_diff(&text);
+    let total_rows = parsed
+        .iter()
+        .map(Patch::row_count)
+        .sum::<usize>()
+        .max(text.lines().count());
+    GitDiffContent::Ready {
+        text,
+        truncated,
+        patches: Arc::new(parsed),
+        total_rows,
+    }
 }
 
 pub struct GitState {
@@ -36,18 +75,25 @@ pub struct GitState {
     latest_status_req: Option<u64>,
     latest_worktrees_req: Option<u64>,
     diff_gen: u64,
+    blame_gen: u64,
     inflight: HashMap<u64, GitOp>,
+    pub blame_target: Option<(String, u32)>,
+    pub blame: Option<GitBlameState>,
     pub status: Option<GitStatus>,
     pub status_loading: bool,
     pub status_error: Option<String>,
+    /// 非 Git 仓库或未安装 `git` 时暂停 10s 自动轮询，待手动刷新或目录切换后恢复。
+    pub poll_paused: bool,
     pub worktrees: Option<Vec<WorktreeView>>,
     pub worktrees_loading: bool,
     pub worktrees_error: Option<String>,
-    /// 当前选中预览：`None` = 全部已追踪改动，`Some(path)` = 指定文件。
+    /// 当前选中文件（`None` 时需配合 `diff_all_selected` 区分「未选中」与「全部改动」）。
     pub selected_path: Option<String>,
+    /// 当前是否显式选中了「全部改动」（默认 `false`，打开抽屉不自动拉全仓 Diff）。
+    pub diff_all_selected: bool,
     /// 当前选中路径是否为未追踪 `?` 文件（走 `workspace_fs` 只读全文预览）。
     pub selected_is_untracked: bool,
-    pub diff: Option<GitDiffContent>,
+    pub(crate) diff: Option<GitDiffContent>,
     pub commit_draft: String,
     pub commit_pending: bool,
     pub commit_error: Option<String>,
@@ -65,14 +111,19 @@ impl Default for GitState {
             latest_status_req: None,
             latest_worktrees_req: None,
             diff_gen: 0,
+            blame_gen: 0,
             inflight: HashMap::new(),
+            blame_target: None,
+            blame: None,
             status: None,
             status_loading: false,
             status_error: None,
+            poll_paused: false,
             worktrees: None,
             worktrees_loading: false,
             worktrees_error: None,
             selected_path: None,
+            diff_all_selected: false,
             selected_is_untracked: false,
             diff: None,
             commit_draft: String::new(),
@@ -112,6 +163,12 @@ pub fn status_badge_letter(file: &GitFileStatus) -> &'static str {
         }
     }
     "M"
+}
+
+/// 判断 `git status` 错误是否属于持久性环境/目录错误（继续轮询无意义）。
+pub fn is_terminal_status_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("not a git repository") || lower.contains("git executable not found")
 }
 
 /// 短 SHA（最多 7 个字符）。
@@ -156,6 +213,7 @@ impl GitState {
         self.latest_status_req = Some(id);
         self.status_loading = true;
         self.status_error = None;
+        self.poll_paused = false;
         self.inflight.insert(id, GitOp::Status);
         let _ = tx.unbounded_send(BridgeRequest::Gitx {
             session_id: session_id.clone(),
@@ -185,6 +243,14 @@ impl GitState {
         id
     }
 
+    pub fn diff_gen(&self) -> u64 {
+        self.diff_gen
+    }
+
+    pub fn has_tracked_selection(&self) -> bool {
+        (self.selected_path.is_some() && !self.selected_is_untracked) || self.diff_all_selected
+    }
+
     pub fn load_diff(
         &mut self,
         session_id: &SessionId,
@@ -193,6 +259,7 @@ impl GitState {
     ) -> u64 {
         self.diff_gen = self.diff_gen.wrapping_add(1);
         let expected_gen = self.diff_gen;
+        self.diff_all_selected = path.is_none();
         self.selected_path = path.clone();
         self.selected_is_untracked = false;
         self.diff = Some(GitDiffContent::Loading);
@@ -218,6 +285,7 @@ impl GitState {
     /// 选中一个未追踪 `?` 文件：不发送空结果 `git diff HEAD`，切给 `workspace_fs` 只读全文预览。
     pub fn select_untracked(&mut self, path: String) {
         self.diff_gen = self.diff_gen.wrapping_add(1);
+        self.diff_all_selected = false;
         self.selected_path = Some(path);
         self.selected_is_untracked = true;
         self.diff = None;
@@ -250,6 +318,50 @@ impl GitState {
         Some(id)
     }
 
+    /// 清除当前选中的单行 Git Blame 提示。
+    pub fn clear_blame(&mut self) {
+        self.blame_gen = self.blame_gen.wrapping_add(1);
+        self.blame_target = None;
+        self.blame = None;
+    }
+
+    /// 按需查询指定相对路径与 1-based 行号的 Git Blame（重复点击同一行则收起）。
+    pub fn blame_line(
+        &mut self,
+        session_id: &SessionId,
+        path: String,
+        line: u32,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> Option<u64> {
+        if line == 0 || path.is_empty() {
+            return None;
+        }
+        if self
+            .blame_target
+            .as_ref()
+            .is_some_and(|(p, l)| p == &path && *l == line)
+        {
+            self.clear_blame();
+            return None;
+        }
+        self.blame_gen = self.blame_gen.wrapping_add(1);
+        let expected_gen = self.blame_gen;
+        self.blame_target = Some((path.clone(), line));
+        self.blame = Some(GitBlameState::Loading);
+        let id = self.alloc_id();
+        self.inflight.insert(id, GitOp::Blame { expected_gen });
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::BlameLine {
+                session_id: session_id.clone(),
+                path,
+                line,
+            },
+        });
+        Some(id)
+    }
+
     pub fn take_post_commit_refresh(&mut self) -> bool {
         std::mem::take(&mut self.pending_post_commit_refresh)
     }
@@ -272,13 +384,20 @@ impl GitState {
                 self.status_loading = false;
                 match result {
                     Ok(GitxResponse::Status(status)) => {
+                        let unchanged =
+                            self.status_error.is_none() && self.status.as_ref() == Some(&status);
                         self.status_error = None;
+                        self.poll_paused = false;
                         self.status = Some(status);
+                        if unchanged {
+                            return (false, None);
+                        }
                     }
                     Ok(other) => {
                         self.status_error = Some(format!("git status 回执形状异常：{other:?}"));
                     }
                     Err(error) => {
+                        self.poll_paused = is_terminal_status_error(&error);
                         self.status_error = Some(error);
                     }
                 }
@@ -308,16 +427,10 @@ impl GitState {
                 }
                 match result {
                     Ok(GitxResponse::Diff(ContentRef::Inline { text })) => {
-                        self.diff = Some(GitDiffContent::Ready {
-                            text,
-                            truncated: false,
-                        });
+                        self.diff = Some(build_ready_diff(text, false));
                     }
                     Ok(GitxResponse::Diff(ContentRef::Windowed { preview, .. })) => {
-                        self.diff = Some(GitDiffContent::Ready {
-                            text: preview,
-                            truncated: true,
-                        });
+                        self.diff = Some(build_ready_diff(preview, true));
                     }
                     Ok(GitxResponse::Diff(ContentRef::Blob { hash, len })) => {
                         self.diff = Some(GitDiffContent::AwaitingBlob { hash, len });
@@ -351,6 +464,24 @@ impl GitState {
                     }
                 }
             }
+            GitOp::Blame { expected_gen } => {
+                if expected_gen != self.blame_gen {
+                    return (true, None);
+                }
+                match result {
+                    Ok(GitxResponse::BlameLine(info)) => {
+                        self.blame = Some(GitBlameState::Ready(info));
+                    }
+                    Ok(other) => {
+                        self.blame = Some(GitBlameState::Error(format!(
+                            "git blame 回执形状异常：{other:?}"
+                        )));
+                    }
+                    Err(error) => {
+                        self.blame = Some(GitBlameState::Error(error));
+                    }
+                }
+            }
         }
         (true, fetch_blob)
     }
@@ -364,10 +495,7 @@ impl GitState {
             return false;
         }
         let text = String::from_utf8_lossy(bytes).into_owned();
-        self.diff = Some(GitDiffContent::Ready {
-            text,
-            truncated: false,
-        });
+        self.diff = Some(build_ready_diff(text, false));
         true
     }
 }
@@ -478,7 +606,85 @@ mod tests {
         assert!(state.apply_blob(hash, b"diff --git a/x b/x"));
         assert!(matches!(
             &state.diff,
-            Some(GitDiffContent::Ready { text, truncated: false }) if text == "diff --git a/x b/x"
+            Some(GitDiffContent::Ready { text, truncated: false, .. }) if text == "diff --git a/x b/x"
         ));
+    }
+
+    #[test]
+    fn status_poll_dedupes_identical_status_and_selection_defaults_empty() {
+        let mut state = GitState::default();
+        assert!(!state.has_tracked_selection());
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+
+        let s1 = state.refresh_status(&sid(), &tx);
+        let (changed1, _) = state.apply_response(s1, Ok(GitxResponse::Status(status("main", true))));
+        assert!(changed1);
+
+        // 10s 轮询返回完全相同的 Status 时不触发 UI 重绘。
+        let s2 = state.refresh_status(&sid(), &tx);
+        let (changed2, _) = state.apply_response(s2, Ok(GitxResponse::Status(status("main", true))));
+        assert!(!changed2);
+
+        // 文件集合或 dirty 变化时才触发重绘。
+        let s3 = state.refresh_status(&sid(), &tx);
+        let (changed3, _) = state.apply_response(s3, Ok(GitxResponse::Status(status("main", false))));
+        assert!(changed3);
+
+        // 非 Git 仓库或缺失 git 可执行文件时暂停轮询，手动 refresh_status 后自动解除。
+        let s4 = state.refresh_status(&sid(), &tx);
+        state.apply_response(s4, Err("not a git repository: /tmp/plain".into()));
+        assert!(state.poll_paused);
+        let s5 = state.refresh_status(&sid(), &tx);
+        assert!(!state.poll_paused);
+        state.apply_response(s5, Err("git executable not found on PATH".into()));
+        assert!(state.poll_paused);
+        let s6 = state.refresh_status(&sid(), &tx);
+        state.apply_response(s6, Ok(GitxResponse::Status(status("main", false))));
+        assert!(!state.poll_paused);
+    }
+
+    #[test]
+    fn blame_line_toggles_and_discards_stale_responses() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let mut state = GitState::default();
+        let b1 = state
+            .blame_line(&sid(), "src/a.rs".into(), 10, &tx)
+            .expect("req1");
+        let b2 = state
+            .blame_line(&sid(), "src/b.rs".into(), 20, &tx)
+            .expect("req2");
+
+        // 过期回包必须丢弃。
+        state.apply_response(
+            b1,
+            Ok(GitxResponse::BlameLine(Some(GitBlameInfo {
+                commit: "1111111111111111111111111111111111111111".into(),
+                short_commit: "1111111".into(),
+                author: "Old".into(),
+                committed_at_ms: 1,
+                summary: "old".into(),
+            }))),
+        );
+        assert!(matches!(state.blame, Some(GitBlameState::Loading)));
+
+        state.apply_response(
+            b2,
+            Ok(GitxResponse::BlameLine(Some(GitBlameInfo {
+                commit: "2222222222222222222222222222222222222222".into(),
+                short_commit: "2222222".into(),
+                author: "New".into(),
+                committed_at_ms: 2,
+                summary: "new".into(),
+            }))),
+        );
+        assert!(matches!(
+            &state.blame,
+            Some(GitBlameState::Ready(Some(info))) if info.author == "New"
+        ));
+
+        // 再次点击同一行应收起。
+        assert!(state.blame_line(&sid(), "src/b.rs".into(), 20, &tx).is_none());
+        assert!(state.blame.is_none());
+        assert!(state.blame_target.is_none());
     }
 }

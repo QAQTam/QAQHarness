@@ -355,3 +355,132 @@ pub fn commit(dir: &Path, message: &str) -> Result<String> {
     )?;
     rev_parse_commit(&root, "HEAD")
 }
+
+/// 单行 Git 归属信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameInfo {
+    pub commit: String,
+    pub short_commit: String,
+    pub author: String,
+    pub committed_at_ms: u64,
+    pub summary: String,
+}
+
+fn parse_blame_porcelain(stdout: &str) -> Option<BlameInfo> {
+    let mut lines = stdout.lines();
+    let header = lines.next()?;
+    let commit = header.split_whitespace().next()?.trim();
+    if commit.is_empty() || commit.bytes().all(|b| b == b'0') {
+        return None;
+    }
+    let short_commit = commit.get(..7).unwrap_or(commit).to_string();
+    let mut author = String::new();
+    let mut author_time: Option<u64> = None;
+    let mut committer_time: Option<u64> = None;
+    let mut summary = String::new();
+
+    for line in lines {
+        if line.starts_with('\t') {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("author ") {
+            author = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("author-time ") {
+            author_time = rest.trim().parse::<u64>().ok();
+        } else if let Some(rest) = line.strip_prefix("committer-time ") {
+            committer_time = rest.trim().parse::<u64>().ok();
+        } else if let Some(rest) = line.strip_prefix("summary ") {
+            summary = rest.to_string();
+        }
+    }
+
+    let ts_secs = author_time.or(committer_time).unwrap_or(0);
+    Some(BlameInfo {
+        commit: commit.to_string(),
+        short_commit,
+        author,
+        committed_at_ms: ts_secs.saturating_mul(1000),
+        summary,
+    })
+}
+
+/// 按需查询指定文件单行（1-based）的 Git Blame 归属；未追踪/未提交/越界行返回 `Ok(None)`。
+pub fn blame_line(dir: &Path, path: &str, line: u32) -> Result<Option<BlameInfo>> {
+    if line == 0 {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "gitx blame line must be >= 1",
+        )));
+    }
+    let relative = validate_relative_path(dir, path)?;
+    let root = canonical_worktree_root(dir)?;
+    let range = format!("{line},{line}");
+    match run_git(
+        &root,
+        &[
+            OsStr::new("--literal-pathspecs"),
+            OsStr::new("blame"),
+            OsStr::new("--porcelain"),
+            OsStr::new("--no-textconv"),
+            OsStr::new("-L"),
+            OsStr::new(&range),
+            OsStr::new("--"),
+            relative.as_os_str(),
+        ],
+    ) {
+        Ok(stdout) => Ok(parse_blame_porcelain(&stdout)),
+        Err(GitxError::Git { stderr, .. })
+            if stderr.contains("no such path")
+                || stderr.contains("has only")
+                || stderr.contains("is outside repository")
+                || stderr.contains("No commit")
+                || stderr.contains("does not have any commits") =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod blame_tests {
+    use super::*;
+
+    #[test]
+    fn parses_committed_and_ignores_uncommitted_blame_porcelain() {
+        let committed = "\
+0123456789abcdef0123456789abcdef01234567 1 1 1
+author QAQTam
+author-mail <a@example.com>
+author-time 1766480000
+author-tz +0800
+committer QAQTam
+committer-time 1766480005
+summary feat: add blame
+filename src/lib.rs
+\tpub fn demo() {}
+";
+        let info = parse_blame_porcelain(committed).expect("committed line");
+        assert_eq!(info.short_commit, "0123456");
+        assert_eq!(info.author, "QAQTam");
+        assert_eq!(info.committed_at_ms, 1_766_480_000_000);
+        assert_eq!(info.summary, "feat: add blame");
+
+        let uncommitted = "\
+0000000000000000000000000000000000000000 1 1 1
+author Not Committed Yet
+author-time 1766480100
+summary uncommitted
+\tlet x = 1;
+";
+        assert!(parse_blame_porcelain(uncommitted).is_none());
+    }
+
+    #[test]
+    fn blame_line_rejects_invalid_line_and_traversal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(blame_line(dir.path(), "a.rs", 0).is_err());
+        assert!(blame_line(dir.path(), "../secret.rs", 1).is_err());
+        assert!(blame_line(dir.path(), "/etc/passwd", 1).is_err());
+    }
+}

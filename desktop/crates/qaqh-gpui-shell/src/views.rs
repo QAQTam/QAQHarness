@@ -5,7 +5,8 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Window, div, px,
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, FontWeight, Radians,
+    SharedString, Window, div, px,
 };
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
@@ -17,7 +18,7 @@ use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, pill, segmented_item, segmented_strip,
     soft, stage_surface,
 };
-use qaqh_gpui_kit::motion::{live_dot, spring_f32, spring_panel_policy};
+use qaqh_gpui_kit::motion::{spring_f32, spring_panel_policy};
 use qaqh_gpui_kit::primitives::{
     nav_pill, section_card, segmented_button, setting_row, step_button,
 };
@@ -39,14 +40,94 @@ pub(crate) fn sidebar_row(
     tone: Option<bool>,
     t: &Palette,
     animate_motion: bool,
-    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+    on_aux_click: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
-    let dot = match row.activity {
-        qaqh_protocol::ActivityState::Running => Some((t.accent, animate_motion)),
-        qaqh_protocol::ActivityState::WaitingUser
-        | qaqh_protocol::ActivityState::Cancelling => Some((t.warn, animate_motion)),
-        _ if tone == Some(false) => Some((t.bad, false)),
-        _ => None,
+    let status_slot: AnyElement = match row.activity {
+        qaqh_protocol::ActivityState::Running => {
+            let icon = Icon::new(IconName::LoaderCircle)
+                .with_size(Size::XSmall)
+                .text_color(t.accent);
+            let icon_el: AnyElement = if animate_motion {
+                icon.with_animation(
+                    SharedString::from(format!("sess-spin-run-{}", row.id)),
+                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                    |icon, value| icon.rotate(Radians(value * std::f32::consts::TAU)),
+                )
+                .into_any_element()
+            } else {
+                icon.into_any_element()
+            };
+            div()
+                .id(SharedString::from(format!("sess-state-{}", row.id)))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("运行中").build(window, cx)
+                })
+                .child(icon_el)
+                .into_any_element()
+        }
+        qaqh_protocol::ActivityState::WaitingUser => div()
+            .id(SharedString::from(format!("sess-state-{}", row.id)))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("等待授权或回答").build(window, cx)
+            })
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .with_size(Size::XSmall)
+                    .text_color(t.warn),
+            )
+            .into_any_element(),
+        qaqh_protocol::ActivityState::Cancelling => {
+            let icon = Icon::new(IconName::LoaderCircle)
+                .with_size(Size::XSmall)
+                .text_color(t.warn);
+            let icon_el: AnyElement = if animate_motion {
+                icon.with_animation(
+                    SharedString::from(format!("sess-spin-cancel-{}", row.id)),
+                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                    |icon, value| icon.rotate(Radians(value * std::f32::consts::TAU)),
+                )
+                .into_any_element()
+            } else {
+                icon.into_any_element()
+            };
+            div()
+                .id(SharedString::from(format!("sess-state-{}", row.id)))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("正在取消").build(window, cx)
+                })
+                .child(icon_el)
+                .into_any_element()
+        }
+        qaqh_protocol::ActivityState::Idle if tone == Some(false) => div()
+            .id(SharedString::from(format!("sess-state-{}", row.id)))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("上一回合失败或中断").build(window, cx)
+            })
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .with_size(Size::XSmall)
+                    .text_color(t.bad),
+            )
+            .into_any_element(),
+        qaqh_protocol::ActivityState::Idle => div()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(t.faint)
+            .child(qaqh_gpui_kit::kit::local_time_compact(row.updated_at_ms))
+            .into_any_element(),
     };
     let anchor_id = row.id.as_str().to_owned();
     let lineage_badge = row.handoff_from.as_ref().map(|_| {
@@ -85,7 +166,8 @@ pub(crate) fn sidebar_row(
         .py_1p5()
         .rounded(px(RADIUS_CONTROL))
         .cursor_pointer()
-        .on_click(listener)
+        .on_click(on_click)
+        .on_aux_click(on_aux_click)
         .flex()
         .items_center()
         .gap_2()
@@ -95,7 +177,6 @@ pub(crate) fn sidebar_row(
                 .text_color(t.dim)
                 .hover(|h| h.bg(t.hover).text_color(t.text))
         })
-        .children(dot.map(|(color, pulse)| live_dot(color, pulse)))
         .child(
             div()
                 .flex_1()
@@ -111,13 +192,7 @@ pub(crate) fn sidebar_row(
         )
         .children(lineage_badge)
         .children(acp_badge)
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(t.faint)
-                .child(qaqh_gpui_kit::kit::relative_time(row.updated_at_ms / 1000)),
-        )
+        .child(status_slot)
         .child(qaqh_gpui_session::handoff::anchor_probe(move |bounds| {
             anchors.record_sidebar_row(&anchor_id, bounds);
         }))

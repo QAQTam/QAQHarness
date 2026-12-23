@@ -15,18 +15,22 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, Entity, FontWeight, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
+use qaqh_gpui_kit::settings::Typography;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{FsEntry, FsKind};
 
-use crate::git_state::status_badge_letter;
+use crate::git_state::{GitBlameState, status_badge_letter};
 use crate::store::SessionStore;
-use crate::workspace_fs::{FS_SOFT_PREVIEW_BYTES, is_default_ignored_name};
+use crate::workspace_fs::{
+    FS_SOFT_PREVIEW_BYTES, MD_PREVIEW_MAX_BYTES, is_default_ignored_name, is_markdown_path,
+};
 
 pub fn render(
     store: &mut SessionStore,
     card_width: f32,
     wrap: bool,
     t: &Palette,
+    ty: &Typography,
     window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> Div {
@@ -43,7 +47,7 @@ pub fn render(
         .unwrap_or_default();
 
     let tree_pane = render_tree_pane(store, &git_badges, t, cx);
-    let viewer_pane = render_file_viewer(store, wrap, t, window, cx);
+    let viewer_pane = render_file_viewer(store, wrap, t, ty, window, cx);
 
     if card_width >= 480.0 {
         div()
@@ -349,6 +353,7 @@ fn render_file_viewer(
     store: &mut SessionStore,
     wrap: bool,
     t: &Palette,
+    ty: &Typography,
     window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> Div {
@@ -370,6 +375,15 @@ fn render_file_viewer(
         ensure_fs_editor(store, &file.path, file.text_lossy().into_owned(), window, cx)
     });
 
+    let is_md = is_markdown_path(&file.path);
+    let can_md_preview = is_md
+        && !file.is_binary
+        && !file.loading
+        && !file.editing
+        && file.error.is_none()
+        && file.bytes.len() <= MD_PREVIEW_MAX_BYTES;
+    let md_preview_active = can_md_preview && file.md_preview;
+    let path_for_md = file.path.clone();
     let path_for_toggle = file.path.clone();
     let path_for_save = file.path.clone();
     let header = div()
@@ -403,6 +417,44 @@ fn render_file_viewer(
                         .text_color(t.ok)
                         .child(SharedString::from(notice))
                 }))
+                .when(can_md_preview, |el| {
+                    let tip: SharedString = if file.md_preview {
+                        "查看源码原文"
+                    } else {
+                        "Markdown 渲染预览"
+                    }
+                    .into();
+                    el.child(
+                        div()
+                            .id("fs-md-preview-toggle")
+                            .size(px(24.))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(if file.md_preview { t.accent_soft } else { t.btn })
+                            .text_color(if file.md_preview { t.accent } else { t.dim })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.btn_hover).text_color(t.text))
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .on_click(cx.listener(move |store, _, _, cx| {
+                                if let Some(open) = store.workspace_fs.open_file.as_mut()
+                                    && open.path == path_for_md
+                                {
+                                    open.md_preview = !open.md_preview;
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(if file.md_preview {
+                                    IconName::Code
+                                } else {
+                                    IconName::BookOpen
+                                })
+                                .with_size(Size::XSmall),
+                            ),
+                    )
+                })
                 .when(file.editing && editor_entity.is_some(), |el| {
                     let editor = editor_entity.clone().expect("checked");
                     el.child(
@@ -488,11 +540,42 @@ fn render_file_viewer(
             }))
             .child(Textarea::new(&editor).appearance(false).bordered(false))
             .into_any_element()
+    } else if md_preview_active {
+        let text = file.text_lossy().into_owned();
+        let md_extensions = store.md_extensions.clone();
+        let weak = cx.weak_entity();
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children((!file.eof).then(|| {
+                div()
+                    .text_xs()
+                    .text_color(t.faint)
+                    .child("文件未读完，当前仅预览已加载部分")
+            }))
+            .child(crate::markdown::render_document(
+                SharedString::from(format!("fs-md-preview-{}", file.path)),
+                &text,
+                &md_extensions,
+                weak,
+                t,
+                ty,
+            ))
+            .into_any_element()
     } else {
         let text = file.text_lossy().into_owned();
         let lang = file.path.rsplit('.').next();
         let lines: Vec<&str> = text.lines().collect();
         let spans = qaqh_gpui_render::highlight::highlight_lines(&lines, lang, t);
+        let active_blame_line = store
+            .git_state
+            .blame_target
+            .as_ref()
+            .filter(|(p, _)| p == &file.path)
+            .map(|(_, line)| *line);
         let mut container = div().w_full().min_w_0().flex().flex_col();
         if let Some(err) = &file.error {
             container = container.child(
@@ -508,17 +591,37 @@ fn render_file_viewer(
             );
         }
         container = container.children(lines.iter().zip(spans).enumerate().map(|(i, (line, s))| {
+            let line_no = (i + 1) as u32;
+            let is_blamed = active_blame_line == Some(line_no);
+            let blame_path = file.path.clone();
             div()
                 .flex()
                 .items_start()
                 .gap_2()
+                .rounded(px(3.))
+                .when(is_blamed, |el| el.bg(soft(t.accent, 0.10)))
                 .when(!wrap, |el| el.whitespace_nowrap())
                 .child(
                     div()
+                        .id(SharedString::from(format!("fs-ln-{line_no}")))
                         .w(px(44.))
                         .flex_shrink_0()
-                        .text_color(t.faint)
-                        .child((i + 1).to_string()),
+                        .cursor_pointer()
+                        .text_color(if is_blamed { t.accent } else { t.faint })
+                        .hover(|s| s.text_color(t.text))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("点击查看该行 Git Blame").build(window, cx)
+                        })
+                        .on_click(cx.listener(move |store, _, _, cx| {
+                            store.git_state.blame_line(
+                                &store.session_id,
+                                blame_path.clone(),
+                                line_no,
+                                &store.requests,
+                            );
+                            cx.notify();
+                        }))
+                        .child(line_no.to_string()),
                 )
                 .child(
                     SelectableText::new(
@@ -586,4 +689,106 @@ fn render_file_viewer(
                 scroll.overflow_scrollbar().into_any_element()
             }
         })
+        .children((!md_preview_active && !file.editing).then(|| {
+            render_blame_bar(store, &file.path, t, cx)
+        }).flatten())
+}
+
+/// 单行 Git Blame 底部信息条（`workspace_fs_ui` 与 `code_panel` 共用）。
+pub(crate) fn render_blame_bar(
+    store: &SessionStore,
+    expected_path: &str,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> Option<AnyElement> {
+    let (path, line) = store.git_state.blame_target.as_ref()?;
+    if path != expected_path {
+        return None;
+    }
+    let state = store.git_state.blame.as_ref()?;
+    let content: AnyElement = match state {
+        GitBlameState::Loading => div()
+            .text_xs()
+            .text_color(t.dim)
+            .child(SharedString::from(format!("L{line} · 正在查询 Git Blame…")))
+            .into_any_element(),
+        GitBlameState::Ready(Some(info)) => {
+            let when = qaqh_gpui_kit::kit::local_time_label(info.committed_at_ms)
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let mut meta = format!("L{line} · {} · {}", info.short_commit, info.author);
+            if !when.is_empty() {
+                meta.push_str(&format!(" · {when}"));
+            }
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                        .text_xs()
+                        .text_color(t.accent)
+                        .child(SharedString::from(meta)),
+                )
+                .children((!info.summary.is_empty()).then(|| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(t.dim)
+                        .child(SharedString::from(info.summary.clone()))
+                }))
+                .into_any_element()
+        }
+        GitBlameState::Ready(None) => div()
+            .text_xs()
+            .text_color(t.faint)
+            .child(SharedString::from(format!("L{line} · 该行尚未提交或未纳入 Git")))
+            .into_any_element(),
+        GitBlameState::Error(error) => div()
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(t.bad)
+            .child(SharedString::from(format!("L{line} · Blame 失败：{error}")))
+            .into_any_element(),
+    };
+
+    Some(
+        div()
+            .flex_shrink_0()
+            .px_3()
+            .py_1p5()
+            .bg(t.surface_subtle)
+            .border_t_1()
+            .border_color(t.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(content)
+            .child(
+                div()
+                    .id("blame-bar-close")
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_CHIP))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(t.dim)
+                    .hover(|s| s.bg(t.hover).text_color(t.text))
+                    .tooltip(|window, cx| Tooltip::new("关闭 Blame").build(window, cx))
+                    .on_click(cx.listener(|store, _, _, cx| {
+                        store.git_state.clear_blame();
+                        cx.notify();
+                    }))
+                    .child(Icon::new(IconName::X).with_size(Size::XSmall)),
+            )
+            .into_any_element(),
+    )
 }

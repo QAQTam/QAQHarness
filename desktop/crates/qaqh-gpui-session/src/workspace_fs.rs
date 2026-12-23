@@ -16,6 +16,17 @@ use qaqh_protocol::{FsEntry, FsKind, FsRequest, FsResponse, SessionId};
 pub const FS_READ_CHUNK_BYTES: u32 = 256 * 1024;
 /// 自动预览软上限（4 MiB，对齐 `code_panel.rs`）。
 pub const FS_SOFT_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
+/// Markdown 自动渲染预览字节上限（512 KiB，超出默认回退纯文本防卡帧）。
+pub const MD_PREVIEW_MAX_BYTES: usize = 512 * 1024;
+
+/// 判断文件路径是否为 Markdown 文档。
+pub fn is_markdown_path(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    path.contains('.')
+        && (ext.eq_ignore_ascii_case("md")
+            || ext.eq_ignore_ascii_case("mdx")
+            || ext.eq_ignore_ascii_case("markdown"))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FsOp {
@@ -38,6 +49,8 @@ pub struct OpenFileState {
     pub loading: bool,
     pub saving: bool,
     pub editing: bool,
+    /// Markdown 文档是否以渲染预览态展示（否则显示带行号源码）。
+    pub md_preview: bool,
     pub saved_notice: Option<String>,
     pub error: Option<String>,
 }
@@ -225,6 +238,7 @@ impl WorkspaceFsState {
             loading: true,
             saving: false,
             editing: false,
+            md_preview: is_markdown_path(&path),
             saved_notice: None,
             error: None,
         });

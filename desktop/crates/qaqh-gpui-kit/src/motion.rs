@@ -38,10 +38,31 @@ pub fn spring_panel_policy() -> Spring {
         .with_epsilon(0.5)
 }
 
+/// Overview 抽屉默认占舞台宽度比例（黄金分割 `1/φ ≈ 0.618`，对话区 `38.2%` : 概览区 `61.8%`）。
+pub const DEFAULT_OVERVIEW_RATIO: f32 = 0.618;
+pub const MIN_OVERVIEW_RATIO: f32 = 0.25;
+pub const MAX_OVERVIEW_RATIO: f32 = 0.78;
+pub const MIN_OVERVIEW_WIDTH: f32 = 320.0;
+pub const MIN_CHAT_WIDTH: f32 = 280.0;
+
 pub struct SplitDrawerSample {
     pub full_width: f32,
     pub animated_width: f32,
     pub card_width: f32,
+}
+
+/// 将期望的 Overview 宽度钳位在可用舞台宽度内（同时保证对话区与概览区最小可读宽度）。
+pub fn clamp_overview_width(desired_width: f32, available_width: f32) -> f32 {
+    let available = available_width.max(MIN_OVERVIEW_WIDTH);
+    let max_width = (available - MIN_CHAT_WIDTH).max(MIN_OVERVIEW_WIDTH);
+    desired_width.round().clamp(MIN_OVERVIEW_WIDTH, max_width)
+}
+
+/// 根据指针位置计算并钳位 Overview 比例（`0.25..=0.78`，并受像素级最小宽约束）。
+pub fn clamp_overview_ratio(desired_width: f32, available_width: f32) -> f32 {
+    let available = available_width.max(MIN_OVERVIEW_WIDTH);
+    let width = clamp_overview_width(desired_width, available);
+    (width / available).clamp(MIN_OVERVIEW_RATIO, MAX_OVERVIEW_RATIO)
 }
 
 /// 采样左右二分侧边抽屉的物理宽度(与左侧工作区列表共用 `spring_panel_policy`)。
@@ -54,13 +75,55 @@ pub fn sample_split_drawer(
     cx: &mut App,
 ) -> Option<SplitDrawerSample> {
     let viewport_w = f32::from(window.viewport_size().width);
-    let available = (viewport_w - 16.0).max(320.0);
+    let available = (viewport_w - 16.0).max(MIN_OVERVIEW_WIDTH);
     let fraction = if sibling_open { 0.36 } else { 0.52 };
-    let full_width = (available * fraction)
-        .round()
-        .clamp(320.0, (available - 240.0).max(320.0));
+    sample_split_drawer_inner(id, open, available, fraction, false, window, cx)
+}
+
+/// 采样 Overview 抽屉宽度：默认使用黄金分割比例，拖拽中直跟指针（零弹簧滞后）。
+#[allow(clippy::too_many_arguments)]
+pub fn sample_overview_drawer(
+    id: impl Into<TransitionId>,
+    open: bool,
+    sibling_open: bool,
+    preferred_ratio: Option<f32>,
+    dragging: bool,
+    container_width: Option<f32>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<SplitDrawerSample> {
+    let fallback_w = (f32::from(window.viewport_size().width) - 16.0).max(MIN_OVERVIEW_WIDTH);
+    let available = container_width
+        .filter(|w| w.is_finite() && *w >= MIN_OVERVIEW_WIDTH)
+        .unwrap_or(fallback_w);
+    let fraction = if sibling_open {
+        0.36
+    } else {
+        preferred_ratio
+            .filter(|r| r.is_finite())
+            .map(|r| r.clamp(MIN_OVERVIEW_RATIO, MAX_OVERVIEW_RATIO))
+            .unwrap_or(DEFAULT_OVERVIEW_RATIO)
+    };
+    sample_split_drawer_inner(id, open, available, fraction, dragging, window, cx)
+}
+
+fn sample_split_drawer_inner(
+    id: impl Into<TransitionId>,
+    open: bool,
+    available: f32,
+    fraction: f32,
+    immediate: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<SplitDrawerSample> {
+    let full_width = clamp_overview_width(available * fraction, available);
     let target_width = if open { full_width } else { 0.0 };
-    let animated_width = spring_f32(id, target_width, spring_panel_policy(), window, cx).max(0.0);
+    let policy = if immediate {
+        spring_panel_policy().with_travel(false)
+    } else {
+        spring_panel_policy()
+    };
+    let animated_width = spring_f32(id, target_width, policy, window, cx).max(0.0);
     if !open && animated_width <= 0.5 {
         return None;
     }
@@ -83,7 +146,7 @@ pub fn wrap_split_drawer(sample: SplitDrawerSample, card: AnyElement, cx: &App) 
         .h_full()
         .min_h_0()
         .w(px(sample.animated_width))
-        .max_w(gpui_kit::relative(0.60))
+        .max_w(gpui_kit::relative(0.80))
         .opacity(ratio)
         .flex_shrink_0()
         .overflow_hidden()
@@ -472,4 +535,22 @@ pub fn bottom_fade_mask(stage_color: Hsla, height_px: f32) -> Div {
         linear_color_stop(crate::kit::soft(stage_color, 0.0), 0.0),
         linear_color_stop(stage_color, 1.0),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_overview_width_and_ratio_respect_min_bounds() {
+        // 1000px 舞台下黄金分割约为 618px，对话区剩 382px >= 280px。
+        assert_eq!(clamp_overview_width(1000.0 * DEFAULT_OVERVIEW_RATIO, 1000.0), 618.0);
+        // 过窄或过宽都被钳位，防止任一侧塌陷。
+        assert_eq!(clamp_overview_width(80.0, 1000.0), MIN_OVERVIEW_WIDTH);
+        assert_eq!(clamp_overview_width(980.0, 1000.0), 720.0);
+        assert!((clamp_overview_ratio(980.0, 1000.0) - 0.72).abs() < 1e-4);
+        assert!((clamp_overview_ratio(10.0, 1000.0) - 0.32).abs() < 1e-4);
+        // 极窄视口下仍保底 MIN_OVERVIEW_WIDTH。
+        assert_eq!(clamp_overview_width(400.0, 400.0), MIN_OVERVIEW_WIDTH);
+    }
 }

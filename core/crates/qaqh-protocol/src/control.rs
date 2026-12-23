@@ -192,7 +192,10 @@ impl GitxRequest {
     /// 是否携带副作用。
     pub fn is_mutating(&self) -> bool {
         match self {
-            Self::Status { .. } | Self::Diff { .. } | Self::Worktrees => false,
+            Self::Status { .. }
+            | Self::Diff { .. }
+            | Self::Worktrees
+            | Self::BlameLine { .. } => false,
             Self::Commit { .. } => true,
         }
     }
@@ -794,6 +797,30 @@ pub enum GitxRequest {
     },
     /// 列出工作树。
     Worktrees,
+    /// 按需查询单个文件指定行的 Git 归属信息。
+    BlameLine {
+        /// 会话 id。
+        session_id: SessionId,
+        /// 相对路径。
+        path: String,
+        /// 1-based 行号。
+        line: u32,
+    },
+}
+
+/// 单行 Git 归属信息（`git blame --porcelain -L <n>,<n>`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBlameInfo {
+    /// 完整提交哈希。
+    pub commit: String,
+    /// 短提交哈希（最多 7 位）。
+    pub short_commit: String,
+    /// 作者名称。
+    pub author: String,
+    /// 提交时间戳（Unix 毫秒）。
+    pub committed_at_ms: u64,
+    /// 提交标题。
+    pub summary: String,
 }
 
 /// 一条未推送提交摘要（`%h` + `%s`）。
@@ -853,6 +880,8 @@ pub enum GitxResponse {
     },
     /// 工作树列表。
     Worktrees(Vec<WorktreeView>),
+    /// 单行归属信息（未追踪/未提交行返回 `None`）。
+    BlameLine(Option<GitBlameInfo>),
 }
 
 /// 文件系统域请求（**范围由所属会话授权决定，客户端无权指定越界路径**）。

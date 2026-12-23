@@ -322,7 +322,11 @@ impl crate::daemon::DaemonStore {
         result: Result<McpResponse, String>,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        let should_refresh = matches!(&result, Ok(McpResponse::Imported(_)));
         self.mcp.apply_mcp(result);
+        if should_refresh {
+            self.mcp.refresh(&self.requests);
+        }
         cx.notify();
     }
 
@@ -332,7 +336,11 @@ impl crate::daemon::DaemonStore {
         result: Result<MarketplaceResponse, String>,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        let should_refresh = matches!(&result, Ok(MarketplaceResponse::Ack));
         self.mcp.apply_marketplace(result);
+        if should_refresh {
+            self.mcp.refresh_market(&self.requests);
+        }
         cx.notify();
     }
 }

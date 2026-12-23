@@ -25,6 +25,8 @@ pub struct Workbench {
     pub window: Option<[f32; 4]>,
     pub maximized: bool,
     pub sidebar_width: Option<f32>,
+    #[serde(default)]
+    pub overview_ratio: Option<f32>,
     pub collapsed: Vec<String>,
 }
 
@@ -33,7 +35,7 @@ fn new_client_instance_id() -> String { qaqh_gpui_wire::ids::new_id("wb") }
 impl Default for Workbench {
     fn default() -> Self {
         Self { client_instance_id: new_client_instance_id(), recent_session: None,
-            drafts: BTreeMap::new(), window: None, maximized: false, sidebar_width: None, collapsed: Vec::new() }
+            drafts: BTreeMap::new(), window: None, maximized: false, sidebar_width: None, overview_ratio: None, collapsed: Vec::new() }
     }
 }
 

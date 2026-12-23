@@ -26,7 +26,7 @@ struct TurnNavItem {
     display_index: usize,
     prompt: String,
     reply_preview: String,
-    duration_label: Option<String>,
+    time_label: Option<String>,
 }
 
 fn collapse_preview_text(raw: &str, max_chars: usize) -> String {
@@ -36,16 +36,6 @@ fn collapse_preview_text(raw: &str, max_chars: usize) -> String {
     }
     let truncated: String = joined.chars().take(max_chars).collect();
     format!("{truncated}…")
-}
-
-fn format_duration_mmss(total_ms: u64) -> Option<String> {
-    if total_ms == 0 {
-        return None;
-    }
-    let total_secs = (total_ms + 500) / 1000;
-    let mins = total_secs / 60;
-    let secs = total_secs % 60;
-    Some(format!("{mins:02}:{secs:02}"))
 }
 
 fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<TurnNavItem> {
@@ -80,13 +70,14 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
             .map(|&(next_start, _)| next_start)
             .unwrap_or(store.entries.len());
 
-        let (prompt, turn_id) = match store.entries.get(start_entry) {
+        let (prompt, turn_id, prompt_at_ms) = match store.entries.get(start_entry) {
             Some(BlockView {
                 kind: BlockKind::User,
                 content,
                 images,
                 attachments,
                 turn_id,
+                created_at_ms,
                 ..
             }) => {
                 let text = collapse_preview_text(&content_text(store, content), 120);
@@ -97,20 +88,21 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
                 } else {
                     "用户提问".to_owned()
                 };
-                (prompt, turn_id.as_ref())
+                (prompt, turn_id.as_ref(), (*created_at_ms > 0).then_some(*created_at_ms))
             }
             _ => continue,
         };
 
         let mut answer_preview: Option<String> = None;
         let mut reasoning_preview: Option<String> = None;
-        let mut total_ms: u64 = 0;
+        let mut last_answer_at_ms: Option<u64> = None;
+        let mut last_reasoning_at_ms: Option<u64> = None;
 
         for entry in store.entries.get(start_entry + 1..end_entry).into_iter().flatten() {
             let BlockView {
                 kind,
                 content,
-                generated_ms,
+                created_at_ms,
                 turn_id: block_turn_id,
                 ..
             } = entry;
@@ -122,8 +114,12 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
             if !matches!(kind, BlockKind::Answer | BlockKind::Reasoning) {
                 continue;
             }
-            if let Some(ms) = generated_ms {
-                total_ms = total_ms.saturating_add(*ms);
+            if *created_at_ms > 0 {
+                match kind {
+                    BlockKind::Answer => last_answer_at_ms = Some(*created_at_ms),
+                    BlockKind::Reasoning => last_reasoning_at_ms = Some(*created_at_ms),
+                    _ => {}
+                }
             }
             let collapsed = collapse_preview_text(&content_text(store, content), 140);
             if collapsed.is_empty() {
@@ -168,11 +164,17 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
                 }
             });
 
+        let time_label = last_answer_at_ms
+            .or(last_reasoning_at_ms)
+            .or(prompt_at_ms)
+            .and_then(qaqh_gpui_kit::kit::local_time_label)
+            .map(|label| label.to_string());
+
         result.push(TurnNavItem {
             display_index,
             prompt,
             reply_preview,
-            duration_label: format_duration_mmss(total_ms),
+            time_label,
         });
     }
 
@@ -283,12 +285,12 @@ impl TurnRail {
             .text_xs()
             .text_color(t.faint)
             .child(SharedString::from(format!("{} / {}", display_idx + 1, total)))
-            .children(turn.duration_label.as_ref().map(|dur| {
+            .children(turn.time_label.as_ref().map(|label| {
                 div()
                     .font_family(qaqh_gpui_kit::fonts::mono_font_family())
                     .text_xs()
                     .text_color(t.faint)
-                    .child(SharedString::from(dur.clone()))
+                    .child(SharedString::from(label.clone()))
             }));
 
         Some(

@@ -26,8 +26,6 @@ pub(crate) const MAX_TOOLS_EXTRA: usize = 200;
 pub(crate) const MAX_FINISHED_EXEC_SESSIONS: usize = 50;
 /// 终态执行会话尾窗预览字节帽(完整日志仍由后端区间读提供)。
 pub(crate) const FINISHED_EXEC_PREVIEW_MAX_BYTES: usize = 2048;
-/// 非活跃会话压缩后的块数。
-pub(crate) const COMPACT_INACTIVE_ENTRIES: usize = 100;
 
 /// 滑窗策略作用的集合视图(纯数据,零 `Context`/零 `Window`)。
 pub(crate) struct BudgetView<'a> {
@@ -219,20 +217,6 @@ pub(crate) fn retain_live_output_tail(
     ) {
         output_tail.retain(|slot| slot.0 != call.tool_call_id);
     }
-}
-
-/// 非活跃会话压缩:释放终端网格实体,块裁到最近 `COMPACT_INACTIVE_ENTRIES` 块并清旧投影。
-pub(crate) fn compact_inactive(store: &mut SessionStore) {
-    store.terminal_panel.release_view();
-    store.timeline_items = std::sync::Arc::new(Vec::new());
-    store.timeline_cache = None;
-    if store.entries.len() > COMPACT_INACTIVE_ENTRIES {
-        let excess = store.entries.len() - COMPACT_INACTIVE_ENTRIES;
-        store.entries.drain(..excess);
-        store.transcript_before_ord = store.entries.first().map(|block| block.ord);
-        store.timeline_list.reset(store.entries.len() + 1);
-    }
-    BudgetView::of(store).trim_related();
 }
 
 /// 就地把字符串截到末尾 `budget` 字节(UTF-8 边界对齐)。

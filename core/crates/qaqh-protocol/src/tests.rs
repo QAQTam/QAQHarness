@@ -73,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 19, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 20, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -1061,6 +1061,19 @@ fn account_pairing_gitx_fs_catalog_domains_round_trip() {
         session_id: session_id(),
         path: None,
     });
+    round_trip(GitxRequest::BlameLine {
+        session_id: session_id(),
+        path: "src/lib.rs".into(),
+        line: 42,
+    });
+    round_trip(GitxResponse::BlameLine(Some(GitBlameInfo {
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        short_commit: "0123456".into(),
+        author: "QAQTam".into(),
+        committed_at_ms: 1_766_480_000_000,
+        summary: "feat: add blame".into(),
+    })));
+    round_trip(GitxResponse::BlameLine(None));
     round_trip(GitxResponse::Status(GitStatus {
         branch: "main".into(),
         head_sha: Some("0123456789abcdef".into()),

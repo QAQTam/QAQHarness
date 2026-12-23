@@ -1,8 +1,6 @@
-//! 会话 store 缓存池、非活跃压缩、投影同步与切换/淘汰生命周期(从 `daemon.rs` 抽离)。
+//! 会话 store 单活槽位、投影同步与切换/淘汰生命周期(从 `daemon.rs` 抽离)。
 
-use std::time::{Duration, Instant};
-
-use gpui_kit::{AppContext as _, Context, Entity, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 use qaqh_gpui_session::nav_projection::SessionProjection;
 use qaqh_gpui_session::store::{PendingFirstMessage, SessionStore, StreamState};
 use qaqh_gpui_wire::bridge::BridgeRequest;
@@ -10,10 +8,8 @@ use qaqh_protocol::SessionId;
 
 use crate::daemon::{DaemonStore, PrimarySection};
 
-/// 缓存会话上限(活跃 1 + 最近切换 2):超出按 LRU 淘汰实体。
-const MAX_CACHED_SESSIONS: usize = 3;
-/// 离开前台超过该时长即压缩:释放终端网格并把时间线裁到最近 100 块。
-const INACTIVE_COMPACT_AFTER: Duration = Duration::from_secs(60);
+/// 仅保留当前可视会话(切走即淘汰旧实体并释放其全部文本与面板状态)。
+const MAX_CACHED_SESSIONS: usize = 1;
 
 /// 新建会话/手动分叉的首条消息只在「权威快照已落定且事件流已开启」时才消费并投递；
 /// 若任一条件尚未就绪则原地保留，待另一条消息到达时再触发，避免时序反转静默丢单。
@@ -60,33 +56,37 @@ impl DaemonStore {
             return;
         }
         let next = SessionProjection::of(store.read(cx));
+        if let Some(sid) = next.session_id.as_ref() {
+            self.sync_failed_session(sid, next.turn_tone);
+        }
         if self.projection.absorb(&next) {
             cx.notify();
         }
     }
 
-    /// 2s 周期记账:离开前台超过 `INACTIVE_COMPACT_AFTER` 的缓存会话执行压缩
-    /// (释放终端网格 + 时间线裁到 100 块);仍在前台的会话不动。
-    pub fn sweep_inactive_stores(&mut self, cx: &mut Context<Self>) {
-        let Some(current) = self.current.as_ref().map(|store| store.read(cx).session_id.clone())
-        else {
-            return;
-        };
-        let now = Instant::now();
-        let idle: Vec<Entity<SessionStore>> = self
-            .stores
-            .iter()
-            .filter(|store| store.read(cx).session_id != current)
-            .filter(|store| {
-                let id = store.read(cx).session_id.clone();
-                self.store_focus_at
-                    .get(&id)
-                    .is_none_or(|at| now.duration_since(*at) >= INACTIVE_COMPACT_AFTER)
-            })
-            .cloned()
-            .collect();
-        for store in idle {
-            store.update(cx, |store, _| store.compact_inactive());
+    /// 淘汰超出单活上限的旧会话实体(保留末尾当前会话)，并兜底未投递的首条输入文本。
+    fn evict_excess_stores(&mut self, cx: &App) {
+        while self.stores.len() > MAX_CACHED_SESSIONS {
+            let evicted = self.stores.remove(0);
+            let (evicted_id, pending_prompt) = {
+                let store = evicted.read(cx);
+                let pending_prompt = match &store.pending_first_message {
+                    Some(PendingFirstMessage::UserPrompt(text)) => Some(text.clone()),
+                    _ => None,
+                };
+                (store.session_id.clone(), pending_prompt)
+            };
+            if let Some(prompt) = pending_prompt {
+                let draft = self
+                    .workbench
+                    .drafts
+                    .entry(evicted_id.as_str().to_owned())
+                    .or_default();
+                if draft.text.is_empty() {
+                    draft.text = prompt;
+                }
+            }
+            self.session_subs.retain(|(sid, _)| sid != &evicted_id);
         }
     }
 
@@ -98,9 +98,9 @@ impl DaemonStore {
         }
         self.section = PrimarySection::Home;
         self.new_session_open = false;
-        self.persist(cx);
         self.workbench.recent_session = Some(seed.as_str().to_owned());
-        // 已访问过的会话直接复用 store(状态/流保持);新会话才 attach。
+        self.persist(cx);
+        // 重复选中当前会话时直接复用 store；切换到其他会话时立即淘汰旧实体。
         let existing = self
             .stores
             .iter()
@@ -108,9 +108,10 @@ impl DaemonStore {
             .cloned();
         match existing {
             Some(store) => {
-                // LRU:复用的会话移到末尾,避免被新会话挤出缓存。
+                // 移到末尾后再按上限淘汰，确保 `stores` 内仅剩当前会话。
                 self.stores.retain(|cached| cached != &store);
                 self.stores.push(store.clone());
+                self.evict_excess_stores(cx);
                 self.sync_store_lineage(&store, cx);
                 let since_seq = store.read(cx).seq;
                 store.update(cx, |store, _| {
@@ -118,11 +119,15 @@ impl DaemonStore {
                     store.stream = StreamState::Connecting;
                     store.buffered_frames.clear();
                 });
-                self.store_focus_at.insert(seed.clone(), Instant::now());
                 let _ = self
                     .requests
                     .unbounded_send(BridgeRequest::Select { session_id: seed, since_seq });
                 self.projection = SessionProjection::of(store.read(cx));
+                if let Some(sid) = self.projection.session_id.as_ref() {
+                    let sid = sid.clone();
+                    let tone = self.projection.turn_tone;
+                    self.sync_failed_session(&sid, tone);
+                }
                 self.current = Some(store);
                 self.sync_sidebar_for_side_panel(cx);
                 cx.notify();
@@ -146,6 +151,7 @@ impl DaemonStore {
                     store.catalog = self.providers.clone();
                     store.siwc_ready = siwc_ready;
                     store.dsaccount_signed_in = ds_ready;
+                    store.overview.ratio = self.workbench.overview_ratio;
                     store.settings = self
                         .summaries
                         .iter()
@@ -171,8 +177,13 @@ impl DaemonStore {
                                     .current
                                     .as_ref()
                                     .is_some_and(|current| current == source);
-                                if is_current && daemon.projection.absorb(projection) {
-                                    cx.notify();
+                                if is_current {
+                                    if let Some(sid) = projection.session_id.as_ref() {
+                                        daemon.sync_failed_session(sid, projection.turn_tone);
+                                    }
+                                    if daemon.projection.absorb(projection) {
+                                        cx.notify();
+                                    }
                                 }
                             }
                             qaqh_gpui_session::store::SessionNavEvent::OpenSession {
@@ -193,6 +204,12 @@ impl DaemonStore {
                                     daemon.inspector_open = false;
                                 }
                                 daemon.sync_sidebar_for_side_panel(cx);
+                            }
+                            qaqh_gpui_session::store::SessionNavEvent::OverviewRatioChanged {
+                                ratio,
+                            } => {
+                                daemon.workbench.overview_ratio = *ratio;
+                                daemon.persist(cx);
                             }
                             qaqh_gpui_session::store::SessionNavEvent::OpenAccess => {
                                 daemon.navigate(PrimarySection::Access, window, cx);
@@ -218,15 +235,14 @@ impl DaemonStore {
                 );
                 self.session_subs.push((seed.clone(), sub));
                 self.stores.push(store.clone());
-                self.store_focus_at.insert(seed.clone(), Instant::now());
                 self.projection = SessionProjection::of(store.read(cx));
-                self.current = Some(store);
-                if self.stores.len() > MAX_CACHED_SESSIONS {
-                    let evicted = self.stores.remove(0);
-                    let evicted_id = evicted.read(cx).session_id.clone();
-                    self.session_subs.retain(|(sid, _)| sid != &evicted_id);
-                    self.store_focus_at.remove(&evicted_id);
+                if let Some(sid) = self.projection.session_id.as_ref() {
+                    let sid = sid.clone();
+                    let tone = self.projection.turn_tone;
+                    self.sync_failed_session(&sid, tone);
                 }
+                self.current = Some(store);
+                self.evict_excess_stores(cx);
                 let _ = self
                     .requests
                     .unbounded_send(BridgeRequest::Select { session_id: seed, since_seq: 0 });
@@ -250,7 +266,7 @@ impl DaemonStore {
         self.stores
             .retain(|store| store.read(cx).session_id != session_id);
         self.session_subs.retain(|(id, _)| id != &session_id);
-        self.store_focus_at.remove(&session_id);
+        self.failed_sessions.remove(&session_id);
         if was_current {
             self.current = None;
             let next = self
@@ -489,6 +505,134 @@ mod tests {
             .expect("update headless window");
 
                 cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(
+            passed.load(std::sync::atomic::Ordering::SeqCst),
+            "headless 测试未完成执行"
+        );
+    }
+
+    /// 宪法 #12 红→绿:多会话切换必须仅保留当前可视会话，立即淘汰旧实体与订阅，
+    /// 同时保留旧会话草稿与未投递的首条用户输入。
+    #[test]
+    fn switching_sessions_evicts_previous_store_and_preserves_draft() {
+        let passed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let passed_flag = passed.clone();
+
+        gpui_kit::platform::headless().run(move |cx| {
+            qaqh_gpui_kit::settings::init(cx);
+            gpui_kit::init(cx);
+            qaqh_gpui_kit::theme::init(cx);
+
+            let (tx, _rx) = futures::channel::mpsc::unbounded();
+            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
+                cx.new(|cx| DaemonStore::new(tx, Workbench::default(), None, window, cx))
+            });
+
+            cx.spawn(async move |cx| {
+                let window = open_task.await.expect("headless open_window");
+                let (weak_a, weak_b, weak_c) = cx
+                    .update_window(window.into(), |root_view, window, cx| {
+                        let daemon = root_view
+                            .downcast::<DaemonStore>()
+                            .expect("root is DaemonStore");
+                        let sid_a = SessionId::new("ses_evict_a").expect("sid_a");
+                        let sid_b = SessionId::new("ses_evict_b").expect("sid_b");
+                        let sid_c = SessionId::new("ses_evict_c").expect("sid_c");
+                        let sid_d = SessionId::new("ses_evict_d").expect("sid_d");
+
+                        daemon.update(cx, |daemon, cx| {
+                            daemon.select(sid_a.clone(), window, cx);
+                            let store_a = daemon.current.clone().expect("store_a");
+                            let weak_a = store_a.downgrade();
+                            store_a.update(cx, |store, cx| {
+                                store
+                                    .composer
+                                    .update(cx, |field, cx| field.set_value("draft-a", window, cx));
+                            });
+                            drop(store_a);
+
+                            daemon.select(sid_b.clone(), window, cx);
+                            assert_eq!(daemon.stores.len(), 1, "切换后只应保留当前可视会话");
+                            assert_eq!(daemon.stores[0].read(cx).session_id, sid_b);
+                            assert_eq!(daemon.session_subs.len(), 1);
+                            assert_eq!(daemon.session_subs[0].0, sid_b);
+                            assert_eq!(
+                                daemon
+                                    .workbench
+                                    .drafts
+                                    .get(sid_a.as_str())
+                                    .map(|d| d.text.as_str()),
+                                Some("draft-a"),
+                                "切走前必须保存旧会话草稿"
+                            );
+
+                            let store_b = daemon.current.clone().expect("store_b");
+                            let weak_b = store_b.downgrade();
+                            daemon.select(sid_b.clone(), window, cx);
+                            assert_eq!(daemon.stores.len(), 1);
+                            assert_eq!(
+                                daemon.current.as_ref().map(|s| s.entity_id()),
+                                Some(store_b.entity_id()),
+                                "重复选中当前会话应直接复用实体"
+                            );
+                            drop(store_b);
+
+                            // 切回 A:重建 store 并恢复草稿，同时淘汰 B。
+                            daemon.select(sid_a.clone(), window, cx);
+                            assert_eq!(daemon.stores.len(), 1);
+                            assert_eq!(daemon.stores[0].read(cx).session_id, sid_a);
+                            assert_eq!(
+                                daemon
+                                    .current
+                                    .as_ref()
+                                    .expect("store_a reloaded")
+                                    .read(cx)
+                                    .composer
+                                    .read(cx)
+                                    .value(),
+                                "draft-a",
+                                "切回 A 必须恢复已保存草稿"
+                            );
+
+                            // 未投递的启动页首条用户输入在切走时兜底进草稿，不静默丢失。
+                            daemon.select(sid_c.clone(), window, cx);
+                            let store_c = daemon.current.clone().expect("store_c");
+                            let weak_c = store_c.downgrade();
+                            store_c.update(cx, |store, _| {
+                                store.pending_first_message =
+                                    Some(PendingFirstMessage::UserPrompt("first-c".into()));
+                            });
+                            drop(store_c);
+
+                            daemon.select(sid_d.clone(), window, cx);
+                            assert_eq!(daemon.stores.len(), 1);
+                            assert_eq!(daemon.stores[0].read(cx).session_id, sid_d);
+                            assert_eq!(
+                                daemon
+                                    .workbench
+                                    .drafts
+                                    .get(sid_c.as_str())
+                                    .map(|d| d.text.as_str()),
+                                Some("first-c"),
+                                "未投递的 UserPrompt 切走后应兜底保留在草稿"
+                            );
+
+                            (weak_a, weak_b, weak_c)
+                        })
+                    })
+                    .expect("update headless window");
+
+                cx.update(|cx| {
+                    assert!(weak_a.upgrade().is_none(), "被淘汰的会话 A 实体必须被释放");
+                    assert!(weak_b.upgrade().is_none(), "被淘汰的会话 B 实体必须被释放");
+                    assert!(weak_c.upgrade().is_none(), "被淘汰的会话 C 实体必须被释放");
+                    passed_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    cx.quit();
+                });
             })
             .detach();
         });

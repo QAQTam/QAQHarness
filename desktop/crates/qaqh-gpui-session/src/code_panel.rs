@@ -173,6 +173,7 @@ pub struct CodePanel {
     view: Option<View>,
     open: bool,
     wrap: bool,
+    md_preview: bool,
     request: usize,
     live_call_id: Option<ToolCallId>,
     live_baselines: HashMap<String, Option<Arc<Vec<String>>>>,
@@ -187,6 +188,7 @@ impl Default for CodePanel {
             view: None,
             open: false,
             wrap: true,
+            md_preview: true,
             request: 0,
             live_call_id: None,
             live_baselines: HashMap::new(),
@@ -209,7 +211,7 @@ pub fn open_tab(store: &mut SessionStore, tab: DrawerTab, cx: &mut Context<Sessi
         DrawerTab::Git => {
             if store.git_state.status.is_none() && !store.git_state.status_loading {
                 store.refresh_git_view();
-            } else if store.git_state.diff.is_none() && !store.git_state.selected_is_untracked {
+            } else if store.git_state.diff.is_none() && store.git_state.has_tracked_selection() {
                 let path = store.git_state.selected_path.clone();
                 store
                     .git_state
@@ -329,6 +331,7 @@ struct Excerpt {
     lines: Vec<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Patch {
     pub(crate) path: String,
     deleted: bool,
@@ -336,7 +339,13 @@ pub(crate) struct Patch {
     rows: Vec<DiffRow>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+impl Patch {
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffRowKind {
     Code,
     HunkHeader,
@@ -344,6 +353,7 @@ enum DiffRowKind {
     StepDivider,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct DiffRow {
     text: String,
     old: Option<usize>,
@@ -1609,6 +1619,29 @@ fn render_files_strip(
     )
 }
 
+/// 计算单个 Patch 的语法高亮（最多计算 `row_limit` 行，供外部缓存复用）。
+pub(crate) fn highlight_patch_rows(
+    patch: &Patch,
+    row_limit: usize,
+    t: &Palette,
+) -> Vec<Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)>> {
+    let lang = Path::new(&patch.path)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let limit = row_limit.min(patch.rows.len());
+    let code_lines: Vec<&str> = patch.rows[..limit]
+        .iter()
+        .map(|row| {
+            if row.kind == DiffRowKind::Code {
+                row.text.get(1..).unwrap_or("")
+            } else {
+                ""
+            }
+        })
+        .collect();
+    qaqh_gpui_render::highlight::highlight_lines(&code_lines, lang, t)
+}
+
 pub(crate) fn render_patch_body(
     request: usize,
     selected_idx: usize,
@@ -1619,11 +1652,6 @@ pub(crate) fn render_patch_body(
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> (Div, String) {
-    let mut body = if wrap {
-        div().w_full().min_w_0().flex().flex_col()
-    } else {
-        div().min_w_full().flex().flex_col()
-    };
     let copy_all = patch
         .rows
         .iter()
@@ -1631,24 +1659,57 @@ pub(crate) fn render_patch_body(
         .map(|row| row.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let lang = Path::new(&patch.path)
-        .extension()
-        .and_then(|extension| extension.to_str());
-    let code_lines: Vec<&str> = patch
-        .rows
-        .iter()
-        .map(|row| {
-            if row.kind == DiffRowKind::Code {
-                row.text.get(1..).unwrap_or("")
-            } else {
-                ""
-            }
-        })
-        .collect();
-    let per_line = qaqh_gpui_render::highlight::highlight_lines(&code_lines, lang, t);
+    let spans = if greyed_out {
+        None
+    } else {
+        Some(highlight_patch_rows(patch, patch.rows.len(), t))
+    };
+    let body = render_patch_body_sliced(
+        request,
+        selected_idx,
+        patch,
+        patch.rows.len(),
+        spans.as_deref(),
+        wrap,
+        greyed_out,
+        trailing_pulse,
+        t,
+        cx,
+    );
+    (body, copy_all)
+}
+
+/// 渲染 Patch 前 `row_limit` 行，直接消费外部缓存的高亮 span（`None` 时零语法着色）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_patch_body_sliced(
+    request: usize,
+    selected_idx: usize,
+    patch: &Patch,
+    row_limit: usize,
+    cached_spans: Option<&[Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)>]>,
+    wrap: bool,
+    greyed_out: bool,
+    trailing_pulse: bool,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> Div {
+    let mut body = if wrap {
+        div().w_full().min_w_0().flex().flex_col()
+    } else {
+        div().min_w_full().flex().flex_col()
+    };
     let total_rows = patch.rows.len();
-    body = body.children(patch.rows.iter().zip(per_line).enumerate().map(
-        |(index, (row, spans))| {
+    let visible = row_limit.min(total_rows);
+    body = body.children(patch.rows[..visible].iter().enumerate().map(
+        |(index, row)| {
+            let spans = if greyed_out {
+                Vec::new()
+            } else {
+                cached_spans
+                    .and_then(|all| all.get(index))
+                    .cloned()
+                    .unwrap_or_default()
+            };
             if row.kind == DiffRowKind::StepDivider {
                 return div()
                     .id(("diff-step-sep", index))
@@ -1699,7 +1760,7 @@ pub(crate) fn render_patch_body(
                     SharedString::from(format!("code-diff-{request}-{selected_idx}-{index}")),
                     code_body,
                 )
-                .highlights(if greyed_out { Vec::new() } else { spans })
+                .highlights(spans)
                 .selection_color(t.selection_wash),
                 index,
             );
@@ -1754,7 +1815,7 @@ pub(crate) fn render_patch_body(
                 .into_any_element()
         },
     ));
-    (body, copy_all)
+    body
 }
 
 pub(crate) fn render_preview_pane(
@@ -1793,57 +1854,109 @@ pub(crate) fn render_preview_pane(
             if let Some(column) = location.column {
                 title.push_str(&format!(":{column}"));
             }
+            let path_text = location.path.to_string_lossy().replace('\\', "/");
+            let is_md = crate::workspace_fs::is_markdown_path(&path_text);
+            let rel_blame_path = relative_blame_path(root.as_deref(), &location.path);
+            let active_blame_line = rel_blame_path.as_ref().and_then(|rel| {
+                store
+                    .git_state
+                    .blame_target
+                    .as_ref()
+                    .filter(|(p, _)| p == rel)
+                    .map(|(_, line)| *line)
+            });
             let (body, copy_all) = match result {
                 Ok(excerpt) => {
-                    let lang = location
-                        .path
-                        .extension()
-                        .and_then(|extension| extension.to_str());
-                    let line_refs: Vec<&str> = excerpt.lines.iter().map(String::as_str).collect();
-                    let per_line = qaqh_gpui_render::highlight::highlight_lines(&line_refs, lang, t);
                     let copy_all = excerpt.lines.join("\n");
-                    let container = if wrap {
-                        div().w_full().min_w_0().flex().flex_col()
+                    if is_md && store.code_panel.md_preview {
+                        let md_extensions = store.md_extensions.clone();
+                        let weak = cx.weak_entity();
+                        let body = div().w_full().min_w_0().child(crate::markdown::render_document(
+                            SharedString::from(format!("code-src-md-{}", store.code_panel.request)),
+                            &copy_all,
+                            &md_extensions,
+                            weak,
+                            t,
+                            ty,
+                        ));
+                        (body, copy_all)
                     } else {
-                        div().min_w_full().flex().flex_col()
-                    };
-                    let body = container.children(excerpt.lines.iter().zip(per_line).enumerate().map(
-                        |(index, (line, spans))| {
-                            let number = excerpt.first_line + index;
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap_2()
-                                .when(wrap, |row| row.w_full().min_w_0())
-                                .when(!wrap, |row| row.whitespace_nowrap())
-                                .when(number == location.line, |row| {
-                                    row.bg(t.code_bg).border_l_2().border_color(t.accent)
-                                })
-                                .child(
-                                    div()
-                                        .w(px(48.))
-                                        .flex_shrink_0()
-                                        .text_color(t.dim)
-                                        .child(number.to_string()),
-                                )
-                                .child(line_text_cell(
-                                    ordered_code_line(
-                                        SelectableText::new(
-                                            SharedString::from(format!(
-                                                "code-src-{}-{number}",
-                                                store.code_panel.request
-                                            )),
-                                            line.clone(),
-                                        )
-                                        .highlights(spans)
-                                        .selection_color(t.selection_wash),
-                                        index,
-                                    ),
-                                    wrap,
-                                ))
-                        },
-                    ));
-                    (body, copy_all)
+                        let lang = location
+                            .path
+                            .extension()
+                            .and_then(|extension| extension.to_str());
+                        let line_refs: Vec<&str> = excerpt.lines.iter().map(String::as_str).collect();
+                        let per_line = qaqh_gpui_render::highlight::highlight_lines(&line_refs, lang, t);
+                        let container = if wrap {
+                            div().w_full().min_w_0().flex().flex_col()
+                        } else {
+                            div().min_w_full().flex().flex_col()
+                        };
+                        let body = container.children(excerpt.lines.iter().zip(per_line).enumerate().map(
+                            |(index, (line, spans))| {
+                                let number = excerpt.first_line + index;
+                                let is_blamed = active_blame_line == Some(number as u32);
+                                let blame_rel = rel_blame_path.clone();
+                                let line_no_el = div()
+                                    .id(SharedString::from(format!(
+                                        "code-src-ln-{}-{number}",
+                                        store.code_panel.request
+                                    )))
+                                    .w(px(48.))
+                                    .flex_shrink_0()
+                                    .when(blame_rel.is_some(), |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.text_color(t.text))
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "点击查看该行 Git Blame",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .on_click(cx.listener(move |store, _, _, cx| {
+                                                if let Some(rel) = blame_rel.clone() {
+                                                    store.git_state.blame_line(
+                                                        &store.session_id,
+                                                        rel,
+                                                        number as u32,
+                                                        &store.requests,
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            }))
+                                    })
+                                    .text_color(if is_blamed { t.accent } else { t.dim })
+                                    .child(number.to_string());
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .when(wrap, |row| row.w_full().min_w_0())
+                                    .when(!wrap, |row| row.whitespace_nowrap())
+                                    .when(is_blamed, |row| row.bg(soft(t.accent, 0.10)))
+                                    .when(number == location.line && !is_blamed, |row| {
+                                        row.bg(t.code_bg).border_l_2().border_color(t.accent)
+                                    })
+                                    .child(line_no_el)
+                                    .child(line_text_cell(
+                                        ordered_code_line(
+                                            SelectableText::new(
+                                                SharedString::from(format!(
+                                                    "code-src-{}-{number}",
+                                                    store.code_panel.request
+                                                )),
+                                                line.clone(),
+                                            )
+                                            .highlights(spans)
+                                            .selection_color(t.selection_wash),
+                                            index,
+                                        ),
+                                        wrap,
+                                    ))
+                            },
+                        ));
+                        (body, copy_all)
+                    }
                 }
                 Err(error) => (div().text_color(t.warn).child(error.clone()), String::new()),
             };
@@ -2082,31 +2195,108 @@ pub(crate) fn render_preview_pane(
                         .text_color(t.dim)
                         .child(title),
                 )
-                .children(
-                    match view {
-                        View::Source(location, _) if !location.path.is_absolute() => {
-                            Some(location.clone())
-                        }
-                        _ => None,
-                    }
-                    .map(|location| {
-                        div()
-                            .id("choose-source-root")
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(t.btn)
-                            .text_xs()
-                            .cursor_pointer()
-                            .text_color(t.accent)
-                            .hover(|style| style.bg(t.btn_hover))
-                            .child("更换目录")
-                            .on_click(cx.listener(move |store, _, _, cx| {
-                                load_location(store, location.clone(), true, cx);
-                            }))
-                    }),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .children(
+                            match view {
+                                View::Source(location, Ok(_))
+                                    if crate::workspace_fs::is_markdown_path(
+                                        &location.path.to_string_lossy(),
+                                    ) =>
+                                {
+                                    Some(store.code_panel.md_preview)
+                                }
+                                _ => None,
+                            }
+                            .map(|preview| {
+                                let tip: SharedString = if preview {
+                                    "查看源码原文"
+                                } else {
+                                    "Markdown 渲染预览"
+                                }
+                                .into();
+                                div()
+                                    .id("code-src-md-toggle")
+                                    .size(px(24.))
+                                    .rounded(px(RADIUS_CONTROL))
+                                    .bg(if preview { t.accent_soft } else { t.btn })
+                                    .text_color(if preview { t.accent } else { t.dim })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(t.btn_hover).text_color(t.text))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|store, _, _, cx| {
+                                        store.code_panel.md_preview = !store.code_panel.md_preview;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Icon::new(if preview {
+                                            IconName::Code
+                                        } else {
+                                            IconName::BookOpen
+                                        })
+                                        .with_size(Size::XSmall),
+                                    )
+                            }),
+                        )
+                        .children(
+                            match view {
+                                View::Source(location, _) if !location.path.is_absolute() => {
+                                    Some(location.clone())
+                                }
+                                _ => None,
+                            }
+                            .map(|location| {
+                                div()
+                                    .id("choose-source-root")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(RADIUS_CONTROL))
+                                    .bg(t.btn)
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .text_color(t.accent)
+                                    .hover(|style| style.bg(t.btn_hover))
+                                    .child("更换目录")
+                                    .on_click(cx.listener(move |store, _, _, cx| {
+                                        load_location(store, location.clone(), true, cx);
+                                    }))
+                            }),
+                        ),
                 ),
         )
         .children(sub_header)
         .child(body_viewport)
+        .children(
+            match view {
+                View::Source(location, Ok(_))
+                    if !(crate::workspace_fs::is_markdown_path(&location.path.to_string_lossy())
+                        && store.code_panel.md_preview) =>
+                {
+                    relative_blame_path(root.as_deref(), &location.path)
+                }
+                _ => None,
+            }
+            .and_then(|rel| crate::workspace_fs_ui::render_blame_bar(store, &rel, t, cx)),
+        )
+}
+
+fn relative_blame_path(root: Option<&Path>, path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        let normalized = normalize_slashes(&path.to_string_lossy());
+        return (!normalized.is_empty()).then_some(normalized);
+    }
+    let root = root?;
+    let rel = path.strip_prefix(root).ok()?;
+    let normalized = normalize_slashes(&rel.to_string_lossy());
+    (!normalized.is_empty()).then_some(normalized)
 }

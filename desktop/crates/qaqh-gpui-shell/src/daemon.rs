@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::AppContext as _;
@@ -144,6 +143,10 @@ pub struct DaemonStore {
     pub startup_tool_mode: Option<ToolMode>,
     /// 新建会话/内联启动页激活状态 + 选择(workspace 下标)。
     pub new_session_open: bool,
+    /// 启动首份会话名册是否已完成冷/热启动路由判定。
+    pub startup_routed: bool,
+    /// 本进程内已知上一回合失败或中断的会话 id（切走后仍保留红感叹号提示）。
+    pub failed_sessions: HashSet<SessionId>,
     pub creating_session: bool,
     pub new_workspace: usize,
     /// 新建会话后要投递的首条消息(启动页输入/交接文档)。
@@ -169,8 +172,6 @@ pub struct DaemonStore {
     pub current: Option<Entity<SessionStore>>,
     /// 全局单份 blob 缓存(所有会话共享同一份 `Arc<[u8]>`,到货只写一次)。
     pub blobs: qaqh_gpui_session::blob_cache::SharedBlobCache,
-    /// 各缓存会话上次在前台的时刻(2s 周期记账,驱动非活跃压缩)。
-    pub store_focus_at: HashMap<SessionId, Instant>,
     /// 当前会话推来的极小投影:侧栏/标题栏只读这里,渲染期不再碰 `SessionStore`。
     pub projection: SessionProjection,
     /// 上次应用的 rem 字号(仅字号设置变化时才写 `window.set_rem_size`)。
@@ -320,7 +321,9 @@ impl DaemonStore {
             team_page_loading: false,
             startup_input,
             startup_tool_mode: None,
-            new_session_open: false,
+            new_session_open: true,
+            startup_routed: false,
+            failed_sessions: HashSet::new(),
             creating_session: false,
             new_workspace: 0,
             pending_first_message: None,
@@ -338,7 +341,6 @@ impl DaemonStore {
             stores: Vec::new(),
             current: None,
             blobs: qaqh_gpui_session::blob_cache::SharedBlobCache::default(),
-            store_focus_at: HashMap::new(),
             projection: SessionProjection::default(),
             applied_rem_size: None,
             todos: None,
@@ -455,12 +457,10 @@ impl DaemonStore {
         self.settings_form = None;
         match section {
             PrimarySection::Home => {
-                self.new_session_open = false;
-                if self.current.is_none() {
-                    self.refresh_providers();
-                    self.startup_input
-                        .update(cx, |field, cx| field.focus(window, cx));
-                }
+                self.new_session_open = true;
+                self.refresh_providers();
+                self.startup_input
+                    .update(cx, |field, cx| field.focus(window, cx));
             }
             PrimarySection::Tools => {
                 self.new_session_open = false;
@@ -761,12 +761,21 @@ impl DaemonStore {
             BridgeMsg::Account(result) => {
                 self.handle_account_response(result, cx);
             }
-            BridgeMsg::Workspace(result) => {
-                if let Err(error) = result {
-                    self.last_operation = Some(format!("工作区操作失败：{error}"));
+            BridgeMsg::Workspace(result) => match result {
+                Ok(qaqh_protocol::WorkspaceResponse::List(entries)) => {
+                    self.apply_workspaces(entries, cx);
                 }
-                cx.notify();
-            }
+                Ok(qaqh_protocol::WorkspaceResponse::Created(entry)) => {
+                    self.upsert_workspace(entry, cx);
+                }
+                Ok(qaqh_protocol::WorkspaceResponse::Ack) => {
+                    cx.notify();
+                }
+                Err(error) => {
+                    self.last_operation = Some(format!("工作区操作失败：{error}"));
+                    cx.notify();
+                }
+            },
             BridgeMsg::Fs {
                 session_id,
                 request_id,
@@ -807,7 +816,6 @@ impl DaemonStore {
                             cx.notify();
                         }
                     });
-                    cx.notify();
                 }
             }
             BridgeMsg::ToolCatalog { session_id, result } => {
@@ -909,25 +917,23 @@ impl DaemonStore {
                     }
                     self.sync_store_lineage(store, cx);
                 }
-                if self.current.is_none()
-                    && let Some(id) = self
-                        .workbench
-                        .recent_session
-                        .as_ref()
-                        .and_then(|id| SessionId::new(id.clone()).ok())
-                        .and_then(|id| self.sessions.iter().find(|row| row.id == id))
-                        .or_else(|| self.sessions.iter().find(|row| !row.archived))
-                        .map(|row| row.id.clone())
-                {
-                    self.select(id, window, cx);
-                    return;
+                if !self.startup_routed && self.current.is_none() {
+                    self.startup_routed = true;
+                    if let Some(id) = crate::daemon_sync::pick_startup_session(
+                        &self.sessions,
+                        self.workbench.recent_session.as_deref(),
+                    ) {
+                        self.select(id, window, cx);
+                        return;
+                    }
+                    self.section = PrimarySection::Home;
+                    self.new_session_open = true;
+                    self.refresh_providers();
                 }
                 cx.notify();
             }
             BridgeMsg::Workspaces(entries) => {
-                self.workspaces = entries;
-                self.splash.mark_workspaces_ready();
-                cx.notify();
+                self.apply_workspaces(entries, cx);
             }
             BridgeMsg::Transcript(page) => self.on_transcript(*page, cx),
             BridgeMsg::Event(seed, frame) => {
@@ -1539,7 +1545,10 @@ impl DaemonStore {
                     _ => {}
                 }
             }
-            AccountResponse::Ack => {}
+            AccountResponse::Ack => {
+                // `DsSignOut` 等写操作只返 `Ack`：同步重拉本地账号状态（零公网请求）。
+                self.refresh_accounts();
+            }
             other => {
                 // 通用账号/模型列表等:UI 未消费,保留现状。
                 let _ = other;
@@ -1893,7 +1902,8 @@ pub(crate) fn clean_session_title(
             row.cwd.as_ref().and_then(|cwd| {
                 let trimmed = cwd.trim_end_matches(['/', '\\']);
                 let tail = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-                (!tail.is_empty()).then(|| gpui_kit::SharedString::from(tail.to_owned()))
+                (!tail.is_empty() && !tail.starts_with("ses_"))
+                    .then(|| gpui_kit::SharedString::from(tail.to_owned()))
             })
         })
         .unwrap_or_else(|| gpui_kit::SharedString::from("未命名会话"))

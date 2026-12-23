@@ -196,7 +196,7 @@ fn plugin_card(
     };
 
     let uninstall_tx = tx.clone();
-    let uninstall_id = format!("{marketplace}:{name}");
+    let uninstall_id = format!("{marketplace}/{name}");
     let uninstall_label = if enabled { "停用并卸载" } else { "卸载" };
     let uninstall = button(
         cx,
@@ -486,10 +486,6 @@ fn market_form(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette)
         cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
             let outcome = daemon.mcp.submit_market(&tx, cx);
             crate::settings_ui::report(daemon, outcome);
-            if daemon.mcp.market_form.is_none() {
-                let tx = daemon.requests.clone();
-                daemon.mcp.refresh_market(&tx);
-            }
             cx.notify();
         }),
     );

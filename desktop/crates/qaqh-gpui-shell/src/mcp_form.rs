@@ -259,8 +259,6 @@ pub fn submit(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) -> Result
         }))
         .map_err(|_| "连接已断开".to_owned())?;
     daemon.mcp.form = None;
-    let tx = daemon.requests.clone();
-    daemon.mcp.refresh(&tx);
     Ok(())
 }
 

@@ -252,6 +252,42 @@ pub fn relative_time(updated_secs: u64) -> SharedString {
     }
 }
 
+fn format_local_time_with_now(
+    ts_ms: u64,
+    now: chrono::DateTime<chrono::Local>,
+    compact: bool,
+) -> Option<String> {
+    if ts_ms == 0 {
+        return None;
+    }
+    let dt = chrono::DateTime::from_timestamp_millis(i64::try_from(ts_ms).ok()?)?
+        .with_timezone(&chrono::Local);
+    if dt.date_naive() == now.date_naive() {
+        return Some(dt.format("%H:%M").to_string());
+    }
+    use chrono::Datelike as _;
+    let fmt = if dt.year() == now.year() {
+        if compact { "%m-%d" } else { "%m-%d %H:%M" }
+    } else if compact {
+        "%y-%m-%d"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    Some(dt.format(fmt).to_string())
+}
+
+/// 本地真实墙上时间（预览卡等宽松位置：今日 `HH:MM`，同年 `MM-DD HH:MM`，跨年 `YYYY-MM-DD HH:MM`）。
+pub fn local_time_label(ts_ms: u64) -> Option<SharedString> {
+    format_local_time_with_now(ts_ms, chrono::Local::now(), false).map(SharedString::from)
+}
+
+/// 紧凑本地真实墙上时间（侧栏行尾：今日 `HH:MM`，同年 `MM-DD`，跨年 `YY-MM-DD`）。
+pub fn local_time_compact(ts_ms: u64) -> SharedString {
+    format_local_time_with_now(ts_ms, chrono::Local::now(), true)
+        .map(SharedString::from)
+        .unwrap_or_default()
+}
+
 /// 分段控件容器:柔和中性底槽 + 选中项白卡微抬起。
 pub fn segmented_strip(items: Vec<AnyElement>, t: &Palette) -> Div {
     div()
@@ -298,4 +334,50 @@ pub fn segmented_item(
         .on_click(listener)
         .child(label.into())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_local_time_with_now;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn format_local_time_distinguishes_today_same_year_and_older_year() {
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 23, 17, 30, 0)
+            .single()
+            .expect("valid local now");
+        let same_day = chrono::Local
+            .with_ymd_and_hms(2026, 12, 23, 12, 15, 0)
+            .single()
+            .expect("valid same day")
+            .timestamp_millis() as u64;
+        let same_year = chrono::Local
+            .with_ymd_and_hms(2026, 12, 22, 9, 5, 0)
+            .single()
+            .expect("valid same year")
+            .timestamp_millis() as u64;
+        let older_year = chrono::Local
+            .with_ymd_and_hms(2025, 11, 3, 21, 8, 0)
+            .single()
+            .expect("valid older year")
+            .timestamp_millis() as u64;
+
+        assert_eq!(format_local_time_with_now(0, now, false), None);
+        assert_eq!(format_local_time_with_now(same_day, now, false).as_deref(), Some("12:15"));
+        assert_eq!(format_local_time_with_now(same_day, now, true).as_deref(), Some("12:15"));
+        assert_eq!(
+            format_local_time_with_now(same_year, now, false).as_deref(),
+            Some("12-22 09:05")
+        );
+        assert_eq!(format_local_time_with_now(same_year, now, true).as_deref(), Some("12-22"));
+        assert_eq!(
+            format_local_time_with_now(older_year, now, false).as_deref(),
+            Some("2025-11-03 21:08")
+        );
+        assert_eq!(
+            format_local_time_with_now(older_year, now, true).as_deref(),
+            Some("25-11-03")
+        );
+    }
 }
