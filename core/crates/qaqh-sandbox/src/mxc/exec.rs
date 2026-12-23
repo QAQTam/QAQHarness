@@ -199,6 +199,7 @@ pub fn run_blocking(request: MxcRunRequest) -> Result<MxcRunOutput, MxcError> {
             forced = Some(MxcRunOutcome::TimedOut);
             break;
         }
+        // ALLOW-POLL: sync MXC child wait loop with cancel/deadline
         std::thread::sleep(POLL_INTERVAL);
     }
 
@@ -343,6 +344,7 @@ fn wait_pump(pump: &Pump, deadline: Instant) -> bool {
                 if Instant::now() >= deadline {
                     return false;
                 }
+                // ALLOW-POLL: bounded drain wait for MXC pipe reader threads
                 std::thread::sleep(Duration::from_millis(5));
             }
         }

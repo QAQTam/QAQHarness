@@ -61,8 +61,10 @@ pub(super) fn probe_network(base_request: &MxcRunRequest) -> NetworkVerdict {
                         );
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // ALLOW-POLL: nonblocking loopback probe listener backoff
                         std::thread::sleep(Duration::from_millis(5));
                     }
+                    // ALLOW-POLL: transient accept error backoff on probe listener
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
@@ -81,6 +83,7 @@ pub(super) fn probe_network(base_request: &MxcRunRequest) -> NetworkVerdict {
     }
     let self_test_deadline = Instant::now() + Duration::from_secs(2);
     while hits.load(Ordering::Acquire) == 0 && Instant::now() < self_test_deadline {
+        // ALLOW-POLL: bounded wait for loopback self-test hit
         std::thread::sleep(Duration::from_millis(5));
     }
     let baseline = hits.load(Ordering::Acquire);
@@ -101,6 +104,7 @@ pub(super) fn probe_network(base_request: &MxcRunRequest) -> NetworkVerdict {
     ];
     request.timeout = Some(NETWORK_PROBE_TIMEOUT);
     let result = run_blocking(request);
+    // ALLOW-POLL: grace window for delayed loopback connect packet
     std::thread::sleep(Duration::from_millis(150));
     stop.store(true, Ordering::Release);
     let _ = handle.join();

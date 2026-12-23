@@ -29,6 +29,11 @@ done
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/core"
 
+if ! command -v rg >/dev/null 2>&1; then
+    echo "[ HS-01 FAIL ] missing required tool: ripgrep (rg)" >&2
+    exit 1
+fi
+
 FAILURES=0
 pass() { printf '[ HS-01 ok   ] %s\n' "$1"; }
 fail() { printf '[ HS-01 FAIL ] %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
@@ -360,162 +365,7 @@ else
     fail "gate-6 未登记 thread::sleep 轮询"
 fi
 
-python3 - <<'PY'
-import pathlib
-import sys
-
-EXEMPT_A = ("crates/qaqh-protocol/", "crates/qaqh-transport/")
-EXCLUDED = ("crates/qaqh-ffi/", "crates/qaqh-harmony-napi/")
-
-
-def strip_literals(text):
-    out = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "r" and i + 1 < n and text[i + 1] in '#"':
-            hashes = 0
-            j = i + 1
-            while j < n and text[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and text[j] == '"':
-                terminator = '"' + "#" * hashes
-                end = text.find(terminator, j + 1)
-                end = n if end == -1 else end + len(terminator)
-                newlines = text.count("\n", i, end)
-                out.append(" " * (end - i - newlines))
-                out.append("\n" * newlines)
-                i = end
-                continue
-        if ch == '"':
-            j = i + 1
-            while j < n:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] in '"\n':
-                    j += 1
-                    break
-                j += 1
-            newlines = text.count("\n", i, j)
-            out.append('"')
-            out.append(" " * max(0, j - i - 1 - newlines))
-            out.append("\n" * newlines)
-            i = j
-            continue
-        if ch == "'":
-            j = i + 1
-            if j < n and text[j] == "\\":
-                end = text.find("'", j + 2)
-                j = n if end == -1 else end + 1
-                out.append(" ")
-                i = j
-                continue
-            if j + 1 < n and text[j + 1] == "'":
-                out.append("   ")
-                i = j + 2
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def jsonschema_ranges(text):
-    lines = text.splitlines()
-    ranges = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.strip().startswith(("#[derive", "#[cfg_attr")):
-            block = line
-            end = i
-            while block.count("(") > block.count(")") and end + 1 < len(lines):
-                end += 1
-                block += lines[end]
-            if "JsonSchema" in block:
-                back = i - 1
-                while back >= 0 and lines[back].strip().startswith(("///", "//!", "#[")):
-                    back -= 1
-                depth = 0
-                seen_open = False
-                j = end + 1
-                while j < len(lines):
-                    depth += lines[j].count("{") - lines[j].count("}")
-                    if "{" in lines[j]:
-                        seen_open = True
-                    if seen_open and depth <= 0:
-                        break
-                    if not seen_open and lines[j].rstrip().endswith(";"):
-                        break
-                    j += 1
-                ranges.append((back + 2, j + 1))
-                i = j + 1
-                continue
-        i += 1
-    return ranges
-
-
-def find_comments(text):
-    masked = strip_literals(text)
-    comments = []
-    i = 0
-    line = 1
-    n = len(masked)
-    while i < n:
-        ch = masked[i]
-        if ch == "\n":
-            line += 1
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and masked[i + 1] == "/":
-            end = masked.find("\n", i)
-            end = n if end == -1 else end
-            comments.append((line, masked[i:end].strip()))
-            i = end
-            continue
-        if ch == "/" and i + 1 < n and masked[i + 1] == "*":
-            end = masked.find("*/", i + 2)
-            end = n if end == -1 else end + 2
-            comments.append((line, masked[i:end].splitlines()[0].strip()))
-            line += masked.count("\n", i, end)
-            i = end
-            continue
-        i += 1
-    return comments
-
-
-def main():
-    violations = []
-    for path in sorted(pathlib.Path("crates").rglob("*.rs")):
-        rel = path.as_posix()
-        if rel.startswith(EXCLUDED) or "/tests/" in rel or "/target/" in rel:
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        exempt = jsonschema_ranges(text)
-        docs_allowed = rel.startswith(EXEMPT_A)
-        for line, body in find_comments(text):
-            if body.lstrip("/*").strip().startswith("ALLOW-POLL:"):
-                continue
-            is_doc = body.startswith(("///", "//!", "/*!"))
-            if is_doc and docs_allowed:
-                continue
-            if is_doc and any(start <= line <= stop for start, stop in exempt):
-                continue
-            violations.append(f"{rel}:{line}: {body[:100]}")
-    for item in violations:
-        print("  " + item)
-    sys.exit(1 if violations else 0)
-
-
-main()
-PY
-if [ "$?" -eq 0 ]; then
-    pass "gate-7 ADR-0055 注释清剿零例外"
-else
-    fail "gate-7 非豁免注释残留"
-fi
+# gate-7 (ADR-0055 zero-comment purge) repealed by Constitution §21 (2026-12-23).
 
 check_zero "gate-8 replay_ring 零 serde_json" rg -n 'serde_json' crates/qaqh-session/src/replay_ring.rs
 check_zero "gate-8 tool_hosts 零无界内存 blob store" bash -c "rg -n 'InMemoryBlobStore|default_blob_store' crates/qaqh-engine/src/tool_hosts.rs"
