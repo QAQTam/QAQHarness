@@ -4236,7 +4236,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-auth"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4255,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-client"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-core"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -4336,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-engine"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "cap-std",
  "chrono",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-ffi"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "android_logger",
  "log",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gitx"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "log",
  "qaqh-protocol",
@@ -4407,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-llm"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4433,7 +4433,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-mcp"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "axum",
  "libc",
@@ -4452,7 +4452,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "bytes",
  "hex",
@@ -4465,7 +4465,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-sandbox"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "landlock",
  "libc",
@@ -4481,7 +4481,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-session"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "flate2",
  "hex",
@@ -4501,7 +4501,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-skills"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "cap-std",
  "include_dir",
@@ -4512,7 +4512,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-subagent"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "log",
  "qaqh-config",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-core"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4543,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tools"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.2.0"
+version = "27.3.0"
 dependencies = [
  "log",
  "qaqh-protocol",
