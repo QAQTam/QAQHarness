@@ -79,6 +79,7 @@ impl Drop for ProbeDirs {
                 return;
             }
             if attempt < 7 {
+                // ALLOW-POLL: bounded handle-close retry for Windows temp cleanup
                 std::thread::sleep(Duration::from_millis(100));
             }
         }

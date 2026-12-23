@@ -461,15 +461,7 @@ impl ExecResourceGuard {
             if systemd_run_path().is_none() {
                 return false;
             }
-            let Ok(output) = std::process::Command::new("systemctl")
-                .arg("--user")
-                .arg("is-system-running")
-                .output()
-            else {
-                return false;
-            };
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            !stderr.contains("Failed to connect") && !stderr.contains("not booted with")
+            probe_systemd_user_running()
         })
     }
 
@@ -569,6 +561,42 @@ impl ExecResourceGuard {
                 "[resource-guard] session {exec_session_id} wrapped as scope but has no guard pid (sandbox boundary)"
             ),
             None => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_systemd_user_running() -> bool {
+    let mut child = match std::process::Command::new("systemctl")
+        .args(["--user", "is-system-running"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    use std::io::Read as _;
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                return !stderr.contains("Failed to connect")
+                    && !stderr.contains("not booted with");
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                // ALLOW-POLL: bounded 2s wait preventing systemctl --user hangs
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
         }
     }
 }
@@ -759,16 +787,13 @@ pub(crate) mod guard_test_support {
     }
 
     pub(crate) fn systemd_user_scope_available() -> bool {
-        match std::process::Command::new("systemctl")
-            .arg("--user")
-            .arg("is-system-running")
-            .output()
+        #[cfg(target_os = "linux")]
         {
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                !stderr.contains("Failed to connect") && !stderr.contains("not booted with")
-            }
-            Err(_) => false,
+            super::probe_systemd_user_running()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
 }
@@ -803,25 +828,34 @@ pub(crate) mod resource_guard_tests {
             ..Default::default()
         });
         let guard = ExecResourceGuard::default();
-        let mut child = Command::new("sleep")
+        let child = Command::new("sleep")
             .arg("30")
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn real sleep child");
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let pid = child.id();
+        let _reap = KillOnDrop(child);
         let inherited = read_oom_score_adj(pid).expect("read inherited oom_score_adj");
         guard.attach_child("oom-adj-guard-test", pid, None);
         let raised = read_oom_score_adj(pid).expect("read raised oom_score_adj");
-        assert!(
-            inherited < 500,
-            "红证明前提：继承值必须低于护栏窗口下限，实测 {inherited}"
-        );
-        assert!(
-            raised >= 500,
-            "attach_child 后 oom_score_adj 必须 ≥500（无特权单向写），实测 {raised}"
-        );
-        let _ = child.kill();
-        let _ = child.wait();
+        if inherited < 500 {
+            assert!(
+                raised >= 500,
+                "attach_child 后 oom_score_adj 必须 ≥500（无特权单向写），实测 {raised}"
+            );
+        } else {
+            assert!(
+                raised >= inherited,
+                "runner 初始 oom_score_adj={inherited}，attach_child 不得降低，实测 {raised}"
+            );
+        }
     }
 
     #[test]

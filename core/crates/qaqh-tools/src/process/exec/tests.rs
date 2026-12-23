@@ -1779,13 +1779,12 @@ fn forced_child_env_reaches_the_child() {
 fn pwsh_exit_code_survives_trailing_cmdlet() {
     skip_without_shell!(Shell::PowerShell, "pwsh");
     let ctx = shell_test_context(None);
-    let output = run_exec(
-        &ctx,
-        shell_test_args("cmd /c exit 5; 'done'", Some("pwsh")),
-        None,
-        None,
-    )
-    .expect("pwsh exit code propagation");
+    #[cfg(windows)]
+    let script = "cmd /c exit 5; 'done'";
+    #[cfg(not(windows))]
+    let script = "sh -c 'exit 5'; 'done'";
+    let output = run_exec(&ctx, shell_test_args(script, Some("pwsh")), None, None)
+        .expect("pwsh exit code propagation");
     assert_eq!(output.exit_code, Some(5), "stdout: {:?}", output.stdout);
 }
 

@@ -86,3 +86,9 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
     - ③ **密度预算**：侧栏顶部功能区固定 8 行高度、会话行高 ≤28px、首屏无滚动可见 ≥10 行会话、每屏 accent ≤2 处；
     - ④ **Token 约束**：间距走 4px 网格、圆角只用 kit 三个 `RADIUS` token、颜色只走 `Palette` 语义槽，裸 hex/rgb 一律打回。
 20. **验证口径**：在仓库根目录使用 `just check-desktop`、`just test-desktop`、`just hs05`；能力声明校验在 `desktop/` 下跑 `python3 scripts/check-capabilities.py`。
+
+---
+
+## 第七章：注释与代码可读性修正案（2026-12-23 增补）
+
+21. **审慎克制注释原则（废除 ADR-0055 `gate-7` 全仓零注释闸门）**：只做审慎克制的注释，且确保方便一眼看懂，不允许写散文。仅在意图、不变量、安全边界或非显而易见的取舍需要说明时写简短注释；自解释代码不加废话注释。`scripts/hard-standard-static.sh` 的 `gate-7` 全仓零注释强杀门禁即日起物理废除（`// ALLOW-POLL:` 标记仍由 `gate-6` 机器校验）。

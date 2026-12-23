@@ -1323,6 +1323,9 @@ fn finalize_session(
         let truncated = snapshot.capture_omitted_bytes > 0 || !complete;
         let release_slot = !core.active_slot_released;
         core.active_slot_released = true;
+        // Release transcript/preview buffers atomically with `finalized = true`
+        // (does not touch `model_pending`, which waiters may still read).
+        core.capture.release_after_finalize();
         let view = ExecSessionView {
             id: session.id.as_str().to_string(),
             owner_session_id: session.owner_session_id.clone(),
@@ -1359,13 +1362,6 @@ fn finalize_session(
             .process
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = ProcessControl::Closed;
-    }
-    {
-        let mut core = session
-            .core
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        core.capture.release_after_finalize();
     }
     session.changed.notify_all();
 

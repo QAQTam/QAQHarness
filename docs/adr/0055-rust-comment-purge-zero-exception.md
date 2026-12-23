@@ -1,6 +1,6 @@
 # ADR-0055: Rust 源码注释全量清剿——零例外除「机器可判定的硬约束」外，一律物理删除
 
-状态: `已采纳并实施` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12、13、14、15 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md) · **决策人：仓库所有者**
+状态: `历史实施；gate-7 CI 零注释强杀门禁已由宪法第 21 条废除（2026-12-23）` · 2026-11-30 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12、13、14、15、21 条）、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md) · **决策人：仓库所有者**
 
 > 一句话：为消除源码注释对模型上下文的干扰，对全仓 620 个 `.rs` 文件执行**零例外**注释清剿（删除 21,960 个注释 span、行数 214,819 → 197,092），**仅保留两类机器可判定的硬约束注释**——① `#![deny(missing_docs)]` crate 的文档注释（否则 rustc 编译失败）；② `schemars::JsonSchema` 派生类型体（struct / enum）内的字段/变体文档注释（否则发给模型的工具 schema 丢失 277 条参数描述）。（2026-11-30 补记：[ADR-0056](0056-v4-13-single-event-bus-poll-purge-dto-dedup-and-turn-trunk.md) `P7-1` 增补第 3 类豁免 C `// ALLOW-POLL:`，见 §二.7。）
 
