@@ -478,6 +478,22 @@ fn prepare_hunks(
 }
 
 pub fn apply_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, EngineError> {
+    apply_patch_engine_impl(None, patch, cwd)
+}
+
+pub fn apply_patch_engine_in(
+    ctx: &crate::file::tool_api::ToolCallContext,
+    patch: &str,
+    cwd: &Path,
+) -> Result<ApplyOutcome, EngineError> {
+    apply_patch_engine_impl(Some(ctx), patch, cwd)
+}
+
+fn apply_patch_engine_impl(
+    ctx: Option<&crate::file::tool_api::ToolCallContext>,
+    patch: &str,
+    cwd: &Path,
+) -> Result<ApplyOutcome, EngineError> {
     let hunks = parse_patch(patch)?.hunks;
     if hunks.is_empty() {
         return Err(EngineError::EmptyPatch);
@@ -488,7 +504,7 @@ pub fn apply_patch_engine(patch: &str, cwd: &Path) -> Result<ApplyOutcome, Engin
         ..ApplyOutcome::default()
     };
     for (idx, item) in prepared.iter().enumerate() {
-        if let Err(err) = commit_prepared_hunk(item, cwd, &mut outcome) {
+        if let Err(err) = commit_prepared_hunk(ctx, item, cwd, &mut outcome) {
             let applied = outcome.deltas.iter().map(|d| d.path.clone()).collect();
             let not_applied = prepared[idx..]
                 .iter()
@@ -506,6 +522,7 @@ fn recheck_before_commit(cwd: &Path, affected_path: &str) -> Result<PathBuf, Eng
 }
 
 fn commit_prepared_hunk(
+    ctx: Option<&crate::file::tool_api::ToolCallContext>,
     item: &PreparedHunk,
     cwd: &Path,
     outcome: &mut ApplyOutcome,
@@ -518,7 +535,7 @@ fn commit_prepared_hunk(
             contents,
         } => {
             let _ = recheck_before_commit(cwd, affected_path)?;
-            write_file_with_missing_parent_retry(cwd, resolved, contents.as_bytes())?;
+            write_file_with_missing_parent_retry(ctx, cwd, resolved, contents.as_bytes())?;
             outcome.affected.added.push(affected_path.clone());
             outcome.deltas.push(FileDelta {
                 path: affected_path.clone(),
@@ -537,7 +554,7 @@ fn commit_prepared_hunk(
                 context: format!("Refusing to delete non-regular or linked path {}", resolved.display()),
                 source: e,
             })?;
-            std::fs::remove_file(resolved).map_err(|e| EngineError::Io {
+            remove_file_maybe_sandboxed(ctx, resolved).map_err(|e| EngineError::Io {
                 context: format!("Failed to delete file {}", resolved.to_string_lossy()),
                 source: e,
             })?;
@@ -559,12 +576,12 @@ fn commit_prepared_hunk(
             let _ = recheck_before_commit(cwd, affected_path)?;
             let final_resolved = if let Some(dest) = dest_resolved {
                 let _ = resolve_workspace_path(cwd, dest)?;
-                write_file_with_missing_parent_retry(cwd, dest, new_contents.as_bytes())?;
+                write_file_with_missing_parent_retry(ctx, cwd, dest, new_contents.as_bytes())?;
                 qaqh_config::platform::reject_link_or_reparse(src_resolved).map_err(|e| EngineError::Io {
                     context: format!("Refusing to remove linked original {}", src_resolved.display()),
                     source: e,
                 })?;
-                std::fs::remove_file(src_resolved).map_err(|e| EngineError::Io {
+                remove_file_maybe_sandboxed(ctx, src_resolved).map_err(|e| EngineError::Io {
                     context: format!(
                         "Failed to remove original {}",
                         src_resolved.to_string_lossy()
@@ -573,7 +590,7 @@ fn commit_prepared_hunk(
                 })?;
                 dest
             } else {
-                write_file_guarded(src_resolved, new_contents.as_bytes())?;
+                write_file_guarded(ctx, src_resolved, new_contents.as_bytes())?;
                 src_resolved
             };
             outcome.affected.modified.push(affected_path.clone());
@@ -588,7 +605,22 @@ fn commit_prepared_hunk(
     Ok(())
 }
 
-fn write_file_guarded(path: &Path, contents: &[u8]) -> Result<(), EngineError> {
+fn remove_file_maybe_sandboxed(
+    ctx: Option<&crate::file::tool_api::ToolCallContext>,
+    path: &Path,
+) -> std::io::Result<()> {
+    if let Some(ctx) = ctx {
+        crate::file::sandbox_fs::remove_file_in(ctx, &path.to_string_lossy())
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+fn write_file_guarded(
+    ctx: Option<&crate::file::tool_api::ToolCallContext>,
+    path: &Path,
+    contents: &[u8],
+) -> Result<(), EngineError> {
     if std::fs::symlink_metadata(path).is_ok() {
         qaqh_config::platform::reject_link_or_reparse(path).map_err(|e| EngineError::Io {
             context: format!("Refusing to write through symlink or reparse path {}", path.display()),
@@ -599,20 +631,24 @@ fn write_file_guarded(path: &Path, contents: &[u8]) -> Result<(), EngineError> {
         "Failed to write non-UTF-8 patch contents to {}: {e}",
         path.display()
     )))?;
-    crate::file::file_shared::atomic_write(&path.to_string_lossy(), text).map_err(|e| {
-        EngineError::Io {
-            context: format!("Failed to write file {}", path.to_string_lossy()),
-            source: e,
-        }
+    let write_res = if let Some(ctx) = ctx {
+        crate::file::sandbox_fs::atomic_write_in(ctx, &path.to_string_lossy(), text)
+    } else {
+        crate::file::file_shared::atomic_write(&path.to_string_lossy(), text)
+    };
+    write_res.map_err(|e| EngineError::Io {
+        context: format!("Failed to write file {}", path.to_string_lossy()),
+        source: e,
     })
 }
 
 fn write_file_with_missing_parent_retry(
+    ctx: Option<&crate::file::tool_api::ToolCallContext>,
     cwd: &Path,
     path: &Path,
     contents: &[u8],
 ) -> Result<(), EngineError> {
-    match write_file_guarded(path, contents) {
+    match write_file_guarded(ctx, path, contents) {
         Ok(()) => Ok(()),
         Err(EngineError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = path.parent() {
@@ -636,7 +672,7 @@ fn write_file_with_missing_parent_retry(
                     source: e,
                 })?;
             }
-            write_file_guarded(path, contents)
+            write_file_guarded(ctx, path, contents)
         }
         Err(err) => Err(err),
     }

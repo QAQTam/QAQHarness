@@ -16,6 +16,7 @@ pub fn run() {
         Some(qaqh_sandbox::HELPER_SUBCOMMAND)
             | Some(qaqh_sandbox::HELPER_PTY_SUBCOMMAND)
             | Some(qaqh_sandbox::HELPER_PROBE_NETWORK_SUBCOMMAND)
+            | Some(qaqh_sandbox::fs_worker::FS_WORKER_SUBCOMMAND)
     ) {
         std::process::exit(qaqh_sandbox::helper_main());
     }

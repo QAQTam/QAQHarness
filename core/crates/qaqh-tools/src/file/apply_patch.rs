@@ -49,7 +49,7 @@ impl ApplyPatchTool {
         ctx: &ToolCallContext,
         args: ApplyPatchArgs,
     ) -> Result<ApplyPatchOutput, ToolExecutionError> {
-        use crate::file::apply_patch_engine::apply_patch_engine;
+        use crate::file::apply_patch_engine::apply_patch_engine_in;
 
         if args.input.is_empty() {
             return Err(mutation_error(
@@ -63,7 +63,7 @@ impl ApplyPatchTool {
         }
 
         let patch = args.input;
-        let outcome = match apply_patch_engine(&patch, &ctx.workspace_root) {
+        let outcome = match apply_patch_engine_in(ctx, &patch, &ctx.workspace_root) {
             Ok(outcome) => outcome,
             Err(error) => {
                 let (code, hint) = error_code_and_hint(&error);

@@ -84,6 +84,17 @@ pub(crate) fn render_details(permission: &PermissionRequestView, t: &Palette) ->
         );
     }
 
+    let consequence = permission.consequence.trim();
+    if !consequence.is_empty() {
+        rows.push(
+            div()
+                .text_xs()
+                .text_color(t.dim)
+                .child(SharedString::from(consequence.to_owned()))
+                .into_any_element(),
+        );
+    }
+
     if let Some(summary) = permission
         .action_summary
         .as_deref()
@@ -93,20 +104,9 @@ pub(crate) fn render_details(permission: &PermissionRequestView, t: &Palette) ->
         rows.push(
             div()
                 .text_xs()
-                .text_color(t.dim)
-                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                .child(SharedString::from(summary.to_owned()))
-                .into_any_element(),
-        );
-    }
-
-    let consequence = permission.consequence.trim();
-    if !consequence.is_empty() {
-        rows.push(
-            div()
-                .text_xs()
                 .text_color(t.faint)
-                .child(SharedString::from(consequence.to_owned()))
+                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                .child(SharedString::from(format!("命令：{summary}")))
                 .into_any_element(),
         );
     }
