@@ -457,6 +457,7 @@ impl SessionLoop {
         let cwd = self.current_cwd();
         let workspace_root = qaqh_tools::workspace::resolve_target_path(cwd.clone());
         let trust_plan = crate::tool_job::plan_approval_trust(
+            &details.category,
             &details.paths,
             &workspace_root,
             &cwd,

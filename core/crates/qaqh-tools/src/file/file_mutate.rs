@@ -183,13 +183,9 @@ impl WriteTool {
             ));
         }
 
-        if let Some(parent) = Path::new(&path).parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-
         let bytes = content.len();
         let lines = content.lines().count();
-        let old_content = std::fs::read_to_string(&path).ok();
+        let old_content = crate::file::sandbox_fs::read_to_string_in(ctx, &path).ok();
         let normalized_old = old_content
             .as_deref()
             .map(normalize_newlines)
@@ -410,9 +406,9 @@ impl DeleteTool {
         if let Some(parent) = trash_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let journal_before = std::fs::read_to_string(&path).ok();
+        let journal_before = crate::file::sandbox_fs::read_to_string_in(ctx, &path).ok();
 
-        match std::fs::rename(source, &trash_path) {
+        match crate::file::sandbox_fs::rename_in(ctx, source, &trash_path) {
             Ok(_) => {
                 self.files.record_delete(&path);
                 crate::file::journal::record_change(

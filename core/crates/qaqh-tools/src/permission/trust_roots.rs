@@ -113,9 +113,49 @@ pub fn contains_skill_instruction_root(candidate: &Path, workspace_root: &Path) 
         .any(|root| path_within_dir(&normalized(&root), &candidate))
 }
 
+/// 敏感家目录点目录与系统凭据目录：永不进入 `trusted_dirs` / `writable_roots`
+/// 或持久化信任库（修复 ADR-0088 实测中 `~/.config`、`~/.cache` 等在提权后被写入
+/// `exec` 可写根的回归）。
+fn sensitive_home_dirs() -> Vec<PathBuf> {
+    let home = qaqh_config::platform::home_dir();
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    [
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".config",
+        ".cache",
+        ".local",
+        ".kube",
+        ".docker",
+        "Library/Keychains",
+    ]
+    .into_iter()
+    .map(|rel| home.join(rel))
+    .collect()
+}
+
+fn is_sensitive_home_path(candidate: &Path) -> bool {
+    let home = qaqh_config::platform::home_dir();
+    if !home.is_absolute() {
+        return false;
+    }
+    let home_norm = normalized(&home);
+    if candidate == home_norm {
+        return true;
+    }
+    sensitive_home_dirs()
+        .into_iter()
+        .map(|p| normalized(&p))
+        .any(|protected| path_within_dir(candidate, &protected))
+}
+
 /// B7 / A-5：候选目录（或文件）是否允许进入 `trusted_dirs` / `writable_roots` 或持久化。
 ///
 /// 失败即拒绝：空路径、文件系统根目录、受保护路径或 skill 路径自身、
+/// 家目录敏感点目录（`~/.config`/`~/.cache`/`~/.ssh`/`~/.aws`/`~/.gnupg`/Keychains 等）、
 /// 以及包含任一受保护路径 / skill 指令根目录的祖先目录都返回 `false`。
 pub fn approval_trust_root_allowed(candidate: &Path, workspace_root: &Path) -> bool {
     let candidate = normalized(candidate);
@@ -124,6 +164,7 @@ pub fn approval_trust_root_allowed(candidate: &Path, workspace_root: &Path) -> b
     }
     if is_self_administration_path_impl(&candidate)
         || is_skill_instruction_path(&candidate, workspace_root)
+        || is_sensitive_home_path(&candidate)
     {
         return false;
     }
@@ -159,6 +200,31 @@ mod tests {
                 is_self_administration_path_impl(&protected),
                 "expected protected path to be blocked: {}",
                 protected.display()
+            );
+        }
+    }
+
+    #[test]
+    fn sensitive_home_dotfiles_never_become_trust_roots() {
+        let home = qaqh_config::platform::home_dir();
+        if !home.is_absolute() {
+            return;
+        }
+        let ws = std::env::temp_dir().join("qaqh-trust-root-ws");
+        for blocked in [
+            home.clone(),
+            home.join(".config"),
+            home.join(".cache").join("t4_probe"),
+            home.join(".ssh"),
+            home.join(".aws"),
+            home.join(".gnupg"),
+            home.join(".local"),
+            home.join("Library").join("Keychains"),
+        ] {
+            assert!(
+                !approval_trust_root_allowed(&blocked, &ws),
+                "sensitive home path must never enter trusted_dirs/writable_roots: {}",
+                blocked.display()
             );
         }
     }

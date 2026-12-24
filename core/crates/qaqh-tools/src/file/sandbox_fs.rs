@@ -116,10 +116,16 @@ pub(crate) fn atomic_write_in(
         let req = qaqh_sandbox::fs_worker::FsRequest::WriteAtomic {
             path: routed::absolute_path(&ctx.workspace_root, path),
             bytes: content.as_bytes().to_vec(),
-            create_parents: false,
+            create_parents: true,
         };
         return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
             .map(|_| ());
+    }
+    if let Some(parent) = Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let _ = ctx;
     atomic_write(path, content)
@@ -143,6 +149,21 @@ pub(crate) fn read_to_string_in(ctx: &ToolCallContext, path: &str) -> io::Result
     }
     let _ = ctx;
     std::fs::read_to_string(path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn rename_in(ctx: &ToolCallContext, from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    if routed::should_route(&ctx.sandbox_spec) {
+        let req = qaqh_sandbox::fs_worker::FsRequest::Rename {
+            from: routed::absolute_path(&ctx.workspace_root, &from.to_string_lossy()),
+            to: routed::absolute_path(&ctx.workspace_root, &to.to_string_lossy()),
+        };
+        return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
+            .map(|_| ());
+    }
+    let _ = ctx;
+    std::fs::rename(from, to)
 }
 
 #[allow(dead_code)]

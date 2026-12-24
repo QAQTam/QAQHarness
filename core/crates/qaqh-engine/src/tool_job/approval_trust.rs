@@ -37,6 +37,7 @@ fn push_unique(list: &mut Vec<PathBuf>, dir: PathBuf) {
 /// - `Persistent` 才把通过的候选放入 `persistent_dirs`；
 /// - `trust_folder` 或 `Persistent` 时的 cwd 信任也走同一过滤（过滤不过就不信任 cwd）。
 pub(crate) fn plan_approval_trust(
+    category: &str,
     paths: &[String],
     workspace_root: &Path,
     cwd: &Path,
@@ -44,6 +45,10 @@ pub(crate) fn plan_approval_trust(
     trust_folder: bool,
 ) -> ApprovalTrustPlan {
     let mut plan = ApprovalTrustPlan::default();
+    // ADR-0088: a read-only approval must never widen `writable_roots` for `exec`.
+    if category.eq_ignore_ascii_case("read") {
+        return plan;
+    }
     if matches!(
         effective_scope,
         PermissionGrantScope::Session | PermissionGrantScope::Persistent
@@ -106,6 +111,7 @@ mod tests {
         let (temp, ws) = temp_workspace();
         let target = temp.path().join("outside").join("notes.md");
         let plan = plan_approval_trust(
+            "write",
             &[target.to_string_lossy().into_owned()],
             &resolve(&ws),
             &ws,
@@ -124,6 +130,7 @@ mod tests {
         let paths = vec![target.to_string_lossy().into_owned()];
         let expected = resolve(&outside);
         let session = plan_approval_trust(
+            "write",
             &paths,
             &resolve(&ws),
             &ws,
@@ -133,6 +140,7 @@ mod tests {
         assert_eq!(session.session_dirs, vec![expected.clone()]);
         assert!(session.persistent_dirs.is_empty());
         let persistent = plan_approval_trust(
+            "write",
             &paths,
             &resolve(&ws),
             &ws,
@@ -148,6 +156,7 @@ mod tests {
         let (_temp, ws) = temp_workspace();
         let inside = ws.join("src").join("main.rs");
         let plan = plan_approval_trust(
+            "write",
             &[inside.to_string_lossy().into_owned()],
             &resolve(&ws),
             &ws,
@@ -216,6 +225,7 @@ mod tests {
             ordinary.to_string_lossy().into_owned(),
         ];
         let plan = plan_approval_trust(
+            "write",
             &paths,
             &ws,
             &ws,
@@ -225,6 +235,23 @@ mod tests {
         assert_eq!(plan.session_dirs, vec![resolve(&outside)]);
         assert_eq!(plan.persistent_dirs, vec![resolve(&outside)]);
         assert_eq!(plan.cwd_dir, None);
+    }
+
+    #[test]
+    fn read_approval_never_grants_writable_roots() {
+        let (temp, ws) = temp_workspace();
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("readme.md");
+        let plan = plan_approval_trust(
+            "read",
+            &[target.to_string_lossy().into_owned()],
+            &resolve(&ws),
+            &ws,
+            PermissionGrantScope::Persistent,
+            true,
+        );
+        assert_eq!(plan, ApprovalTrustPlan::default());
     }
 
     fn resolve(path: &Path) -> PathBuf {
