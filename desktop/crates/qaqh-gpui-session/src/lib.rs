@@ -30,6 +30,7 @@ pub(crate) mod markdown_stream;
 pub mod nav_projection;
 pub(crate) mod optimistic;
 pub mod overview_panel;
+pub(crate) mod permission_card;
 pub mod persist;
 pub(crate) mod persist_writer;
 pub mod reducer;

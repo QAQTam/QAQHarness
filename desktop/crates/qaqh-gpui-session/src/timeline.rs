@@ -3618,30 +3618,11 @@ impl Render for SessionStore {
                             .into_any_element(),
                         );
                     }
-                    let mut body: Vec<AnyElement> = Vec::new();
-                    if let Some(permission) = &interaction.permission {
-                        let mut meta = vec![permission.category.clone(), permission.risk.clone()];
-                        if let Some(summary) = &permission.action_summary {
-                            meta.push(summary.clone());
-                        }
-                        body.push(
-                            div()
-                                .text_xs()
-                                .text_color(t.dim)
-                                .child(SharedString::from(meta.join(" · ")))
-                                .into_any_element(),
-                        );
-                        if !permission.paths.is_empty() {
-                            body.push(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.faint)
-                                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                                    .child(SharedString::from(permission.paths.join("\n")))
-                                    .into_any_element(),
-                            );
-                        }
-                    }
+                    let body = interaction
+                        .permission
+                        .as_ref()
+                        .map(|permission| crate::permission_card::render_details(permission, &t))
+                        .unwrap_or_default();
                     pending_interactions.push(
                         interaction_card(
                             &interaction.title,
