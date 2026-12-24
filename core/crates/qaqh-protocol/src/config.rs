@@ -312,6 +312,8 @@ pub enum SandboxBackendView {
     ProcessHardening,
     /// Windows MXC ProcessContainer（Windows 唯一沙箱后端，ADR-0080）。
     WindowsProcessContainer,
+    /// macOS Seatbelt（`/usr/bin/sandbox-exec`）隔离。
+    MacosSeatbelt,
     /// 无内核沙箱隔离。
     None,
 }

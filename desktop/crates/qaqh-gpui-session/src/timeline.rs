@@ -3904,6 +3904,8 @@ mod unref_tool_tests {
         assert_eq!(live, "批量扫描模块 · 查阅 ×1");
     }
 
+    // gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn build_timeline_keeps_all_answers_in_order_and_folds_todos_with_tools() {
         use gpui_kit::{AppContext as _, WindowOptions};

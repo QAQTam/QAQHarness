@@ -192,7 +192,15 @@ pub fn effective_exec_backend(spec: &SandboxSpec) -> Option<SandboxBackend> {
             _ => None,
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let capabilities = crate::SandboxCapabilities::detect();
+        return match crate::resolve_backend(spec.backend, &capabilities) {
+            Ok(SandboxBackend::MacosSeatbelt) => Some(SandboxBackend::MacosSeatbelt),
+            _ => None,
+        };
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = spec;
         None
@@ -300,6 +308,40 @@ pub(crate) fn settle_linux_run(
             backend,
             SandboxBackend::LinuxBubblewrap | SandboxBackend::LinuxLandlockSeccomp
         )
+        && verdict.write_verified
+        && verdict.read_verified;
+    state.current = if issue {
+        Some(EnforcementProof {
+            backend,
+            run_id: run_id.to_owned(),
+            generation: state.generation,
+            write_verified: verdict.write_verified,
+            read_verified: verdict.read_verified,
+            network_verified: verdict.network_verified,
+            issued_at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0),
+        })
+    } else {
+        None
+    };
+}
+
+/// 由 macOS Seatbelt preflight 在行为探针跑完后调用。只有 Completed、后端为
+/// MacosSeatbelt 且写/读正负对照全部通过才签发；network 维度如实记录。
+#[cfg(target_os = "macos")]
+pub(crate) fn settle_macos_run(
+    run_id: &str,
+    outcome: SandboxPreflightState,
+    backend: SandboxBackend,
+    verdict: ProbeVerdict,
+) {
+    let mut state = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let issue = outcome == SandboxPreflightState::Completed
+        && backend == SandboxBackend::MacosSeatbelt
         && verdict.write_verified
         && verdict.read_verified;
     state.current = if issue {

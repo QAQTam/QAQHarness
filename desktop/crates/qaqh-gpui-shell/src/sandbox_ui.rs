@@ -150,6 +150,7 @@ pub fn backend_label(backend: SandboxBackendView) -> &'static str {
         SandboxBackendView::LinuxLandlockSeccomp => "Landlock + Seccomp",
         SandboxBackendView::ProcessHardening => "基础进程加固",
         SandboxBackendView::WindowsProcessContainer => "MXC ProcessContainer（Windows 内核隔离）",
+        SandboxBackendView::MacosSeatbelt => "macOS Seatbelt（sandbox-exec）",
         SandboxBackendView::None => "无内核隔离",
     }
 }

@@ -8,19 +8,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 [env]
 RUST_TEST_THREADS = "1"
 
-[unstable]
-codegen-backend = true
-
-# 仅在 dev/test 对高频修改的核心业务 crate 启用 Cranelift（见 ADR-0061）；
-# 底层重型依赖与全部 release 构建继续走 LLVM。
-[profile.dev.package.qaqh-engine]
-codegen-backend = "cranelift"
-
-[profile.dev.package.qaqh-session]
-codegen-backend = "cranelift"
-
-[profile.dev.package.qaqh-core]
-codegen-backend = "cranelift"
-
-[profile.dev.package.qaqh-tools]
-codegen-backend = "cranelift"
+# 注意：原先按包启用 Cranelift（ADR-0061）在 nightly-2026-12-02 的
+# aarch64-apple-darwin 上存在 panic unwind 跳过 MutexGuard::drop 的缺陷，
+# 且触发 fp-armv8 ABI mismatch 警告（上游 rustc_codegen_cranelift#1567/#1716）；
+# 暂统一回退 LLVM，待上游修复后再评估按平台启用。

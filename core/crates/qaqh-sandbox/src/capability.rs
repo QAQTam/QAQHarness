@@ -77,17 +77,46 @@ impl SandboxCapabilities {
         }
         #[cfg(target_os = "macos")]
         {
+            let available = crate::macos::seatbelt::trusted_sandbox_exec_path().is_some();
+            if !available {
+                return Self {
+                    platform: Platform::Macos,
+                    backend: SandboxBackend::None,
+                    landlock: false,
+                    seccomp: false,
+                    bubblewrap: false,
+                    filesystem_write_isolation: false,
+                    network_isolation: false,
+                    process_hardening: false,
+                    detail: "macOS /usr/bin/sandbox-exec not found (fail-closed)".into(),
+                };
+            }
+            let (write_proven, network_proven, proof_note) = match crate::enforcement::current() {
+                Some(proof) if proof.holds_for(SandboxBackend::MacosSeatbelt) => (
+                    proof.write_enforced() && proof.read_enforced(),
+                    proof.network_enforced(),
+                    format!(
+                        "live behavioral proof in this process: write/read={}, network={}",
+                        proof.write_enforced() && proof.read_enforced(),
+                        proof.network_enforced()
+                    ),
+                ),
+                _ => (
+                    false,
+                    false,
+                    "no live behavioral proof in this process yet (fail-closed until preflight passes)".to_owned(),
+                ),
+            };
             return Self {
                 platform: Platform::Macos,
-                backend: SandboxBackend::None,
+                backend: SandboxBackend::MacosSeatbelt,
                 landlock: false,
                 seccomp: false,
                 bubblewrap: false,
-                filesystem_write_isolation: false,
-                network_isolation: false,
-
-                process_hardening: false,
-                detail: "macOS Seatbelt backend is not wired in the Linux-first cut".into(),
+                filesystem_write_isolation: write_proven,
+                network_isolation: network_proven,
+                process_hardening: true,
+                detail: format!("macOS Seatbelt (/usr/bin/sandbox-exec) available; {proof_note}"),
             };
         }
         #[cfg(target_os = "windows")]

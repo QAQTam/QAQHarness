@@ -158,6 +158,10 @@ pub enum SandboxBackend {
     /// `Auto` resolves to this on Windows.
     WindowsProcessContainer,
 
+    /// macOS Seatbelt (`/usr/bin/sandbox-exec`) backend.
+    /// `Auto` resolves to this on macOS.
+    MacosSeatbelt,
+
     None,
 }
 

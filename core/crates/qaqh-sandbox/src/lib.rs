@@ -8,6 +8,10 @@ use std::process::Command;
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(feature = "host")]
+#[cfg(target_os = "macos")]
+mod macos;
+
 pub mod path_policy;
 pub mod protected_paths;
 
@@ -134,7 +138,9 @@ pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
         return capabilities.filesystem_write_isolation
             && matches!(
                 resolve_backend(spec.backend, &capabilities),
-                Ok(SandboxBackend::LinuxBubblewrap | SandboxBackend::LinuxLandlockSeccomp)
+                Ok(SandboxBackend::LinuxBubblewrap
+                    | SandboxBackend::LinuxLandlockSeccomp
+                    | SandboxBackend::MacosSeatbelt)
             );
     }
 }
@@ -180,7 +186,35 @@ pub fn wrap_command(
         });
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cwd;
+        if argv.is_empty() {
+            return Err("sandbox target argv is empty".into());
+        }
+        let capabilities = SandboxCapabilities::detect();
+        let resolved_spec = canonicalize_spec(spec)?;
+        let backend = resolve_backend(spec.backend, &capabilities)?;
+        if backend != SandboxBackend::MacosSeatbelt {
+            return Err(format!(
+                "no enforcing macOS sandbox backend available (fail-closed): {}",
+                capabilities.detail
+            ));
+        }
+        let child_env = macos::env::ChildEnv::from_pairs(env)?.into_pairs();
+        let (exe, args) = macos::seatbelt::build_sandbox_exec_argv(&resolved_spec, argv, &[])?;
+        let mut cmd = Command::new(exe);
+        cmd.args(&args);
+        *command = cmd;
+        return Ok(SandboxLaunch {
+            backend,
+            request: None,
+            sbx_policy_json: None,
+            wrapper_env: Some(child_env),
+        });
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (command, argv, cwd, env);
         warn_spec_unenforced(spec);
@@ -265,6 +299,9 @@ pub fn wrap_command(
             SandboxBackend::WindowsProcessContainer => {
                 Err("Windows ProcessContainer backend is only available on Windows".into())
             }
+            SandboxBackend::MacosSeatbelt => {
+                Err("macOS Seatbelt backend is only available on macOS".into())
+            }
             SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
         }
     }
@@ -323,7 +360,32 @@ pub fn prepare_pty_launch(
             wrapper_env: None,
         });
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cwd;
+        let capabilities = SandboxCapabilities::detect();
+        let resolved_spec = canonicalize_spec(spec)?;
+        let backend = resolve_backend(spec.backend, &capabilities)?;
+        if backend != SandboxBackend::MacosSeatbelt {
+            return Err(format!(
+                "no enforcing macOS sandbox backend available (fail-closed): {}",
+                capabilities.detail
+            ));
+        }
+        let child_env = macos::env::ChildEnv::from_pairs(env)?.into_pairs();
+        let (exe, mut args) = macos::seatbelt::build_sandbox_exec_argv(&resolved_spec, argv, &[])?;
+        let mut full_argv = Vec::with_capacity(args.len() + 1);
+        full_argv.push(exe.to_string_lossy().into_owned());
+        full_argv.append(&mut args);
+        return Ok(PtySandboxLaunch {
+            backend,
+            argv: full_argv,
+            payload_path: None,
+            wrapper_env: Some(child_env),
+        });
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (cwd, env);
         warn_spec_unenforced(spec);
@@ -413,12 +475,15 @@ pub fn prepare_pty_launch(
             SandboxBackend::WindowsProcessContainer => {
                 Err("Windows ProcessContainer backend is only available on Windows".into())
             }
+            SandboxBackend::MacosSeatbelt => {
+                Err("macOS Seatbelt backend is only available on macOS".into())
+            }
             SandboxBackend::Auto => unreachable!("resolve_backend removes Auto"),
         }
     }
 }
 
-#[cfg(all(feature = "host", not(any(windows, target_os = "linux"))))]
+#[cfg(all(feature = "host", not(any(windows, target_os = "linux", target_os = "macos"))))]
 fn warn_spec_unenforced(spec: &SandboxSpec) {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_ok() {
@@ -440,18 +505,31 @@ fn warn_spec_unenforced(spec: &SandboxSpec) {
 #[cfg(all(feature = "host", not(windows)))]
 fn canonicalize_spec(spec: &SandboxSpec) -> Result<SandboxSpec, String> {
     let mut resolved = spec.clone();
-    resolved.writable_roots = spec
-        .writable_roots
-        .iter()
-        .map(|root| {
-            std::fs::canonicalize(root).map_err(|error| {
-                format!(
+    let mut canonical_roots = Vec::with_capacity(spec.writable_roots.len());
+    for root in &spec.writable_roots {
+        match std::fs::canonicalize(root) {
+            Ok(canonical) => canonical_roots.push(canonical),
+            // Drop vanished extra granted roots (shrinks permissions, fail-closed);
+            // keep missing workspace_root and all non-NotFound errors as hard failures.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && spec.workspace_root.as_deref() != Some(root.as_path()) =>
+            {
+                log::debug!(
+                    target: "qaqh_sandbox",
+                    "dropping vanished extra writable root {}: {error}",
+                    root.display()
+                );
+            }
+            Err(error) => {
+                return Err(format!(
                     "canonicalize sandbox writable root {}: {error}",
                     root.display()
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                ));
+            }
+        }
+    }
+    resolved.writable_roots = canonical_roots;
     Ok(resolved)
 }
 
@@ -462,7 +540,11 @@ fn resolve_backend(
 ) -> Result<SandboxBackend, String> {
     match requested {
         SandboxBackend::Auto => {
-            if capabilities.bubblewrap {
+            if capabilities.platform == Platform::Macos
+                && capabilities.backend == SandboxBackend::MacosSeatbelt
+            {
+                Ok(SandboxBackend::MacosSeatbelt)
+            } else if capabilities.bubblewrap {
                 Ok(SandboxBackend::LinuxBubblewrap)
             } else if capabilities.landlock && capabilities.seccomp {
                 Ok(SandboxBackend::LinuxLandlockSeccomp)
@@ -470,6 +552,16 @@ fn resolve_backend(
                 Ok(SandboxBackend::ProcessHardening)
             }
         }
+        SandboxBackend::MacosSeatbelt
+            if capabilities.platform == Platform::Macos
+                && capabilities.backend == SandboxBackend::MacosSeatbelt =>
+        {
+            Ok(SandboxBackend::MacosSeatbelt)
+        }
+        SandboxBackend::MacosSeatbelt => Err(format!(
+            "macOS Seatbelt requested but unavailable: {}",
+            capabilities.detail
+        )),
         SandboxBackend::LinuxBubblewrap if capabilities.bubblewrap => {
             Ok(SandboxBackend::LinuxBubblewrap)
         }
@@ -532,6 +624,7 @@ pub fn classify_denial(
         backend,
         SandboxBackend::LinuxBubblewrap
             | SandboxBackend::LinuxLandlockSeccomp
+            | SandboxBackend::MacosSeatbelt
     ) {
         return None;
     }
@@ -788,5 +881,29 @@ mod tests {
             "k=[redacted] k2=[redacted] k3="
         );
         assert_eq!(redact_text("plain", &[]), "plain");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn canonicalize_spec_drops_vanished_extra_root_but_fails_missing_workspace_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let gone_extra = tmp.path().join("gone-extra");
+
+        let mut spec = SandboxSpec::workspace_write(ws.clone());
+        spec.writable_roots.push(gone_extra);
+        let resolved = canonicalize_spec(&spec).expect("vanished extra root should be dropped");
+        assert_eq!(
+            resolved.writable_roots,
+            vec![std::fs::canonicalize(&ws).expect("canon ws")]
+        );
+
+        let missing_ws = tmp.path().join("missing-ws");
+        let missing_spec = SandboxSpec::workspace_write(missing_ws);
+        assert!(
+            canonicalize_spec(&missing_spec).is_err(),
+            "missing workspace_root must stay fail-closed"
+        );
     }
 }

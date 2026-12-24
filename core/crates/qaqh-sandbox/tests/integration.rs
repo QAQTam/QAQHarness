@@ -5,3 +5,7 @@
 #[cfg(target_os = "linux")]
 #[path = "integration/linux_sandbox.rs"]
 mod linux_sandbox;
+
+#[cfg(target_os = "macos")]
+#[path = "integration/macos_sandbox.rs"]
+mod macos_sandbox;

@@ -247,6 +247,8 @@ mod tests {
     /// 宪法 #12 反证:真实无头 GPUI `List` 派发 `ScrollEvent` 时，`List::paint` 在
     /// `list_state.0.borrow_mut()` 持有期同步触发 `scroll_handler`；`bind_scroll_handler`
     /// 经 `cx.defer` 延迟读取 `away_from_list`，零 panic 且正确推进 `TimelineOverlay::scroll_frames`。
+    // gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn real_list_scroll_event_never_reenters_list_state_borrow() {
         struct ScrollFixture {

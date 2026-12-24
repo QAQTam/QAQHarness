@@ -149,7 +149,8 @@ fn request_fetch_inner(
     true
 }
 
-#[cfg(test)]
+// gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
     use std::sync::Arc;

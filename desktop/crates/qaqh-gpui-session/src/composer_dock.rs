@@ -64,7 +64,8 @@ impl Render for ComposerDock {
     }
 }
 
-#[cfg(test)]
+// gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use gpui_kit::{AppContext as _, WindowOptions};
     use qaqh_protocol::SessionId;

@@ -143,7 +143,8 @@ if [ "${{#icon_files[@]}}" -eq 0 ]; then
 fi
 for icon in "${{icon_files[@]}}"; do
     size_dir="$(basename "$(dirname "$(dirname "$icon")")")"
-    install -Dm644 "$icon" "$ICON_BASE/$size_dir/apps/{APP_ID}.png"
+    mkdir -p "$ICON_BASE/$size_dir/apps"
+    install -m 644 "$icon" "$ICON_BASE/$size_dir/apps/{APP_ID}.png"
 done
 
 cat >"$APPS_DIR/{APP_ID}.desktop" <<EOF

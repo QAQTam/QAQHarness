@@ -36,7 +36,11 @@ fn initial_steps() -> Vec<SandboxPreflightStep> {
     {
         return crate::linux::preflight::initial_steps();
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        return crate::macos::preflight::initial_steps();
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         vec![SandboxPreflightStep {
             id: "platform_support".into(),
@@ -371,6 +375,41 @@ pub(crate) fn finish_linux_run(
     guard.finished_at_ms = Some(now_ms());
     CACHED_WRITE_ISOLATION.store(if verified { 2 } else { 1 }, Ordering::Release);
     crate::enforcement::settle_linux_run(run_id, guard.state, guard.effective_backend, verdict);
+}
+
+/// macOS Seatbelt 行为探针结束后的唯一收口：更新报告/缓存并按真实维度签发证明。
+#[cfg(target_os = "macos")]
+pub(crate) fn finish_macos_run(
+    run_id: &str,
+    backend: SandboxBackend,
+    verdict: crate::enforcement::ProbeVerdict,
+) {
+    let verified = verdict.write_verified
+        && verdict.read_verified
+        && backend == SandboxBackend::MacosSeatbelt;
+    let mut guard = state_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.run_id != run_id {
+        return;
+    }
+    guard.state = if verified {
+        SandboxPreflightState::Completed
+    } else {
+        SandboxPreflightState::Failed
+    };
+    guard.effective_backend = if verified {
+        backend
+    } else {
+        SandboxBackend::None
+    };
+    guard.filesystem_write_enforced = verified;
+    guard.network_isolation_enforced = verified && verdict.network_verified;
+    guard.progress_percent = 100;
+    guard.current_step_id = None;
+    guard.finished_at_ms = Some(now_ms());
+    CACHED_WRITE_ISOLATION.store(if verified { 2 } else { 1 }, Ordering::Release);
+    crate::enforcement::settle_macos_run(run_id, guard.state, guard.effective_backend, verdict);
 }
 
 /// 运行期真实后端错误 / 安全类 warning 后撤销证明，并把报告降级为 Failed。

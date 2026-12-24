@@ -60,6 +60,7 @@ fn map_report(report: qaqh_sandbox::preflight::SandboxPreflightReport) -> Sandbo
         SandboxBackend::LinuxLandlockSeccomp => SandboxBackendView::LinuxLandlockSeccomp,
         SandboxBackend::ProcessHardening => SandboxBackendView::ProcessHardening,
         SandboxBackend::WindowsProcessContainer => SandboxBackendView::WindowsProcessContainer,
+        SandboxBackend::MacosSeatbelt => SandboxBackendView::MacosSeatbelt,
         SandboxBackend::None => SandboxBackendView::None,
     };
 

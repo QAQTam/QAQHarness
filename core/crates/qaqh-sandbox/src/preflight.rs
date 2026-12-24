@@ -11,7 +11,7 @@ pub use guard::{
     cached_write_isolation_verified, enforcement_proof, run_blocking, start, status,
 };
 use guard::state_slot;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use guard::finish_run;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,7 +123,12 @@ fn execute_preflight_run(run_id: &str) {
         crate::linux::preflight::run(run_id);
         return;
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::preflight::run(run_id);
+        return;
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         mark_step_running(run_id, 0);
         complete_step(

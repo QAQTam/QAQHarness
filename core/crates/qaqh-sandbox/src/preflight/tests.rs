@@ -58,10 +58,28 @@ fn assert_proof_matches_report(report: &SandboxPreflightReport) {
         assert!(caps.filesystem_write_isolation);
         assert_eq!(caps.network_isolation, report.network_isolation_enforced);
         assert!(caps.write_isolation_proven(&proof));
+    } else if cfg!(target_os = "macos")
+        && report.state == SandboxPreflightState::Completed
+        && report.effective_backend == SandboxBackend::MacosSeatbelt
+    {
+        let proof = proof.expect("a successful macOS Seatbelt preflight must issue a proof");
+        assert_eq!(proof.backend(), SandboxBackend::MacosSeatbelt);
+        assert_eq!(proof.run_id(), report.run_id);
+        assert!(proof.is_current());
+        assert!(proof.holds_for(SandboxBackend::MacosSeatbelt));
+        assert!(!proof.holds_for(SandboxBackend::LinuxBubblewrap));
+        assert!(proof.write_enforced());
+        assert!(proof.read_enforced());
+        assert_eq!(proof.network_enforced(), report.network_isolation_enforced);
+        assert!(proof.issued_at_ms() > 0);
+        let caps = SandboxCapabilities::detect();
+        assert!(caps.filesystem_write_isolation);
+        assert_eq!(caps.network_isolation, report.network_isolation_enforced);
+        assert!(caps.write_isolation_proven(&proof));
     } else {
         assert!(
             proof.is_none(),
-            "no proof may be issued unless the live MXC behavioral probe passed"
+            "no proof may be issued unless a live behavioral probe passed"
         );
     }
 }
@@ -157,7 +175,10 @@ fn spawn_failure_fails_closed_and_is_retryable() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // 先跑一轮真实预检，确认 spawn 失败会撤销此前可能已签发的证明。
     let before = run_blocking();
-    let before_probed = windows_success(&before);
+    let before_probed = windows_success(&before)
+        || (cfg!(target_os = "macos")
+            && before.state == SandboxPreflightState::Completed
+            && before.effective_backend == SandboxBackend::MacosSeatbelt);
     let old_proof = enforcement_proof();
     assert_eq!(old_proof.is_some(), before_probed);
 
@@ -436,9 +457,13 @@ fn proof_covers_only_the_effective_exec_backend() {
         assert!(enforcement_proof().is_none());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         assert!(enforcement_proof().is_none());
+        let _ = &mut spec;
+    }
+    #[cfg(target_os = "macos")]
+    {
         let _ = &mut spec;
     }
 }
