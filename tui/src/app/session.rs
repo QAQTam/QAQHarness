@@ -792,10 +792,9 @@ pub struct SessionState {
     /// `session.settings.patch`（`tools`）。
     pub tool_mode: String,
     pub timeline: TimelineModel,
-    /// Accepted inputs waiting for their turn-opening `Input` block
-    /// （v3 时序：TurnStarted 先于 Input 块；按 turn_id 暂存）。
-    pub pending_input_text: HashMap<String, String>,
-    /// Bodies fetched from Ringing v2 content refs, keyed by canonical content hash.
+    /// 运行中 exec 尾窗面板（ADR-0087 阶段一，只读跟随）。
+    pub exec_panel: crate::app::exec_panel::ExecPanel,
+    /// Bodies fetched from RingingV3 content refs, keyed by canonical content hash.
     pub transcript_content: HashMap<String, String>,
     /// Content refs currently being fetched; prevents duplicate requests on replay.
     pub pending_transcript_content: HashSet<String>,
@@ -830,7 +829,8 @@ pub struct SessionState {
     pub last_error: Option<TimelineFailure>,
     pub composer: Composer,
     pub scroll: ScrollState,
-    /// 本地发送等待权威 TurnOpened；绑定后按回合 user 行吸顶，不随流输出滚走。
+    /// 本地发送等待权威 `Input` 块（V3 时序：TurnStarted 先到、Input 块后到）；
+    /// 绑定后按回合 user 行吸顶，不随流输出滚走。
     pub pending_user_pin: Option<String>,
     pub pinned_user_turn: Option<String>,
     /// 用户显式展开的工具卡 block id。
@@ -862,7 +862,7 @@ impl SessionState {
             title: None,
             tool_mode: DEFAULT_TOOL_MODE.to_owned(),
             timeline: TimelineModel::default(),
-            pending_input_text: HashMap::new(),
+            exec_panel: Default::default(),
             transcript_content: HashMap::new(),
             pending_transcript_content: HashSet::new(),
             conversation: None,
@@ -1029,9 +1029,9 @@ pub fn streaming_done(session: &mut SessionState, turn_id: Option<&str>) {
 
 /// 幽灵流式状态的宽限期。
 ///
-/// daemon 侧 timeline `TurnOpened` 先于 conversation `TurnStarted` 发布
-///（`agent/engine_input.rs`），但两条 SSE 通道独立投递仍可能反转；宽限期确保
-/// "timeline 暂时还没出现这个 turn" 不被误判成 "turn 已终结"。
+/// V3 单流有序送达，但 `TurnStarted` 先于该回合的 timeline 块物化（尾部窗口
+/// 滞后）仍是正常时序；宽限期确保"timeline 暂时还没出现这个 turn"不被误判成
+/// "turn 已终结"。
 pub const STREAM_GHOST_GRACE: Duration = Duration::from_secs(2);
 
 // v3 权威活动词表即本仓状态栏词表（`fact::ActivityState` 4 值：
@@ -1383,6 +1383,7 @@ mod tests {
                 state: TimelineBlockState::Sealed,
                 text: String::new(),
                 tool: Some(ToolCard {
+                    exec_session_id: None,
                     exit_code: None,
                     completed_at_ms: None,
                     tool_call_id: "call".into(),
@@ -1505,7 +1506,7 @@ mod tests {
 
     #[test]
     fn fresh_arm_survives_timeline_lag() {
-        // TurnStarted 早于 timeline TurnOpened 到达（跨通道投递反转）：
+        // TurnStarted 早于该回合的 timeline 块物化（尾部窗口滞后）：
         // 宽限期内不得被误判为幽灵。
         let now = Instant::now();
         let mut s = session_with(

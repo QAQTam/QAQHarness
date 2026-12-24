@@ -44,7 +44,7 @@ fn validate_base_url(raw: &str) -> QaqhResult<()> {
     }
 }
 
-fn check_revision(store: &ProfilesStore, expected: Option<u64>) -> QaqhResult<()> {
+pub(crate) fn check_revision(store: &ProfilesStore, expected: Option<u64>) -> QaqhResult<()> {
     if let Some(expected) = expected {
         store
             .check_revision(expected)

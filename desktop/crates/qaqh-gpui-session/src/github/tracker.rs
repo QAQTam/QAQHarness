@@ -146,7 +146,9 @@ impl SessionStore {
                             store.github.poll_task = None;
                             return false;
                         }
-                        store.poll_due_github_refs(cx);
+                        if store.poll_due_github_refs(cx) > 0 {
+                            cx.notify();
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -157,17 +159,17 @@ impl SessionStore {
         }));
     }
 
-    fn poll_due_github_refs(&self, cx: &mut Context<Self>) {
+    fn poll_due_github_refs(&self, cx: &mut Context<Self>) -> usize {
         let session = cx.weak_entity();
         let mut dispatched = 0usize;
         for gh_ref in &self.github.refs {
             if dispatched >= MAX_FETCH_PER_TICK {
                 break;
             }
-            if is_due(cx, gh_ref) {
-                request_fetch(gh_ref.clone(), false, session.clone(), cx);
+            if is_due(cx, gh_ref) && request_fetch(gh_ref.clone(), false, session.clone(), cx) {
                 dispatched += 1;
             }
         }
+        dispatched
     }
 }

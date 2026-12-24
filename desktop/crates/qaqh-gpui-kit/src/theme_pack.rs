@@ -1,6 +1,6 @@
 //! 数据驱动主题引擎(Route B):
 //! - 内置主题(`warm-paper` / `pure-studio` / `christmas-hearth`)与外部自定义主题
-//!   (`$XDG_CONFIG_HOME/qaqh-gpui/themes/<id>/theme.json` 或 `themes/*.json`)统一走同一套模型;
+//!   (`~/.qaqh/desktop/themes/<id>/theme.json` 或 `themes/*.json`)统一走同一套模型;
 //! - `PaletteOverrides` 允许外部主题只覆盖关心的语义槽,其余自动继承默认基线,避免缺槽导致不可读;
 //! - `BackgroundSpec` 支持多层 SVG/PNG 贴图、独立锚点/填充模式/透明度/模糊度与亮暗条件过滤。
 
@@ -31,7 +31,7 @@ pub fn normalize_theme_id(raw: &str) -> String {
     }
 }
 
-/// 外部主题存放目录:`$XDG_CONFIG_HOME/qaqh-gpui/themes`。
+/// 外部主题存放目录:`~/.qaqh/desktop/themes`。
 pub fn themes_dir() -> PathBuf {
     crate::settings::config_path()
         .parent()

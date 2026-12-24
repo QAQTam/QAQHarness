@@ -272,11 +272,22 @@ pub(crate) async fn handle_command(
             }
             let mut stored = Vec::with_capacity(attachments.len());
             for attachment in attachments {
-                let ContentRef::Blob { hash, .. } = attachment else {
+                let ContentRef::Blob { hash, len } = attachment else {
                     return Err(bad_request("附件必须是已上传的 Blob 引用"));
                 };
-
-                stored.push(ContentRef::Blob { hash, len: 0 });
+                let entry = backend
+                    .hub
+                    .get_content_async(session_id.as_str(), &hash.to_hex())
+                    .await
+                    .map_err(|error| internal(format!("读取上传附件失败：{error}")))?
+                    .ok_or_else(|| bad_request("附件必须是已上传的 Blob 引用"))?;
+                if entry.bytes.len() as u64 != len {
+                    return Err(bad_request("附件字节长度与 Blob 不匹配"));
+                }
+                if entry.bytes.contains(&0) || std::str::from_utf8(&entry.bytes).is_err() {
+                    return Err(bad_request("文本附件必须是无 NUL 字节的 UTF-8 文本"));
+                }
+                stored.push(ContentRef::Blob { hash, len });
             }
             let mut image_blocks = Vec::with_capacity(images.len());
             for image in images {

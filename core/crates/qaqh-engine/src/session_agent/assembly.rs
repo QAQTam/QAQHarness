@@ -84,6 +84,11 @@ pub fn provider_spec(
     if qaqh_llm::is_bigmodel_endpoint(&base_url) && config.wire == qaqh_config::provider::Wire::Chat {
         apply_bigmodel_chat_facts(&mut provider);
     }
+    if qaqh_llm::is_bigmodel_endpoint(&base_url)
+        && config.wire == qaqh_config::provider::Wire::Responses
+    {
+        apply_bigmodel_responses_facts(&mut provider);
+    }
     let mut spec = ProviderRequestSpec::new(provider, config.max_tokens)
         .with_credential(config.credential)
         .with_context(config.context_length, config.auto_compact_threshold)
@@ -161,6 +166,15 @@ fn apply_bigmodel_chat_facts(provider: &mut qaqh_llm::ProviderConfig) {
             "max".into(),
         ]);
     }
+}
+
+fn apply_bigmodel_responses_facts(provider: &mut qaqh_llm::ProviderConfig) {
+    let compat = &mut provider.responses_compat;
+    // Live probe confirmed /api/v1/responses accepts effort=max and returns
+    // plaintext reasoning content without encrypted_content.
+    compat.effort_max = "max".into();
+    compat.send_include = false;
+    provider.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
 }
 
 fn apply_deepseek_responses_facts(provider: &mut qaqh_llm::ProviderConfig, model: &str) {
@@ -407,16 +421,6 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
 
     port.install_native_registry(surface.registry);
 
-    let widgets_dir = workspace_root
-        .join(".qaqh")
-        .join("widgets")
-        .join(session_id);
-    if let Err(error) = std::fs::create_dir_all(&widgets_dir) {
-        log::warn!(
-            "[assemble] widgets_dir {} create failed: {error}",
-            widgets_dir.display()
-        );
-    }
     let loop_ = SessionLoop::new(
         session_id,
         Arc::clone(&owner),
@@ -667,6 +671,27 @@ mod tests {
                 ]
                 .as_slice()
             )
+        );
+    }
+
+    #[test]
+    fn bigmodel_responses_facts_allow_max_effort_and_skip_encrypted_include() {
+        let mut config = qaqh_config::Config::default();
+        config.provider_id = "glm-coding-plan".into();
+        config.base_url = "https://open.bigmodel.cn/api/v1".into();
+        config.wire = qaqh_config::provider::Wire::Responses;
+        config.model = "glm-5.3-flash".into();
+        config.max_tokens = 4096;
+
+        let spec = provider_spec(&config, vec![]).expect("bigmodel responses provider spec");
+        assert_eq!(spec.provider.kind, qaqh_llm::ProviderKind::Responses);
+        assert_eq!(spec.provider.responses_compat.effort_max, "max");
+        assert!(!spec.provider.responses_compat.send_include);
+        assert!(spec.provider.responses_compat.echo_reasoning_content);
+        assert!(!spec.provider.responses_compat.strip_prior_turn_reasoning);
+        assert_eq!(
+            spec.provider.cache_usage_semantics,
+            qaqh_config::provider::CacheUsageSemantics::Inclusive
         );
     }
 

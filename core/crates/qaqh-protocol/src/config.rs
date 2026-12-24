@@ -149,6 +149,20 @@ pub enum ConfigRequest {
         /// 乐观锁配置修订号。
         expected_revision: u64,
     },
+    /// 批量新增或更新服务商下的模型（单次 CAS 原子写入）。
+    UpsertProviderModelsBatch {
+        /// 服务商 id。
+        provider_id: String,
+        /// 模型 JSON 数组（每项须含 `id` 字段）。
+        models: JsonText,
+        /// 乐观锁配置修订号。
+        expected_revision: u64,
+    },
+    /// 探测指定服务商的上游可用模型清单（Chat / Responses / Messages）。
+    ProbeProviderModels {
+        /// 服务商 id。
+        provider_id: String,
+    },
     /// 删除服务商下的模型。
     DeleteProviderModel {
         /// 服务商 id。
@@ -382,6 +396,31 @@ pub struct SandboxPreflightReportView {
     pub finished_at_ms: Option<i64>,
 }
 
+/// 从上游 `/models` 端点探测到的候选模型视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbedModelView {
+    /// 模型标识（如 `glm-5.4`）。
+    pub id: String,
+    /// 可选展示名称（与 `id` 相同时留空）。
+    pub display_name: Option<String>,
+    /// 上游声明的上下文窗口 Token 数。
+    pub context_window: Option<u32>,
+    /// 上游声明的最大输出 Token 数。
+    pub max_output_tokens: Option<u32>,
+    /// 上游声明是否支持图片输入。
+    pub image_input: Option<bool>,
+    /// 上游声明是否支持工具调用。
+    pub tool_calls: Option<bool>,
+    /// 上游声明是否支持推理。
+    pub reasoning: Option<bool>,
+    /// 上游声明的推理档位列表。
+    pub reasoning_levels: Vec<String>,
+    /// 上游声明的默认推理档位。
+    pub default_reasoning_effort: Option<String>,
+    /// 当前服务商目录中是否已配置该模型。
+    pub already_configured: bool,
+}
+
 /// 配置域回执。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigResponse {
@@ -398,6 +437,13 @@ pub enum ConfigResponse {
         raw: JsonText,
         /// 当前修订号。
         revision: u64,
+    },
+    /// 服务商上游探测到的候选模型列表。
+    ProbedProviderModels {
+        /// 服务商 id。
+        provider_id: String,
+        /// 探测结果列表（按 id 排序去重）。
+        models: Vec<ProbedModelView>,
     },
     /// 官方内置服务商预设表。
     ProviderPresets(Vec<ProviderPresetView>),

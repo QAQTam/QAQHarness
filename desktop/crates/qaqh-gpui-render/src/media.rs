@@ -2,16 +2,20 @@
 //!
 //! 渲染层不发起网络/进程内请求:字节由调用方从 `SessionStore::blobs` 取好后传入,
 //! 未到货时给「内容加载中」占位;`BlobCache` 到货会触发重渲染。
-use gpui_kit::{AnyElement, Image, ImageFormat, div, img, prelude::*, px};
-use qaqh_protocol::ContentHash;
-use qaqh_protocol::ImageRefView;
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    sync::Arc,
-};
+use gpui_kit::{AnyElement, Image, ImageFormat, ObjectFit, div, img, prelude::*, px};
+use qaqh_protocol::{ContentHash, ImageRefView};
+use std::{cell::RefCell, sync::Arc};
 
-thread_local! { static IMAGES: RefCell<HashMap<ContentHash, Arc<Image>>> = RefCell::default(); }
+const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
+
+thread_local! {
+    static IMAGES: RefCell<crate::s3fifo::S3FifoCache<ContentHash, Arc<Image>>> =
+        RefCell::new(crate::s3fifo::S3FifoCache::new(
+            MAX_IMAGE_CACHE_BYTES,
+            MAX_IMAGE_CACHE_ENTRIES,
+        ));
+}
 
 fn image_format(mime: &str) -> Option<ImageFormat> {
     match mime {
@@ -34,17 +38,33 @@ fn cached_image(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> Result<Ar
             return Ok(image.clone());
         }
         let image = Arc::new(Image::from_bytes(format, bytes.to_vec()));
-        if images.len() >= 32 {
-            images.clear();
-        }
-        images.insert(reference.hash, image.clone());
+        images.insert(reference.hash, image.clone(), bytes.len());
         Ok(image)
     })
 }
 
+/// 时间线消息内联预览：保持原始宽高比，点击灯箱放大交互由调用方包层挂 `on_click`。
 pub fn preview(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> AnyElement {
     match cached_image(reference, bytes) {
-        Ok(image) => img(image).w(px(160.)).h(px(100.)).into_any_element(),
+        Ok(image) => img(image)
+            .max_w(px(280.))
+            .max_h(px(220.))
+            .rounded(px(8.))
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        Err(error) => div().text_xs().child(error).into_any_element(),
+    }
+}
+
+/// 灯箱大图预览：保持原始宽高比，自适应视口上限。
+pub fn lightbox(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> AnyElement {
+    match cached_image(reference, bytes) {
+        Ok(image) => img(image)
+            .max_w(px(960.))
+            .max_h(px(720.))
+            .rounded(px(8.))
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
         Err(error) => div().text_xs().child(error).into_any_element(),
     }
 }
@@ -56,7 +76,7 @@ pub fn thumb(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> AnyElement {
             .w(px(52.))
             .h(px(52.))
             .rounded(px(8.))
-            .object_fit(gpui_kit::ObjectFit::Cover)
+            .object_fit(ObjectFit::Cover)
             .into_any_element(),
         Err(error) => div().text_xs().child(error).into_any_element(),
     }

@@ -3,6 +3,7 @@ pub mod types;
 
 mod catalog;
 mod dsaccount;
+mod probe;
 
 pub use types::{ProviderUpsertDto, SecretWrite};
 

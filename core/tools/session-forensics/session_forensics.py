@@ -28,7 +28,7 @@ meta.json 的 `compact_skip` / `compact_covered_through_msg_id` 是压缩水位�
     python3 tools/session-forensics/session_forensics.py show 600
     python3 tools/session-forensics/session_forensics.py sessions --json
 
-默认自动定位：`$QAQH_DATA_DIR` → `$XDG_CONFIG_HOME/qaqh` → `~/.config/qaqh`；
+默认自动定位：`$QAQH_DATA_DIR` → `~/.qaqh`；
 会话取 `.active_session`，没有则取最近更新的一条。
 """
 
@@ -49,15 +49,13 @@ ROLE_ORDER = {"system": 0, "user": 1, "assistant": 2, "tool": 3, "developer": 4}
 
 
 def default_data_root() -> Path:
-    """镜像 Rust 侧 qaqh_types::platform::data_dir() 的解析顺序。"""
+    """镜像 Rust 侧 qaqh_config::platform::data_dir() 的解析顺序。"""
     env = os.environ.get("QAQH_DATA_DIR")
     if env:
         return Path(env)
     if os.name == "nt":
         return Path(os.environ.get("USERPROFILE", "~")).expanduser() / ".qaqh"
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "qaqh"
+    return Path.home() / ".qaqh"
 
 
 def resolve_sessions_dir(root: str | None) -> Path:

@@ -99,6 +99,26 @@ impl ProfilesStore {
         self.save()
     }
 
+    pub fn upsert_models(
+        &mut self,
+        provider_id: &str,
+        models: Vec<(String, ModelDef)>,
+    ) -> Result<(), ProfileStoreError> {
+        if models.is_empty() {
+            return Ok(());
+        }
+        let provider = self
+            .doc
+            .providers
+            .get_mut(provider_id)
+            .ok_or_else(|| ProfileStoreError::ProviderNotFound(provider_id.to_string()))?;
+        for (model_id, model) in models {
+            provider.models.insert(model_id, model);
+        }
+        self.touch();
+        self.save()
+    }
+
     pub fn delete_model(
         &mut self,
         provider_id: &str,

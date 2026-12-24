@@ -60,8 +60,7 @@ messages.jsonl 本身**（不存在独立的 compact 检查点文件）；meta.j
 镜像 Rust 侧 `qaqh_types::platform::data_dir()` 的解析顺序：
 
 1. `$QAQH_DATA_DIR`（完整 data root）
-2. Windows：`%USERPROFILE%\.qaqh`
-3. Unix：`$XDG_CONFIG_HOME/qaqh` 或 `$HOME/.config/qaqh`
+2. Windows / Linux / macOS：`~/.qaqh`（Windows 下为 `%USERPROFILE%\.qaqh`）
 
 若 data_root 下有 `.qaqh-data-root.json`（多实例/自定义根标记），以标记里的
 `canonicalRoot` 为准。

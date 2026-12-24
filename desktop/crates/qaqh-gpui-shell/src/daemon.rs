@@ -155,6 +155,7 @@ pub struct DaemonStore {
     pub font_field: Entity<InputState>,
     pub settings_editor: SettingsEditor,
     pub settings_form: Option<crate::settings_ui::Form>,
+    pub model_probe: Option<crate::model_probe_ui::ModelProbeState>,
     /// 账号域状态(siwc=ChatGPT 套餐 / dsaccount=DeepSeek 账号)。
     pub siwc: Option<SiwcStatusView>,
     pub dsaccount: Option<DsAccountStatusView>,
@@ -328,6 +329,7 @@ impl DaemonStore {
             font_field,
             settings_editor: SettingsEditor::default(),
             settings_form: None,
+            model_probe: None,
             siwc: None,
             dsaccount: None,
             ds_balance: None,
@@ -843,9 +845,12 @@ impl DaemonStore {
                     .find(|store| store.read(cx).session_id == session_id)
                 {
                     store.update(cx, |store, cx| {
-                        store.attachment_pending = false;
+                        store.attachment_state.finish_upload();
                         match result {
                             Ok(prepared) => {
+                                if let Some(name) = prepared.display_name {
+                                    store.attachment_state.record_name(prepared.hash, name);
+                                }
                                 if prepared.mime.starts_with("image/") {
                                     store.images.push(qaqh_protocol::ImageRefView {
                                         hash: prepared.hash,
@@ -1359,6 +1364,15 @@ impl DaemonStore {
                 self.provider_presets = presets;
                 cx.notify();
             }
+            Ok(ConfigResponse::ProbedProviderModels {
+                provider_id,
+                models,
+            }) => {
+                if let Some(state) = self.model_probe.as_mut() {
+                    state.apply_response(provider_id, models);
+                }
+                cx.notify();
+            }
             Ok(ConfigResponse::FullDocument { raw }) => {
                 self.config_optimistic = false;
                 match serde_json::from_str::<qaqh_config::profile::ConfigDto>(raw.as_str()) {
@@ -1410,6 +1424,11 @@ impl DaemonStore {
                     self.hooks.error = Some(error.clone());
                 }
                 self.sandbox.apply_error(error.clone());
+                if let Some(state) = self.model_probe.as_mut()
+                    && state.loading
+                {
+                    state.apply_error(error.clone());
+                }
                 self.last_operation = Some(format!("配置操作失败：{error}"));
                 cx.notify();
             }

@@ -74,16 +74,27 @@ pub fn request_on_hover(
     session: WeakEntity<SessionStore>,
     cx: &mut App,
 ) {
-    request_fetch(reference, false, session, cx);
+    request_fetch_inner(reference, false, true, session, cx);
 }
 
-/// 发起抓取；`force = true` 时忽略 TTL 与退避冷却，仅跳过已在加载中的同一条目。
+/// 发起抓取（不在当前调用栈同步 `session.update`，可安全在 `SessionStore` 更新或渲染期调用）。
+/// `force = true` 时忽略 TTL 与退避冷却，仅跳过已在加载中的同一条目。
 pub fn request_fetch(
     reference: GitHubRef,
     force: bool,
     session: WeakEntity<SessionStore>,
     cx: &mut App,
-) {
+) -> bool {
+    request_fetch_inner(reference, force, false, session, cx)
+}
+
+fn request_fetch_inner(
+    reference: GitHubRef,
+    force: bool,
+    notify_now: bool,
+    session: WeakEntity<SessionStore>,
+    cx: &mut App,
+) -> bool {
     let key = reference.cache_key();
     let now = Instant::now();
     let should_fetch = {
@@ -100,13 +111,15 @@ pub fn request_fetch(
         }
     };
     if !should_fetch {
-        return;
+        return false;
     }
 
     cx.default_global::<GitHubPreviewCache>()
         .entries
         .insert(key.clone(), CacheEntry::Loading);
-    let _ = session.update(cx, |_, cx| cx.notify());
+    if notify_now {
+        let _ = session.update(cx, |_, cx| cx.notify());
+    }
 
     let reference_for_fetch = reference.clone();
     cx.spawn(async move |cx| {
@@ -133,4 +146,66 @@ pub fn request_fetch(
         });
     })
     .detach();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use gpui_kit::{AppContext as _, WindowOptions};
+    use qaqh_protocol::SessionId;
+
+    use crate::github::parse_url;
+    use crate::persist::Draft;
+
+    #[test]
+    fn request_fetch_inside_session_update_does_not_reenter_panic() {
+        crate::persist_writer::isolated_test_run(|| {
+            let finished = Arc::new(AtomicBool::new(false));
+            let flag = finished.clone();
+            gpui_kit::platform::headless().run(move |cx| {
+                qaqh_gpui_kit::settings::init(cx);
+                gpui_kit::init(cx);
+                qaqh_gpui_kit::theme::init(cx);
+                crate::persist::load().expect("seed isolated workbench");
+                let (tx, rx) = futures::channel::mpsc::unbounded();
+                let seed = SessionId::new("ses_github_reentry").expect("sid");
+                let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
+                    cx.new(|cx| {
+                        SessionStore::new(
+                            seed,
+                            tx,
+                            Draft::default(),
+                            crate::blob_cache::SharedBlobCache::default(),
+                            window,
+                            cx,
+                        )
+                    })
+                });
+                let flag = flag.clone();
+                cx.spawn(async move |cx| {
+                    let _keep_channel_open = rx;
+                    let window = open_task.await.expect("headless open_window");
+                    let _ = cx.update_window(window.into(), |root_view, _, cx| {
+                        let store = root_view
+                            .downcast::<SessionStore>()
+                            .expect("root is SessionStore");
+                        let gh_ref = parse_url("https://github.com/openai/codex/pull/1")
+                            .expect("valid github url");
+                        store.update(cx, |_, cx| {
+                            let started = request_fetch(gh_ref, true, cx.weak_entity(), cx);
+                            assert!(started);
+                        });
+                        flag.store(true, Ordering::SeqCst);
+                    });
+                    let _ = cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+            assert!(finished.load(Ordering::SeqCst));
+        });
+    }
 }

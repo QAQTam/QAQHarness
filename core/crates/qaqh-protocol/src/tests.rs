@@ -73,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 20, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 21, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -798,6 +798,14 @@ fn shell_marketplace_config_domains_round_trip() {
     });
     round_trip(ConfigRequest::ListProviders);
     round_trip(ConfigRequest::ListProviderPresets);
+    round_trip(ConfigRequest::ProbeProviderModels {
+        provider_id: "glm-coding-plan".into(),
+    });
+    round_trip(ConfigRequest::UpsertProviderModelsBatch {
+        provider_id: "glm-coding-plan".into(),
+        models: JsonText::new("[]"),
+        expected_revision: 5,
+    });
     round_trip(ConfigRequest::SetDefaultModel {
         selection: ModelSelection::default(),
         expected_revision: 5,
@@ -931,6 +939,21 @@ fn shell_marketplace_config_domains_round_trip() {
     round_trip(ConfigResponse::Providers {
         raw: JsonText::new("{}"),
         revision: 5,
+    });
+    round_trip(ConfigResponse::ProbedProviderModels {
+        provider_id: "glm-coding-plan".into(),
+        models: vec![ProbedModelView {
+            id: "glm-5.4".into(),
+            display_name: None,
+            context_window: Some(1_048_576),
+            max_output_tokens: None,
+            image_input: Some(true),
+            tool_calls: Some(true),
+            reasoning: Some(true),
+            reasoning_levels: vec!["low".into(), "high".into(), "max".into()],
+            default_reasoning_effort: Some("max".into()),
+            already_configured: false,
+        }],
     });
     round_trip(ConfigResponse::ProviderPresets(vec![ProviderPresetView {
         id: "deepseek".into(),

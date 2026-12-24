@@ -17,14 +17,7 @@ pub fn data_dir() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
-    if cfg!(windows) {
-        home_dir().join(".qaqh")
-    } else {
-        std::env::var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home_dir().join(".config"))
-            .join("qaqh")
-    }
+    home_dir().join(".qaqh")
 }
 
 fn home_dir() -> PathBuf {

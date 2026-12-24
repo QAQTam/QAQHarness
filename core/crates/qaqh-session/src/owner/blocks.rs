@@ -160,6 +160,20 @@ impl SessionOwner {
         Ok(out)
     }
 
+    pub async fn load_content_bytes(
+        &self,
+        content_id: &str,
+    ) -> Result<Option<Vec<u8>>, DbError> {
+        let session_id = self.session_id.clone();
+        let content_id = content_id.to_string();
+        let row = self
+            .db
+            .read(move |conn| db_store::contents::get_session_content(conn, &session_id, &content_id))
+            .await
+            .map_err(DbError::from)?;
+        Ok(row.map(|(_, bytes, _)| bytes))
+    }
+
     pub fn queue_block(&self, block: BlockView) -> Result<(), DbError> {
         self.send_request(self.block_request_with_text(block, None)?);
         Ok(())

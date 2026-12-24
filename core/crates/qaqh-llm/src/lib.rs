@@ -13,6 +13,7 @@ pub mod headers;
 pub mod lenient;
 mod messages_sdk;
 pub mod model;
+pub mod models_probe;
 mod native_tool_stream;
 mod normalize;
 mod profile;
@@ -76,6 +77,7 @@ pub use stream::{ModelStream, StreamError, StreamReconnectPolicy, collect_stream
 pub use transform::RequestTransform;
 pub use transport::RetryPolicy;
 pub use model::{ContentPart, Message, ReasoningKind, Role, ServerItem, ServerToolState};
+pub use models_probe::{ProbedModel, build_models_url, parse_models_payload, probe_models};
 pub use types::{
     ChatRequest, ChatResponse, CustomToolFormat, ImageDetail, ImageUrl, NativeToolCall,
     NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat,

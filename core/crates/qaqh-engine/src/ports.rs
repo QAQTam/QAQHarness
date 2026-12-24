@@ -112,6 +112,11 @@ pub trait SessionSink: Send + Sync {
         &self,
     ) -> BoxFuture<'_, Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError>>;
 
+    fn load_blob_texts(
+        &self,
+        hashes: Vec<String>,
+    ) -> BoxFuture<'_, Result<std::collections::HashMap<String, String>, DbError>>;
+
     fn seal_response(
         &self,
         turn: &TurnId,

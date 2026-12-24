@@ -10,6 +10,7 @@ pub mod a2ui;
 pub mod acp_controls;
 pub(crate) mod activity_phrase;
 pub mod ask_dock;
+pub mod attachments;
 pub mod blob_cache;
 pub mod code_panel;
 pub mod composer;

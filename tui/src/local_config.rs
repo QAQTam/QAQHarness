@@ -23,18 +23,12 @@ impl Store {
     }
 
     pub fn discover() -> Result<Self, String> {
-        #[cfg(windows)]
-        let root = std::env::var_os("APPDATA").map(PathBuf::from);
-        #[cfg(not(windows))]
-        let root = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-        let root = root
-            .filter(|path| path.is_absolute())
-            .ok_or("无法确定 TUI 本地配置目录")?;
+        let root = qaqh_client::data_dir();
+        if !root.is_absolute() {
+            return Err("无法确定 TUI 本地配置目录".into());
+        }
         Ok(Self {
-            path: root.join("qaqh-tui").join("config.toml"),
+            path: root.join("tui").join("config.toml"),
         })
     }
 

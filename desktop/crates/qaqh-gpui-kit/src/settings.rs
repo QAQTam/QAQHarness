@@ -244,15 +244,24 @@ struct SettingsState {
 
 impl Global for SettingsState {}
 
-/// XDG 配置路径:$XDG_CONFIG_HOME/qaqh-gpui/settings.json。
+/// 统一数据根目录:`QAQH_DATA_DIR` 或 `~/.qaqh`（三平台一致）。
+pub fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("QAQH_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    let home = if cfg!(windows) {
+        std::env::var("USERPROFILE").unwrap_or_default()
+    } else {
+        std::env::var("HOME").unwrap_or_default()
+    };
+    PathBuf::from(home).join(".qaqh")
+}
+
+/// 桌面端设置路径:`~/.qaqh/desktop/settings.json`（与后端共享 `.qaqh` 根目录）。
 pub fn config_path() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            PathBuf::from(home).join(".config")
-        });
-    base.join("qaqh-gpui").join("settings.json")
+    data_dir().join("desktop").join("settings.json")
 }
 
 /// 启动加载:文件缺字段自动落默认;解析失败回默认值并提示。

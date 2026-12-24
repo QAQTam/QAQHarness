@@ -1225,10 +1225,23 @@ fn tool_card(
             len: *len,
             mime_type: mime.clone(),
         };
-        body = body.child(qaqh_gpui_render::media::preview(
-            &image_ref,
-            store.blobs.get(hash),
-        ));
+        let weak_img = entity.downgrade();
+        let lightbox_ref = image_ref.clone();
+        body = body.child(
+            div()
+                .id(SharedString::from(format!("tool-img-{}", tool.tool_call_id)))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    let _ = weak_img.update(cx, |store, cx| {
+                        store.attachment_state.open_lightbox(lightbox_ref.clone());
+                        cx.notify();
+                    });
+                })
+                .child(qaqh_gpui_render::media::preview(
+                    &image_ref,
+                    store.blobs.get(hash),
+                )),
+        );
     }
     if !is_exec && let Some(args) = &args {
         body = body.children(args_summary(args).map(|summary| {
@@ -2685,20 +2698,60 @@ fn timeline_entry(
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .children(images.iter().map(|image| {
-                                qaqh_gpui_render::media::preview(
-                                    image,
-                                    store.blobs.get(&image.hash),
-                                )
+                            .children(images.iter().enumerate().map(|(img_idx, image)| {
+                                let weak_img = entity.downgrade();
+                                let lightbox_ref = image.clone();
+                                div()
+                                    .id(SharedString::from(format!("user-img-{index}-{img_idx}")))
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        let _ = weak_img.update(cx, |store, cx| {
+                                            store
+                                                .attachment_state
+                                                .open_lightbox(lightbox_ref.clone());
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(qaqh_gpui_render::media::preview(
+                                        image,
+                                        store.blobs.get(&image.hash),
+                                    ))
                             })),
                     );
                 }
                 if !attachments.is_empty() {
                     row = row.child(
                         div()
-                            .text_xs()
-                            .text_color(t.dim)
-                            .child(format!("{} 个文本附件", attachments.len())),
+                            .flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(attachments.iter().map(|reference| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(RADIUS_CHIP))
+                                    .bg(t.surface_subtle)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .child(
+                                        Icon::new(IconName::FileText)
+                                            .with_size(Size::XSmall)
+                                            .text_color(t.dim),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.dim)
+                                            .child(SharedString::from(
+                                                crate::attachments::file_chip_label(
+                                                    store, reference,
+                                                ),
+                                            )),
+                                    )
+                            })),
                     );
                 }
                 if matches!(purpose, InputPurpose::TriggerTurn)
@@ -3660,6 +3713,11 @@ impl Render for SessionStore {
             .on_drop::<crate::overview_panel::OverviewDrag>(cx.listener(|store, _, _, cx| {
                 store.finish_overview_drag(cx);
             }))
+            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
+                |store, paths: &gpui_kit::ExternalPaths, window, cx| {
+                    crate::attachments::handle_external_paths(store, &paths.0, window, cx);
+                },
+            ))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|store, _, _, cx| {
@@ -3677,6 +3735,7 @@ impl Render for SessionStore {
             .children(crate::overview_panel::render(self, &t, &ty, window, cx))
             .children(crate::terminal_panel::render(self, &t, &ty, window, cx))
             .children(crate::composer::model_params_modal(self, cx, &t))
+            .children(crate::attachments::image_lightbox(self, cx, &t))
     }
 }
 

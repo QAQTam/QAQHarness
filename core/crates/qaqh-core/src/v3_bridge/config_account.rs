@@ -266,6 +266,46 @@ pub(crate) async fn handle_config(
                 .map_err(|error| internal(error.to_string()))?;
             providers_written(backend).await
         }
+        ConfigRequest::UpsertProviderModelsBatch {
+            provider_id,
+            models,
+            expected_revision,
+        } => {
+            let value: Value = parse_json(&models, "Vec<ModelDef>")?;
+            let items = value
+                .as_array()
+                .ok_or_else(|| bad_request("UpsertProviderModelsBatch requires JSON array"))?;
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let model_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| bad_request("each ModelDef item requires non-empty id"))?
+                    .to_string();
+                let model = serde_json::from_value(item.clone())
+                    .map_err(|error| bad_request(format!("invalid provider model: {error}")))?;
+                parsed.push((model_id, model));
+            }
+            backend
+                .service
+                .provider_models_upsert_batch(&provider_id, Some(expected_revision), parsed)
+                .await
+                .map_err(|error| internal(error.to_string()))?;
+            providers_written(backend).await
+        }
+        ConfigRequest::ProbeProviderModels { provider_id } => {
+            let models = backend
+                .service
+                .probe_provider_models(&provider_id)
+                .await
+                .map_err(|error| internal(error.to_string()))?;
+            Ok(ConfigResponse::ProbedProviderModels {
+                provider_id,
+                models,
+            })
+        }
         ConfigRequest::DeleteProviderModel {
             provider_id,
             model_id,

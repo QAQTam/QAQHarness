@@ -1,7 +1,7 @@
 //! 请求派发：域请求直通 + Shell 流副作用 + 名册/快照副作用。
 
 use super::*;
-use crate::bridge::attach::{prepare_attachment, review_text};
+use crate::bridge::attach::{prepare_attachment, prepare_attachment_bytes, review_text};
 use crate::bridge::streams::attach_shell;
 use qaqh_protocol::{
     CommandRequest, ControlRequest, ControlResponse, SessionId, SessionRequest, SessionResponse,
@@ -129,7 +129,48 @@ pub(super) async fn handle_request(
             return;
         }
         BridgeRequest::AttachFile { session_id, path } => {
-            let result = prepare_attachment(client, session_id, path.clone()).await;
+            let result = match prepare_attachment(client, session_id, path.clone()).await {
+                Ok((prepared, bytes)) => {
+                    if prepared.mime.starts_with("image/") {
+                        let _ = to_ui.unbounded_send(BridgeMsg::Blob {
+                            hash: prepared.hash,
+                            bytes,
+                        });
+                    }
+                    Ok(prepared)
+                }
+                Err(error) => Err(error),
+            };
+            let _ = to_ui.unbounded_send(BridgeMsg::Attachment {
+                session_id: session_id.clone(),
+                result,
+            });
+            return;
+        }
+        BridgeRequest::AttachBytes {
+            session_id,
+            bytes,
+            display_name,
+        } => {
+            let result = match prepare_attachment_bytes(
+                client,
+                session_id,
+                bytes.clone(),
+                display_name.clone(),
+            )
+            .await
+            {
+                Ok((prepared, bytes)) => {
+                    if prepared.mime.starts_with("image/") {
+                        let _ = to_ui.unbounded_send(BridgeMsg::Blob {
+                            hash: prepared.hash,
+                            bytes,
+                        });
+                    }
+                    Ok(prepared)
+                }
+                Err(error) => Err(error),
+            };
             let _ = to_ui.unbounded_send(BridgeMsg::Attachment {
                 session_id: session_id.clone(),
                 result,

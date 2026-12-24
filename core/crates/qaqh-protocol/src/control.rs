@@ -219,6 +219,7 @@ impl ConfigRequest {
             | Self::LoadFull
             | Self::ListProviders
             | Self::ListProviderPresets
+            | Self::ProbeProviderModels { .. }
             | Self::ListAcpAgents
             | Self::ProbeAcpAgent { .. }
             | Self::InspectHooks { .. }
@@ -229,6 +230,7 @@ impl ConfigRequest {
             | Self::UpsertProvider { .. }
             | Self::DeleteProvider { .. }
             | Self::UpsertProviderModel { .. }
+            | Self::UpsertProviderModelsBatch { .. }
             | Self::DeleteProviderModel { .. }
             | Self::SetDefaultModel { .. }
             | Self::ReloadAgents

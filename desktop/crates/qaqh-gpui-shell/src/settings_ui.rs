@@ -39,6 +39,7 @@ type Submit = dyn Fn(&[Field], &mut DaemonStore, &mut Context<DaemonStore>) -> R
 pub struct Form {
     title: String,
     fields: Vec<Field>,
+    show_advanced: bool,
     submit: Box<Submit>,
 }
 
@@ -46,6 +47,7 @@ struct Field {
     key: &'static str,
     label: &'static str,
     control: FieldControl,
+    advanced: bool,
 }
 
 enum FieldControl {
@@ -69,6 +71,7 @@ impl Field {
             key,
             label,
             control: FieldControl::Input(state),
+            advanced: false,
         }
     }
 
@@ -82,6 +85,7 @@ impl Field {
             key,
             label,
             control: FieldControl::Input(cx.new(|cx| InputState::new(window, cx).masked(true))),
+            advanced: false,
         }
     }
 
@@ -90,6 +94,7 @@ impl Field {
             key,
             label,
             control: FieldControl::Switch(value),
+            advanced: false,
         }
     }
 
@@ -106,7 +111,13 @@ impl Field {
                 value: value.to_owned(),
                 choices: choices.into_iter().map(Into::into).collect(),
             },
+            advanced: false,
         }
+    }
+
+    fn advanced(mut self) -> Self {
+        self.advanced = true;
+        self
     }
 
     fn find<'a>(fields: &'a [Field], key: &str) -> Result<&'a Field, String> {
@@ -150,6 +161,7 @@ fn begin(
     daemon.settings_form = Some(Form {
         title: title.into(),
         fields,
+        show_advanced: false,
         submit: Box::new(submit),
     });
 }
@@ -1298,6 +1310,9 @@ pub fn render(
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> Div {
+    if daemon.model_probe.is_some() {
+        return crate::model_probe_ui::render(daemon, cx, t);
+    }
     if let Some(form) = &daemon.settings_form {
         return render_form(form, cx, t);
     }
@@ -1357,9 +1372,14 @@ pub(crate) fn render_form(
         .iter()
         .find(|f| f.key == "credential")
         .map(|f| f.value(cx));
+    let advanced_count = form.fields.iter().filter(|f| f.advanced).count();
     let mut index = 0;
     while index < form.fields.len() {
         let field = &form.fields[index];
+        if field.advanced && !form.show_advanced {
+            index += 1;
+            continue;
+        }
         if let Some(cred) = credential_choice.as_deref() {
             if matches!(field.key, "api_key" | "clear_key") && cred != "API 密钥" {
                 index += 1;
@@ -1374,6 +1394,7 @@ pub(crate) fn render_form(
             let mut run = Vec::new();
             while index < form.fields.len()
                 && matches!(form.fields[index].control, FieldControl::Switch(_))
+                && (!form.fields[index].advanced || form.show_advanced)
             {
                 let key = form.fields[index].key;
                 if credential_choice.as_deref().is_some_and(|cred| {
@@ -1473,6 +1494,28 @@ pub(crate) fn render_form(
                 .text_xs()
                 .text_color(t.dim)
                 .child("DeepSeek 账号凭据强制走官方 Responses 端点 (https://api.deepseek.com)，不使用 API 密钥。"),
+        );
+    }
+
+    if advanced_count > 0 {
+        body = body.child(
+            div().pt_1().child(button(
+                cx,
+                BtnKind::Ghost,
+                "settings-toggle-advanced",
+                if form.show_advanced {
+                    "收起高级参数"
+                } else {
+                    "展开高级参数"
+                },
+                t,
+                cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
+                    if let Some(form) = &mut daemon.settings_form {
+                        form.show_advanced = !form.show_advanced;
+                    }
+                    cx.notify();
+                }),
+            )),
         );
     }
 
@@ -2062,36 +2105,40 @@ fn model_form(
             window,
             cx,
         ),
+        Field::switch("enabled", "启用", model.enabled),
         Field::text(
             "context_window",
             "上下文窗口",
             model.context_window,
             window,
             cx,
-        ),
+        )
+        .advanced(),
         Field::text(
             "max_output_tokens",
             "输出 Token 上限",
             model.max_output_tokens,
             window,
             cx,
-        ),
-        Field::switch("enabled", "启用", model.enabled),
-        Field::switch("tool_calls", "工具调用", model.capabilities.tool_calls),
-        Field::switch("image_input", "图片输入", model.capabilities.image_input),
+        )
+        .advanced(),
+        Field::switch("tool_calls", "工具调用", model.capabilities.tool_calls).advanced(),
+        Field::switch("image_input", "图片输入", model.capabilities.image_input).advanced(),
         Field::switch(
             "native_web_search",
             "原生网页搜索",
             model.capabilities.native_web_search,
-        ),
-        Field::switch("reasoning", "推理", model.capabilities.reasoning),
+        )
+        .advanced(),
+        Field::switch("reasoning", "推理", model.capabilities.reasoning).advanced(),
         Field::text(
             "reasoning_levels",
             "推理档位（逗号分隔）",
             model.reasoning_levels.join(", "),
             window,
             cx,
-        ),
+        )
+        .advanced(),
         Field::text(
             "default_reasoning_effort",
             "默认推理档位",
@@ -2102,7 +2149,8 @@ fn model_form(
                 .unwrap_or_default(),
             window,
             cx,
-        ),
+        )
+        .advanced(),
         Field::text(
             "default_max_output_tokens",
             "默认输出 Token",
@@ -2113,12 +2161,14 @@ fn model_form(
                 .unwrap_or_default(),
             window,
             cx,
-        ),
+        )
+        .advanced(),
         Field::switch(
             "default_native_web_search",
             "默认启用原生搜索",
             model.defaults.native_web_search,
-        ),
+        )
+        .advanced(),
     ]);
     if is_openrouter {
         let routing = model
@@ -2143,19 +2193,22 @@ fn model_form(
                 routing.only.join(", "),
                 window,
                 cx,
-            ),
+            )
+            .advanced(),
             Field::choice(
                 "routing_allow_fallbacks",
                 "回退其他节点",
                 allow_fallbacks_label,
                 ["默认", "允许", "禁止（直返上游错）"],
-            ),
+            )
+            .advanced(),
             Field::choice(
                 "routing_require_parameters",
                 "要求节点支持完整参数",
                 req_params_label,
                 ["默认", "开启", "关闭"],
-            ),
+            )
+            .advanced(),
         ]);
     }
     let title = existing
@@ -2372,6 +2425,29 @@ fn provider_card(
             }),
         )
     });
+    let can_probe = !is_ds_oauth && provider.wire != qaqh_config::provider::Wire::Gemini;
+    let probe_provider_id = id.to_owned();
+    let probe_provider_name = provider.name.clone();
+    let probe_models = can_probe.then(|| {
+        button(
+            cx,
+            BtnKind::Soft,
+            format!("model-probe-{id}"),
+            "探测模型",
+            t,
+            cx.listener(move |daemon, _, window, cx| {
+                crate::model_probe_ui::open(
+                    daemon,
+                    window,
+                    cx,
+                    revision,
+                    probe_provider_id.clone(),
+                    probe_provider_name.clone(),
+                );
+                cx.notify();
+            }),
+        )
+    });
     let provider_id = id.to_owned();
     let add_model = button(
         cx,
@@ -2504,6 +2580,7 @@ fn provider_card(
                         .items_center()
                         .gap_1p5()
                         .children(sync_models)
+                        .children(probe_models)
                         .child(add_model)
                         .child(edit)
                         .child(remove),

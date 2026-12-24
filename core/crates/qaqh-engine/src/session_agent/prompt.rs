@@ -204,7 +204,7 @@ pub fn mobile_system_prompt(
 fn desktop_system_prompt(
     spec: &ProviderRequestSpec,
     cwd: &Path,
-    session_id: &str,
+    _session_id: &str,
 ) -> String {
     let present =
         |name: &str| spec.tools.as_ref().is_some_and(|list| list.iter().any(|tool| tool.function.name == name));
@@ -315,14 +315,6 @@ fn desktop_system_prompt(
 
     prompt.push_str(&format!("\n[Environment]\nworkspace: {}\n", cwd.display()));
 
-    prompt.push_str(&format!(
-        "widgets_dir: {}\n",
-        cwd.join(".qaqh")
-            .join("widgets")
-            .join(session_id)
-            .to_string_lossy()
-            .replace('\\', "/")
-    ));
     prompt.push_str(&format!("model: {}\n", spec.provider.model));
     if let Some(threshold_pct) = crate::handoff::threshold_pct(spec.auto_compact_threshold) {
         prompt.push_str(&format!("context_fold_threshold: {threshold_pct}%\n"));

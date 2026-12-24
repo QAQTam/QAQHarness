@@ -282,6 +282,9 @@ impl SessionLoop {
         };
         let runtime = crate::turn_runtime::TurnRuntime::new(trigger);
         *self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(runtime);
+        // Freeze the tool surface on the first turn so mid-session config reloads
+        // cannot mutate declared tool schemas and break the prompt cache prefix.
+        let _ = self.port.tool_surface();
         self.engine.touch_activity();
         self.engine.send_effects(effects).map_err(|_| LoopError::Closed)?;
         Ok(())
@@ -407,27 +410,36 @@ impl SessionLoop {
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
     ) {
-        let tools = self.port.update_tool_allowlists_for_mode(
-            tool_mode,
-            allowed_tools,
-            global_allowed_tools,
-        );
-        spec.tools = (!tools.is_empty()).then_some(tools);
-        spec.ptc_instructions = self.port.ptc_instructions(tool_mode);
-
-        crate::handoff::ensure_declared(&mut spec.tools);
-
-        if policy.sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
-            let (title, source) = self.owner.title_state();
-            if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
-                crate::session_title::ensure_declared(&mut spec.tools);
-            }
-        }
+        let sandbox = policy.sandbox;
         *self
             .cwd
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy.workspace_root.clone();
+        // Update policy before rebuilding defs so filter_defs_for_sandbox reads
+        // the new sandbox_spec.enabled rather than lagging one reload behind.
         self.port.update_policy(policy);
+        if self.port.is_surface_frozen() {
+            let prev = self.current_spec();
+            spec.tools = prev.tools;
+            spec.ptc_instructions = prev.ptc_instructions;
+        } else {
+            let tools = self.port.update_tool_allowlists_for_mode(
+                tool_mode,
+                allowed_tools,
+                global_allowed_tools,
+            );
+            spec.tools = (!tools.is_empty()).then_some(tools);
+            spec.ptc_instructions = self.port.ptc_instructions(tool_mode);
+
+            crate::handoff::ensure_declared(&mut spec.tools);
+
+            if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
+                let (title, source) = self.owner.title_state();
+                if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
+                    crate::session_title::ensure_declared(&mut spec.tools);
+                }
+            }
+        }
         *self
             .spec
             .write()
@@ -489,4 +501,160 @@ impl SessionLoop {
         crate::interaction_ctrl::pending_slot_counts(self)
     }
 
+}
+
+#[cfg(test)]
+mod reload_runtime_tests {
+    use super::*;
+
+    fn test_spec() -> ProviderRequestSpec {
+        ProviderRequestSpec::new(
+            qaqh_llm::ProviderConfig::chat(
+                "http://127.0.0.1:9",
+                "k",
+                "m",
+                None,
+                None,
+                qaqh_config::provider::ThinkingParamMode::OpenAi,
+                qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+                false,
+                None,
+            ),
+            1024,
+        )
+    }
+
+    fn policy_with_sandbox(root: &std::path::Path, sandbox_enabled: bool) -> crate::tool_job::ToolPolicySnapshot {
+        let mut policy = crate::tool_job::ToolPolicySnapshot::workspace_write(root);
+        policy.sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission(
+            root.to_path_buf(),
+            qaqh_tools::workspace::PermissionLevel::WorkspaceWrite,
+            sandbox_enabled,
+        );
+        policy
+    }
+
+    fn exec_has_escalate_reason(spec: &ProviderRequestSpec) -> bool {
+        spec.tools
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .find(|def| def.function.name == "exec_command")
+            .and_then(|def| def.function.parameters.get("properties"))
+            .and_then(|props| props.get("escalate_reason"))
+            .is_some()
+    }
+
+    async fn spawn_test_loop(
+        session_id: &str,
+        sandbox_enabled: bool,
+    ) -> (tempfile::TempDir, Arc<SessionLoop>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owners = qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+            .expect("open owners db");
+        let owner = owners
+            .create_session(qaqh_session::db::sessions::NewSession {
+                session_id: session_id.into(),
+                parent_session_id: None,
+                title: "reload-test".into(),
+                title_source: Some("user".into()),
+                cwd: None,
+                model: None,
+                tool_mode: None,
+                model_selection: None,
+                custom_tools: None,
+                frozen_annotation: None,
+                ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
+            })
+            .await
+            .expect("create session");
+        let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+            Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
+            Vec::new(),
+        );
+        let policy = policy_with_sandbox(dir.path(), sandbox_enabled);
+        let port = Arc::new(WorkspaceToolPort::new(
+            session_id,
+            surface.manager,
+            policy.clone(),
+            owner.lifecycle(),
+            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        ));
+        port.install_native_registry(surface.registry);
+        let mut spec = test_spec();
+        let mut defs = port.update_tool_allowlists_for_mode("", Vec::new(), None);
+        crate::tool_surface::filter_defs_for_sandbox(&mut defs, sandbox_enabled);
+        spec.tools = Some(defs);
+        let loop_ = SessionLoop::new(session_id, owner, port, spec, dir.path().to_path_buf());
+        (dir, loop_)
+    }
+
+    #[tokio::test]
+    async fn reload_runtime_applies_new_sandbox_policy_before_rebuilding_exec_schema() {
+        let (dir, loop_) = spawn_test_loop("SES-RELOAD-ORDER", false).await;
+        assert!(!exec_has_escalate_reason(&loop_.current_spec()));
+
+        loop_.reload_runtime(
+            "",
+            test_spec(),
+            policy_with_sandbox(dir.path(), true),
+            Vec::new(),
+            None,
+        );
+        assert!(
+            exec_has_escalate_reason(&loop_.current_spec()),
+            "false->true reload must expose escalate_reason immediately"
+        );
+
+        loop_.reload_runtime(
+            "",
+            test_spec(),
+            policy_with_sandbox(dir.path(), false),
+            Vec::new(),
+            None,
+        );
+        assert!(
+            !exec_has_escalate_reason(&loop_.current_spec()),
+            "true->false reload must hide escalate_reason immediately"
+        );
+        loop_.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn send_input_freezes_tool_surface_against_mid_session_reload() {
+        let (dir, loop_) = spawn_test_loop("SES-RELOAD-FREEZE", false).await;
+        let before = serde_json::to_value(&loop_.current_spec().tools).expect("serialize before");
+        assert!(!loop_.is_tool_surface_frozen());
+        assert!(!exec_has_escalate_reason(&loop_.current_spec()));
+
+        loop_
+            .send_input(SessionTurnInput {
+                text: "hello".to_string(),
+                message_id: Some("in-hello".to_string()),
+                ..Default::default()
+            })
+            .expect("send first input");
+        assert!(
+            loop_.is_tool_surface_frozen(),
+            "first turn must freeze the tool surface"
+        );
+
+        loop_.reload_runtime(
+            "",
+            test_spec(),
+            policy_with_sandbox(dir.path(), true),
+            Vec::new(),
+            None,
+        );
+        let after = serde_json::to_value(&loop_.current_spec().tools).expect("serialize after");
+        assert_eq!(
+            after,
+            before,
+            "mid-session reload must preserve frozen tool schemas verbatim"
+        );
+        assert!(!exec_has_escalate_reason(&loop_.current_spec()));
+        loop_.shutdown().await;
+    }
 }

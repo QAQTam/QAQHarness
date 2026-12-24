@@ -201,7 +201,7 @@ pub struct SessionStore {
     pub pending_first_message: Option<PendingFirstMessage>,
     pub images: Vec<ImageRefView>,
     pub attachments: Vec<ContentRef>,
-    pub attachment_pending: bool,
+    pub attachment_state: crate::attachments::AttachmentState,
     pub operation_error: Option<String>,
     pub output_budget: usize,
     pub search: Entity<InputState>,
@@ -430,7 +430,7 @@ impl SessionStore {
             pending_first_message: None,
             images: draft.images,
             attachments: draft.attachments,
-            attachment_pending: false,
+            attachment_state: crate::attachments::AttachmentState::default(),
             operation_error: None,
             output_budget: qaqh_gpui_kit::settings::get(cx).behavior.output_tail_max,
             search,
@@ -611,7 +611,7 @@ provider_retry: None,
         }
         if self.snapshot_pending { return Some("会话状态正在同步"); }
         if self.handoff_seal.is_some() { return Some("当前会话已封箱，请在后继会话继续"); }
-        if self.attachment_pending { return Some("附件正在准备"); }
+        if self.attachment_state.is_pending() { return Some("附件正在准备"); }
         if self.outbox.as_ref().is_some_and(|o| matches!(o.state,
             qaqh_gpui_wire::delivery::DeliveryState::Sending | qaqh_gpui_wire::delivery::DeliveryState::Accepted | qaqh_gpui_wire::delivery::DeliveryState::Uncertain)) {
             return Some("上一条消息尚未确认，请先重试或撤回");

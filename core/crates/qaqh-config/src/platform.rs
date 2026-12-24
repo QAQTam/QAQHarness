@@ -45,14 +45,7 @@ pub fn data_dir() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
-    if cfg!(windows) {
-        home_dir().join(".qaqh")
-    } else {
-        std::env::var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home_dir().join(".config"))
-            .join("qaqh")
-    }
+    home_dir().join(".qaqh")
 }
 
 static DATA_ROOT_OVERRIDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -169,49 +162,31 @@ pub fn verify_data_root(root: &Path) -> io::Result<PathBuf> {
 }
 
 fn validate_data_root_location(root: &Path, owner_home: &Path) -> io::Result<()> {
-
     if test_data_root_allowed() {
         return Ok(());
     }
-    #[cfg(windows)]
-    {
-        let expected = owner_home.join(".qaqh");
-        let parent = root.parent().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "QAQ-Harness data root has no parent directory",
-            )
-        })?;
-        let canonical_parent = fs::canonicalize(parent)?;
-        if normalized_path_text(&canonical_parent) != normalized_path_text(owner_home)
-            || root
-                .file_name()
-                .is_none_or(|name| !name.eq_ignore_ascii_case(".qaqh"))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "QAQ-Harness data root must be the current user's direct .qaqh directory: {}",
-                    expected.display()
-                ),
-            ));
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let parent = root.parent().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "QAQ-Harness data root has no parent directory",
-            )
-        })?;
-        if parent.parent().is_none() || root.file_name().is_none_or(|name| name != "qaqh") {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("unsafe QAQ-Harness data root '{}'", root.display()),
-            ));
-        }
-        let _ = owner_home;
+    let expected = owner_home.join(".qaqh");
+    let parent = root.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "QAQ-Harness data root has no parent directory",
+        )
+    })?;
+    let canonical_parent = fs::canonicalize(parent)?;
+    let name_ok = if cfg!(windows) {
+        root.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".qaqh"))
+    } else {
+        root.file_name().is_some_and(|name| name == ".qaqh")
+    };
+    if normalized_path_text(&canonical_parent) != normalized_path_text(owner_home) || !name_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "QAQ-Harness data root must be the current user's direct .qaqh directory: {}",
+                expected.display()
+            ),
+        ));
     }
     Ok(())
 }

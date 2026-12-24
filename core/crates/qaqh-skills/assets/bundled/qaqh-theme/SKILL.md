@@ -12,8 +12,7 @@ Use this skill whenever the user asks to create, edit, port, or troubleshoot a Q
 ## 1. Where External Themes Live
 
 External themes are loaded from the `themes/` directory next to `settings.json`:
-- **Windows**: `%APPDATA%\qaqh-gpui\themes\<theme-id>\theme.json` (or `%XDG_CONFIG_HOME%\qaqh-gpui\themes\<theme-id>\theme.json` if `XDG_CONFIG_HOME` is set)
-- **macOS / Linux**: `${XDG_CONFIG_HOME:-~/.config}/qaqh-gpui/themes/<theme-id>/theme.json`
+- **Windows / macOS / Linux**: `~/.qaqh/desktop/themes/<theme-id>/theme.json` (or `$QAQH_DATA_DIR/desktop/themes/<theme-id>/theme.json` if `QAQH_DATA_DIR` is set)
 
 Directory layout for a theme pack with local artwork:
 

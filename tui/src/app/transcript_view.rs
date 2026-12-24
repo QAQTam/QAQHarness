@@ -190,4 +190,6 @@ pub struct TimelineTool {
     pub completed_at_ms: Option<u64>,
     /// 结构化产出视图（富卡片的唯一来源，`ADR-0046`）。
     pub view: Option<crate::protocol::ToolArtifactView>,
+    /// 支撑本调用的 exec 会话（bash 家族）；ADR-0087 指针化判据。
+    pub exec_session_id: Option<String>,
 }

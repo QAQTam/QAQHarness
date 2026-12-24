@@ -68,8 +68,23 @@ impl TeamState {
             .into_iter()
             .map(|member| (member.member_id.clone(), member))
             .collect();
-        self.pending_status.clear();
-        self.pending_residency.clear();
+        // 折叠行物化前缓冲的 live 提示（成员这次物化了才折；仍缺席的条目随
+        // 权威快照丢弃——快照没它就是不存在，不得让幽灵提示跨代存活）。
+        for (head, status) in std::mem::take(&mut self.pending_status) {
+            if let Some(agent) = self.agent_mut_by_head(&head)
+                && !status_is_terminal(agent.status)
+                && agent.status != status
+            {
+                agent.status = status;
+            }
+        }
+        for (head, residency) in std::mem::take(&mut self.pending_residency) {
+            if let Some(agent) = self.agent_mut_by_head(&head)
+                && agent.residency != residency
+            {
+                agent.residency = residency;
+            }
+        }
         self.inbox = snapshot.unread_messages;
         self.hydrated = true;
     }
@@ -105,6 +120,23 @@ impl TeamState {
             return false;
         }
         agent.status = status;
+        true
+    }
+
+    /// Apply a live residency hint from the teammate's `SubagentUpdated` frame.
+    ///
+    /// 与 [`Self::apply_status_hint`] 同律：Identity 仍以 GetTeam 快照为唯一
+    /// 权威，这里只修 live 显示；成员行缺席时缓冲，随下一张快照物化时折叠。
+    pub fn apply_residency_hint(&mut self, head_session_id: &str, residency: Residency) -> bool {
+        let Some(agent) = self.agent_mut_by_head(head_session_id) else {
+            self.pending_residency
+                .insert(head_session_id.to_owned(), residency);
+            return true;
+        };
+        if agent.residency == residency {
+            return false;
+        }
+        agent.residency = residency;
         true
     }
 
@@ -275,6 +307,29 @@ impl App {
             self.reconcile_team_tracking(&root);
             self.redraw_requested = true;
             self.flush_pending_team_status();
+        }
+    }
+
+    /// Apply the live residency carried by every `SubagentUpdated` frame.
+    ///
+    /// V3 每帧都带权威 residency；不吃它的话面板上的 Loaded/Unloaded 只能等
+    /// 手动重取快照才翻新。行缺席时进 `TeamState.pending_residency`，随下一张
+    /// 快照物化折叠（同 status 提示）。
+    pub(super) fn apply_child_residency_hint(&mut self, child: &str, residency: Residency) {
+        let Some(root) = self
+            .teams
+            .iter()
+            .find(|(_, state)| state.agent_by_head(child).is_some())
+            .map(|(root, _)| root.clone())
+        else {
+            return;
+        };
+        let applied = self
+            .teams
+            .get_mut(&root)
+            .is_some_and(|state| state.apply_residency_hint(child, residency));
+        if applied {
+            self.redraw_requested = true;
         }
     }
 
@@ -601,5 +656,74 @@ mod tests {
         app.apply_member_head_advanced("child-session_id", "child-successor");
 
         assert_eq!(app.inspect.as_deref(), Some("child-successor"));
+    }
+
+    /// **迟到提示折叠**：成员行物化前缓冲的 live status 提示，必须在该成员随
+    /// 下一张快照物化时折回（`pending_status` 的文档意图），而不是攥到下次
+    /// 快照被清掉。反证：去掉 `replace_from_snapshot` 里的折叠，本测试变红。
+    #[test]
+    fn buffered_status_folds_when_roster_materializes() {
+        let mut state = TeamState::default();
+        // 成员行还没物化：提示进缓冲。
+        assert!(state.apply_status_hint("late-member", Status::Running));
+        // 快照物化该行（权威基线 Idle），缓冲提示折回 live Running。
+        let mut snap = snapshot();
+        snap.members.push(serde_json::from_value(json!({
+            "team_id": "team-root",
+            "member_id": "m-late",
+            "name": "late",
+            "role": "teammate",
+            "interaction_policy": "interactive",
+            "backend": "native_session",
+            "head_session_id": "late-member",
+            "reply_to_member_id": "m-lead",
+            "status": "Idle",
+            "residency": "Loaded"
+        })).expect("late member"));
+        state.replace_from_snapshot(snap);
+
+        let agent = state.agent_by_head("late-member").expect("materialized");
+        assert_eq!(agent.status, Status::Running, "缓冲提示必须折回物化行");
+        assert!(
+            !state.pending_status.contains_key("late-member"),
+            "折叠后缓冲必须清空"
+        );
+    }
+
+    /// **residency 提示接线**：V3 `SubagentUpdated` 每帧都带权威 residency，
+    /// 投影层必须消费（成员在场即更新，缺行先缓冲、物化时折回），否则团队
+    /// 面板的 Loaded/Unloaded 只能等手动重取快照才翻新。反证：去掉
+    /// `apply_residency_hint` 与折叠，本测试变红。
+    #[test]
+    fn residency_hint_updates_and_folds_like_status() {
+        let mut state = TeamState::default();
+        // 在场成员：直接更新。
+        state.replace_from_snapshot(snapshot());
+        assert!(state.apply_residency_hint("child-session_id", Residency::Unloaded));
+        assert_eq!(
+            state.agent_by_head("child-session_id").expect("agent").residency,
+            Residency::Unloaded
+        );
+        // 缺行成员：缓冲，物化时折回。
+        assert!(state.apply_residency_hint("late-member", Residency::Unloaded));
+        let mut snap = snapshot();
+        snap.members.push(serde_json::from_value(json!({
+            "team_id": "team-root",
+            "member_id": "m-late",
+            "name": "late",
+            "role": "teammate",
+            "interaction_policy": "interactive",
+            "backend": "native_session",
+            "head_session_id": "late-member",
+            "reply_to_member_id": "m-lead",
+            "status": "Idle",
+            "residency": "Loaded"
+        })).expect("late member"));
+        state.replace_from_snapshot(snap);
+        assert_eq!(
+            state.agent_by_head("late-member").expect("materialized").residency,
+            Residency::Unloaded,
+            "缓冲的 residency 提示必须折回物化行"
+        );
     }
 }

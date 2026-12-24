@@ -135,7 +135,7 @@ pub fn poll(
                                 Action::FailSend => store.simulate_closed_bridge(window, cx),
                                 Action::Retry => store.retry_message(),
                                 Action::Refill => { store.snapshot_pending = true; let _ = store.requests().unbounded_send(BridgeRequest::Refill(store.session_id.clone())); },
-                                Action::Attach { path } => { store.attachment_pending = true; let _ = store.requests().unbounded_send(BridgeRequest::AttachFile { session_id: store.session_id.clone(), path }); },
+                                Action::Attach { path } => { store.attachment_state.begin_upload(); let _ = store.requests().unbounded_send(BridgeRequest::AttachFile { session_id: store.session_id.clone(), path }); },
                                 Action::LongSession { entries } => {
                                     let template = store.entries.iter().find(|entry| entry.kind == BlockKind::User).cloned().expect("real input fixture");
                                     for index in 0..entries {
@@ -164,7 +164,7 @@ pub fn poll(
         json!({"id": store.session_id, "draft":store.composer.read(cx).value().to_string(),"entries":store.entries.len(),
             "snapshot_pending":store.snapshot_pending,"stream_open":matches!(store.stream, StreamState::Open),
             "outbox":store.outbox,
-            "images":store.images.len(),"attachments":store.attachments.len(),"attachment_pending":store.attachment_pending,
+            "images":store.images.len(),"attachments":store.attachments.len(),"attachment_pending":store.attachment_state.is_pending(),
             "error":store.operation_error})
     });
     let state = json!({"sequence":SEQUENCE.load(Ordering::Relaxed),"error":error,"current":current,"last_line":daemon.lines.last(),

@@ -6,8 +6,8 @@ use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPur
 use crate::loop_provider::push_user_message;
 use crate::ports::{BoxFuture, SessionSink};
 use crate::context_manager::{
-    assemble_messages_with_opaque, fold_tool_results, hook_context_messages, pressure_reminder,
-    pressure_threshold_pct, system_prompt_message,
+    assemble_messages_with_resources, collect_attachment_blob_hashes, fold_tool_results,
+    hook_context_messages, pressure_reminder, pressure_threshold_pct, system_prompt_message,
 };
 use crate::session_loop::SessionLoop;
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
@@ -76,8 +76,27 @@ impl SessionLoop {
                 return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
             }
         };
-        let mut messages =
-            assemble_messages_with_opaque(&self.session_id(), &snapshot, &opaque_map);
+        let attachment_hashes = collect_attachment_blob_hashes(&snapshot);
+        let attachment_texts = if attachment_hashes.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            match sink.load_blob_texts(attachment_hashes).await {
+                Ok(map) => map,
+                Err(error) => {
+                    log::error!(
+                        "[loop] {} attachment assembly failed: {error}",
+                        self.session_id()
+                    );
+                    return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
+                }
+            }
+        };
+        let mut messages = assemble_messages_with_resources(
+            &self.session_id(),
+            &snapshot,
+            &opaque_map,
+            &attachment_texts,
+        );
 
         let carried = self.last_context();
         if carried.is_some() {

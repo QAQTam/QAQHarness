@@ -89,10 +89,60 @@ pub(crate) fn hook_context_messages(contexts: &[String]) -> Vec<Message> {
         .collect()
         }
 
+pub(crate) const MAX_ATTACHMENT_CONTEXT_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_TURN_ATTACHMENTS_CONTEXT_BYTES: usize = 256 * 1024;
+
+pub(crate) fn collect_attachment_blob_hashes(snapshot: &SessionSnapshot) -> Vec<String> {
+    let mut hashes = Vec::new();
+    for block in &snapshot.tail_blocks {
+        if block.kind != BlockKind::User {
+            continue;
+        }
+        for attachment in &block.attachments {
+            if let ContentRef::Blob { hash, .. } = attachment {
+                hashes.push(hash.to_hex());
+            }
+        }
+    }
+    hashes
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> (&str, bool) {
+    if text.len() <= max_bytes {
+        return (text, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
+fn format_attachment_block(source: &str, text: &str, remaining_budget: usize) -> (String, usize) {
+    let cap = remaining_budget.min(MAX_ATTACHMENT_CONTEXT_BYTES);
+    let (slice, truncated) = truncate_utf8_bytes(text, cap);
+    let formatted = if truncated {
+        format!("<attachment source=\"{source}\" truncated=\"true\">\n{slice}\n... [truncated]\n</attachment>")
+    } else {
+        format!("<attachment source=\"{source}\">\n{slice}\n</attachment>")
+    };
+    (formatted, slice.len())
+}
+
+#[cfg(test)]
 pub(crate) fn assemble_messages_with_opaque(
     session_id: &str,
     snapshot: &SessionSnapshot,
     opaque_by_block: &HashMap<String, Vec<serde_json::Value>>,
+) -> Vec<Message> {
+    assemble_messages_with_resources(session_id, snapshot, opaque_by_block, &HashMap::new())
+}
+
+pub(crate) fn assemble_messages_with_resources(
+    session_id: &str,
+    snapshot: &SessionSnapshot,
+    opaque_by_block: &HashMap<String, Vec<serde_json::Value>>,
+    attachment_texts: &HashMap<String, String>,
 ) -> Vec<Message> {
 
     qaqh_tools::workspace::read_image::reset_images(session_id);
@@ -141,6 +191,73 @@ pub(crate) fn assemble_messages_with_opaque(
                                 session_id,
                                 image.hash
                             );
+                        }
+                    }
+                }
+                let mut remaining_attachment_budget = MAX_TURN_ATTACHMENTS_CONTEXT_BYTES;
+                for attachment in &block.attachments {
+                    if remaining_attachment_budget == 0 {
+                        content_blocks.push(ContentPart::Text {
+                            text: "<attachment truncated=\"true\">attachment budget exhausted</attachment>"
+                                .to_string(),
+                            provider_state: None,
+                        });
+                        break;
+                    }
+                    match attachment {
+                        ContentRef::Inline { text } => {
+                            let (formatted, consumed) = format_attachment_block(
+                                "inline",
+                                text,
+                                remaining_attachment_budget,
+                            );
+                            remaining_attachment_budget =
+                                remaining_attachment_budget.saturating_sub(consumed);
+                            content_blocks.push(ContentPart::Text {
+                                text: formatted,
+                                provider_state: None,
+                            });
+                        }
+                        ContentRef::Windowed {
+                            preview,
+                            total_bytes,
+                            ..
+                        } => {
+                            let source = format!("windowed:{total_bytes}B");
+                            let (formatted, consumed) = format_attachment_block(
+                                &source,
+                                preview,
+                                remaining_attachment_budget,
+                            );
+                            remaining_attachment_budget =
+                                remaining_attachment_budget.saturating_sub(consumed);
+                            content_blocks.push(ContentPart::Text {
+                                text: formatted,
+                                provider_state: None,
+                            });
+                        }
+                        ContentRef::Blob { hash, .. } => {
+                            let hex = hash.to_hex();
+                            if let Some(text) = attachment_texts.get(&hex) {
+                                let source = format!("blob:{}", &hex[..hex.len().min(12)]);
+                                let (formatted, consumed) = format_attachment_block(
+                                    &source,
+                                    text,
+                                    remaining_attachment_budget,
+                                );
+                                remaining_attachment_budget =
+                                    remaining_attachment_budget.saturating_sub(consumed);
+                                content_blocks.push(ContentPart::Text {
+                                    text: formatted,
+                                    provider_state: None,
+                                });
+                            } else {
+                                log::error!(
+                                    "[loop] {} input attachment {} reload failed (fail-closed skip)",
+                                    session_id,
+                                    hex
+                                );
+                            }
                         }
                     }
                 }
@@ -321,5 +438,89 @@ mod tests {
         assert_eq!(code, MISSING_HANDOFF_CODE);
         assert!(message.contains("handoff"), "判死文案必须点名 handoff 缺失: {message}");
         assert!(message.contains("90%"), "判死文案必须携带真实占用: {message}");
+    }
+
+    #[test]
+    fn user_attachments_are_injected_with_utf8_safe_truncation_and_budget() {
+        use qaqh_protocol::{BlockId, BlockView, ContentHash};
+
+        let hash = ContentHash::from_bytes([0xab; 32]);
+        let oversized = "你好世界".repeat(20_000);
+        let snapshot = SessionSnapshot {
+            session_id: qaqh_protocol::SessionId::new("s1").expect("session id"),
+            title: None,
+            workspace_id: None,
+            cwd: None,
+            archived: false,
+            settings_revision: 0,
+            model_selection: None,
+            activity: qaqh_protocol::ActivityState::Idle,
+            timeline_epoch: 0,
+            seq: 0,
+            turns: Vec::new(),
+            tail_blocks: vec![BlockView {
+                block_id: BlockId::new("blk-attach-1").expect("block id"),
+                turn_id: None,
+                ord: 1,
+                kind: BlockKind::User,
+                content: ContentRef::Inline {
+                    text: String::new(),
+                },
+                tool_call_id: None,
+                created_at_ms: 0,
+                actor: Some(qaqh_protocol::BlockActor::User),
+                purpose: Some(qaqh_protocol::InputPurpose::TriggerTurn),
+                model: None,
+                usage: None,
+                generated_ms: None,
+                images: Vec::new(),
+                attachments: vec![
+                    ContentRef::Blob {
+                        hash,
+                        len: oversized.len() as u64,
+                    },
+                    ContentRef::Inline {
+                        text: "inline-note".to_string(),
+                    },
+                ],
+                inter_agent: None,
+                subagent_terminal: None,
+            }],
+            tool_calls: Vec::new(),
+            pending_interactions: Vec::new(),
+            exec_sessions: Vec::new(),
+            subagents: Vec::new(),
+            goal: None,
+            pinned_compaction: None,
+            tool_mode: qaqh_protocol::ToolMode::Standard,
+            custom_tools: Vec::new(),
+            handoff_from: None,
+            created_at_ms: 0,
+            surfaces: Vec::new(),
+            backend: qaqh_protocol::MemberBackend::NativeSession,
+            acp_options: None,
+        };
+        let mut blobs = HashMap::new();
+        blobs.insert(hash.to_hex(), oversized);
+
+        let messages =
+            assemble_messages_with_resources("s1", &snapshot, &HashMap::new(), &blobs);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].parts.len(), 2);
+        match &messages[0].parts[0] {
+            ContentPart::Text { text, .. } => {
+                assert!(text.contains("source=\"blob:abababababab\""));
+                assert!(text.contains("truncated=\"true\""));
+                assert!(text.contains("你好世界"));
+            }
+            other => panic!("expected text part, got {other:?}"),
+        }
+        match &messages[0].parts[1] {
+            ContentPart::Text { text, .. } => {
+                assert!(text.contains("source=\"inline\""));
+                assert!(text.contains("inline-note"));
+            }
+            other => panic!("expected text part, got {other:?}"),
+        }
     }
 }

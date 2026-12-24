@@ -102,6 +102,7 @@ pub struct PreparedAttachment {
     pub hash: ContentHash,
     pub len: u64,
     pub mime: String,
+    pub display_name: Option<String>,
 }
 
 /// Shell 流生命周期（UI 终端坞标签）。

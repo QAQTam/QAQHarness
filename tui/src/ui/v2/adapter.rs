@@ -688,7 +688,7 @@ fn from_tool(tool: &ToolCard) -> ToolBlock {
             })
         });
 
-    ToolBlock {
+    let mut block = ToolBlock {
         name: tool.name.clone(),
         summary,
         todo: todo_block(&tool.name, tool.args_json.as_deref()),
@@ -713,7 +713,20 @@ fn from_tool(tool: &ToolCard) -> ToolBlock {
         truncated,
         line_stats,
         outcome: artifact_outcome(artifact),
+    };
+    // ADR-0087：运行中且 exec 支撑的卡收敛为**单行指针**——输出的唯一出口是
+    // 底部尾窗面板，卡内再画 progress/output 就是同一份输出两处渲染。终态卡
+    // 不受影响（上面各槽照常赋值）。
+    if state == ToolState::Running && tool.exec_session_id.is_some() {
+        block.output = None;
+        block.progress = None;
+        block.streams = None;
+        block.diff = None;
+        block.line_stats = None;
+        block.bytes = None;
+        block.todo = None;
     }
+    block
 }
 
 /// 结构化产出视图 → 卡片头部（文件路径 / shell 命令 / 检索词 / 其它标签）。
@@ -1139,6 +1152,7 @@ const fn tool_state(state: TimelineToolState) -> ToolState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::SessionEvent;
     use crate::app::timeline_model::TimelineModel;
     use crate::app::v3_fixtures as fx;
 
@@ -1171,6 +1185,110 @@ mod tests {
                 _ => None,
             })
             .expect("工具卡必须被渲染")
+    }
+
+    /// **用户消息单投影**：权威 User 块只经 `turn.user_text` 画一次「❯」行；
+    /// 若 User 块还落进 `round.blocks` 被投影成 Assistant 文本，同一段用户
+    /// 输入就会在消息区出现两条。反证：恢复 `upsert_block_view` 对 User 块
+    /// 的落盘（或 `Block::from_view` 放行 User），本测试变红。
+    #[test]
+    fn user_message_projects_exactly_once() {
+        let mut model = TimelineModel::default();
+        let cache = HashMap::new();
+        model.apply_event(&fx::turn_started("t1", 1), &cache);
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(fx::user_block("b0", "t1", 1, "跑一下测试")),
+            },
+            &cache,
+        );
+        model.apply_event(
+            &SessionEvent::TimelineAppended {
+                session_id: fx::session_id(),
+                block: Box::new(fx::answer_block("b1", "t1", 2, "好的")),
+            },
+            &cache,
+        );
+        let blocks = from_turns(&model.turns);
+        let user_lines = blocks
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::User { .. }))
+            .count();
+        assert_eq!(user_lines, 1, "用户行只能有一条");
+        let dupes = blocks
+            .iter()
+            .filter(|block| match &block.kind {
+                BlockKind::Assistant { text } => text == "跑一下测试",
+                _ => false,
+            })
+            .count();
+        assert_eq!(dupes, 0, "用户输入不得再以 Assistant 文本投影一次");
+    }
+
+    /// **运行中 exec 工具卡指针化**（ADR-0087）：运行中且 exec 支撑的卡收敛为
+    /// 单行指针（正文唯一出口是底部尾窗面板），终态卡照常渲染输出正文。
+    /// 反证：去掉 `from_tool` 的 live-exec 折叠分支，第一条断言变红。
+    #[test]
+    fn running_exec_card_collapses_to_pointer_line() {
+        let theme = crate::theme::Theme::resolve(
+            crate::theme::ThemeKind::QaqhNight,
+            crate::theme::ColorSupport::TrueColor,
+        );
+        let mut model = TimelineModel::default();
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![fx::turn_summary("t1", 1, None)];
+        snapshot.tail_blocks = vec![fx::tool_block("b1", "t1", 1, "c1")];
+        let mut running = fx::tool_view("c1", "t1", "bash", crate::protocol::ToolCallStatus::Running);
+        running.exec_session_id = Some(crate::protocol::ExecSessionId::new("e1").expect("exec id"));
+        running.description = Some("跑全量测试".into());
+        running.output = Some(crate::protocol::ContentRef::Inline {
+            text: "compiling foo\ncompiling bar".into(),
+        });
+        snapshot.tool_calls = vec![running];
+        model.replace_from_snapshot(&snapshot, &HashMap::new());
+
+        let blocks = from_turns(&model.turns);
+        let tool = blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Tool(tool) => Some(tool.as_ref()),
+                _ => None,
+            })
+            .expect("工具卡必须被渲染");
+        assert_eq!(tool.state, ToolState::Running);
+        let lines = super::super::transcript::render_block(blocks.first().unwrap(), 60, &theme);
+        assert_eq!(lines.len(), 1, "运行中 exec 卡必须收敛为单行指针");
+        let rendered = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<String>();
+        assert!(rendered.contains("跑全量测试"), "指针卡保留意图摘要");
+
+        // 终态回归：同一调用转成功后正文照常渲染（不得被折叠误伤）。
+        let mut model = TimelineModel::default();
+        let mut snapshot = fx::snapshot();
+        snapshot.turns = vec![fx::turn_summary("t1", 1, None)];
+        snapshot.tail_blocks = vec![fx::tool_block("b1", "t1", 1, "c1")];
+        let mut done = fx::tool_view("c1", "t1", "bash", crate::protocol::ToolCallStatus::Succeeded);
+        done.exec_session_id = Some(crate::protocol::ExecSessionId::new("e1").expect("exec id"));
+        done.description = Some("跑全量测试".into());
+        done.output = Some(crate::protocol::ContentRef::Inline {
+            text: "test result: ok".into(),
+        });
+        snapshot.tool_calls = vec![done];
+        model.replace_from_snapshot(&snapshot, &HashMap::new());
+        let blocks = from_turns(&model.turns);
+        let lines = super::super::transcript::render_block(blocks.first().unwrap(), 60, &theme);
+        assert!(
+            lines.len() > 1,
+            "终态卡必须保留输出正文，不受指针化影响"
+        );
     }
 
     /// **文件改动族**：路径与动词来自 `FileMutation.op`，行数来自权威增量。

@@ -16,6 +16,7 @@ pub mod mcp_form;
 pub mod mcp_panel;
 pub mod mcp_state;
 pub mod mcp_ui;
+pub mod model_probe_ui;
 pub mod plugins_ui;
 pub mod pages;
 pub mod pet_panel;

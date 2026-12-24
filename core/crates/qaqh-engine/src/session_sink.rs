@@ -46,6 +46,35 @@ impl SessionSink for SessionLoop {
         Box::pin(async move { owner.load_opaque_items().await })
     }
 
+    fn load_blob_texts(
+        &self,
+        hashes: Vec<String>,
+    ) -> BoxFuture<'_, Result<std::collections::HashMap<String, String>, DbError>> {
+        let owner = Arc::clone(&self.owner);
+        Box::pin(async move {
+            let mut out = std::collections::HashMap::with_capacity(hashes.len());
+            for hash in hashes {
+                if out.contains_key(&hash) {
+                    continue;
+                }
+                match owner.load_content_bytes(&hash).await? {
+                    Some(bytes) => match String::from_utf8(bytes) {
+                        Ok(text) => {
+                            out.insert(hash, text);
+                        }
+                        Err(error) => {
+                            log::error!("[loop] attachment blob {hash} is not valid UTF-8: {error}");
+                        }
+                    },
+                    None => {
+                        log::error!("[loop] attachment blob {hash} missing from session store");
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn seal_response(
         &self,
         turn: &TurnId,

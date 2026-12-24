@@ -348,9 +348,12 @@ pub fn launch(tray_enabled: bool) {
     app.run(move |cx: &mut App| {
         cx.set_app_identity("io.github.QAQTam.QAQHarness", "QAQHarness");
         // 顺序:settings 先于 theme(theme::init 读设置的主题模式);
-        // gpui_kit::init 建组件库全局(Theme/输入法/弹出层),theme::init 随后映射品牌色。
+        // gpui_kit::init 建组件库全局(Theme/输入法/弹出层),随后显式切 zh-CN
+        // (gpui-component 默认 fallback 为 en 且不自动读取系统 locale,语言包无裸 "zh" 键),
+        // theme::init 再映射品牌色。
         qaqh_gpui_kit::settings::init(cx);
         gpui_kit::init(cx);
+        gpui_kit::component::set_locale("zh-CN");
         qaqh_gpui_kit::theme::init(cx);
 
         let main_window: MainWindowSlot = Rc::new(RefCell::new(MainWindowState::Empty));

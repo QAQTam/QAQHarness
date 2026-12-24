@@ -11,6 +11,7 @@ pub(crate) mod anim;
 pub mod browser;
 mod composer_ops;
 pub(crate) mod conversation_transcript;
+pub(crate) mod exec_panel;
 pub(crate) mod export;
 mod interaction;
 pub(crate) mod keymap;
@@ -1760,6 +1761,7 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                     // 快照/增量不是 roster 权威，但它是「子会话已存在、应该在
                     // TeamOverview/tool-card 追赶上来之前先 attach」的可靠早期信号。
                     self.ensure_subagent_tracked(&session_id, &child);
+                    self.apply_child_residency_hint(&child, subagent.residency);
                     self.fetch_team(session_id.clone());
                 }
             }
@@ -1773,9 +1775,30 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                     self.redraw_requested = true;
                 }
             }
-            // ── 执行会话（spec §6）：TUI v1 只记账不渲染专用面板 ──
-            SessionEvent::ExecSessionUpdated { .. } | SessionEvent::ExecOutputDelta { .. } => {
-                log::debug!("exec session event for {session_id}");
+            // ── 执行会话（ADR-0087 阶段一）：快照/增量喂底部尾窗面板 ──
+            SessionEvent::ExecSessionUpdated { exec, .. } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.exec_panel.upsert_snapshot(exec);
+                }
+                self.redraw_requested = true;
+            }
+            SessionEvent::ExecOutputDelta {
+                exec_session_id,
+                start_offset,
+                end_offset,
+                text,
+                spilled,
+                ..
+            } => {
+                if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    sess.exec_panel.append_delta(
+                        exec_session_id.as_str(),
+                        *start_offset,
+                        *end_offset,
+                        text.as_str(),
+                        *spilled,
+                    );
+                }
                 self.redraw_requested = true;
             }
             // ── 硬截断（ADR-0015 前的 timeline 回滚）──
@@ -2082,7 +2105,6 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                 let first_load = !sess.ready;
                 let was_follow = sess.scroll.follow;
                 conversation_transcript::apply_snapshot(sess, &snapshot);
-                sess.pending_input_text.clear();
                 // 吸顶 pin 兑现：快照里已经有对应回合的 user 文本时立即绑定。
                 if let Some(text) = &sess.pending_user_pin
                     && let Some(turn) = sess

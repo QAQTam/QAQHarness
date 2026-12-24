@@ -3,7 +3,7 @@
 以下全部在某 Arch Linux + KDE + systemd user daemon 宿主上端到端验证
 （2026-11-26）。形态可移植，路径需按实际宿主改写。
 
-## `~/.config/qaqh/config.toml` 成品示例
+## `~/.qaqh/config.toml` 成品示例
 
 ```toml
 [exec]

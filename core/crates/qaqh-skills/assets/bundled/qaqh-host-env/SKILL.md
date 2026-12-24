@@ -20,7 +20,7 @@ metadata:
    （`PATH/HOME/LANG/LC_ALL/TERM/USER/LOGNAME/TMPDIR/PATHEXT` 等系统级键），
    再强制注入防挂死变量（`PAGER/GIT_PAGER/GH_PAGER=cat`、`GIT_TERMINAL_PROMPT=0`）。
    白名单外的 daemon 变量到不了子进程——这是防凭据泄漏的设计，勿绕过。
-3. **`[exec.env]` 覆盖层**：`~/.config/qaqh/config.toml` 的用户授权注入面，
+3. **`[exec.env]` 覆盖层**：`~/.qaqh/config.toml` 的用户授权注入面，
    正式修复走这里。
 
 自查命令：`env | cut -d= -f1 | sort`（我在拿什么）；
@@ -43,7 +43,7 @@ PATH = "/home/<user>/.mytool/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin"
   **无 `$HOME`/`$PATH` 展开**，同名键（尤其 PATH）是整体替换，必须写完整值。
 - 组装次序：白名单 < overlay < 工具显式 env 参数 < harness 强制注入。
   沙箱例外：scratch 重指的 `HOME/TMP/TEMP` 压过 overlay（沙箱权威）。
-- 改的是宿主级 `~/.config/qaqh/config.toml`，不是仓库文件。
+- 改的是宿主级 `~/.qaqh/config.toml`，不是仓库文件。
 
 注入后验证模板：`sleep 2.5` → 新 exec 里 `which <tool> && <tool> --version`。
 

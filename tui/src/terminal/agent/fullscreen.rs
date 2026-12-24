@@ -185,7 +185,7 @@ pub(super) fn draw_fullscreen_agent_inner(
     let rendered = render_fullscreen_agent(app, area.width, area.height, theme, view, rail > 0);
     frame.render_widget(Paragraph::new(rendered.lines), area);
     if let Some((rel_y, ref dock)) = rendered.a2ui_dock {
-        let (_, bottom_rect) = fullscreen_layout(app, area, theme, view);
+        let (_, bottom_rect, _) = fullscreen_layout(app, area, theme, view);
         chrome::register_a2ui_hits(hit_map, area, bottom_rect.y.saturating_add(rel_y), dock);
     }
     // 子代理预览条：点它 = `Ctrl+↑`（进入 / 循环子代理视图）。几何来自渲染器
@@ -240,7 +240,7 @@ pub(super) fn draw_fullscreen_agent_inner(
         ));
     }
 
-    let (body, _) = fullscreen_layout(app, area, theme, view);
+    let (body, _, _) = fullscreen_layout(app, area, theme, view);
     if !body.is_empty()
         && let Some(session) = app.active_session()
     {
@@ -508,7 +508,7 @@ fn render_fullscreen_agent(
     let area = Rect::new(0, 0, width, height.max(1));
     // 面板要占位，所以数据源必须在算布局之前刷新。
     view.sync_todo(app);
-    let (body_area, bottom_area) = fullscreen_layout(app, area, theme, view);
+    let (body_area, bottom_area, exec_panel_area) = fullscreen_layout(app, area, theme, view);
     view.body_area = body_area;
     view.body_height = body_area.height;
     // 右侧固定留一列给滚动条，避免内容宽度在“出现/消失滚动条”时抖动。
@@ -532,6 +532,18 @@ fn render_fullscreen_agent(
         lines.push(Line::default());
     }
     lines.truncate(usize::from(body_area.height));
+    // ADR-0087：尾窗面板行恰好填满 body 与 composer 之间让出的 gap——
+    // 面板占位后该 gap 归零，行序为 正文 → 面板 → chrome。
+    if let Some(panel_rect) = exec_panel_area
+        && let Some(entry) = app.active_session().and_then(|s| s.exec_panel.active())
+    {
+        lines.extend(exec_panel_lines(
+            entry,
+            body_area.width as usize,
+            panel_rect.height as usize,
+            theme,
+        ));
+    }
 
     let bottom = render_fullscreen_chrome(app, width, bottom_area.height, theme, view);
     // 预览条的行号是**块内相对**的，换算时包含历史区与固定留白。
@@ -571,9 +583,9 @@ fn fullscreen_layout(
     area: Rect,
     theme: &Theme,
     view: &FullscreenView,
-) -> (Rect, Rect) {
+) -> (Rect, Rect, Option<Rect>) {
     if area.height == 0 {
-        return (area, Rect::new(area.x, area.y, area.width, 0));
+        return (area, Rect::new(area.x, area.y, area.width, 0), None);
     }
 
     let reserve_body = u16::from(area.height > 1);
@@ -592,15 +604,34 @@ fn fullscreen_layout(
         .saturating_sub(bottom_height)
         .saturating_sub(gap);
 
-    (
-        Rect::new(area.x, area.y, area.width, body_height),
-        Rect::new(
-            area.x,
-            area.y.saturating_add(body_height).saturating_add(gap),
-            area.width,
-            bottom_height,
-        ),
-    )
+    // ADR-0087：运行中 exec 的尾窗面板从正文底部划出（几何单点，滚动钳制/
+    // 命中登记/composer 光标全部以收缩后的 body 为准）。
+    let panel_height = app
+        .active_session()
+        .filter(|session| session.exec_panel.is_running())
+        .map(|_| exec_panel_height(body_height))
+        .unwrap_or(0);
+    let body_rect = Rect::new(area.x, area.y, area.width, body_height);
+    let bottom_rect = Rect::new(
+        area.x,
+        area.y.saturating_add(body_height).saturating_add(gap),
+        area.width,
+        bottom_height,
+    );
+    if panel_height == 0 {
+        return (body_rect, bottom_rect, None);
+    }
+    let body = Rect {
+        height: body_height - panel_height,
+        ..body_rect
+    };
+    let panel = Rect::new(
+        area.x,
+        body.bottom(),
+        area.width,
+        panel_height,
+    );
+    (body, bottom_rect, Some(panel))
 }
 
 fn fullscreen_chrome_layout(
@@ -1592,3 +1623,158 @@ fn centered_spans_line(text: &str, width: usize, spans: Vec<Span<'static>>) -> L
     Line::from(all)
 }
 
+
+// ───────────── 运行中 exec 尾窗面板（ADR-0087 阶段一）─────────────
+
+/// 面板高度规则：正文区 ≥10 行才划面板，高度 = clamp(正文/5, 4..=10)。
+fn exec_panel_height(body_height: u16) -> u16 {
+    if body_height < 10 {
+        return 0;
+    }
+    (body_height / 5).clamp(4, 10)
+}
+
+/// 尾窗面板行装配：头部（live 标记 + 命令 + gap/泄洪/截断标注）+ 跟随尾窗。
+/// 输出经 ANSI 剥离（exec 原始字节可能带 VT 序列）。
+fn exec_panel_lines(
+    entry: &crate::app::exec_panel::ExecPanelEntry,
+    width: usize,
+    height: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if height == 0 {
+        return Vec::new();
+    }
+    let mut header = vec![
+        Span::styled(
+            theme.glyph.running.to_string(),
+            Style::new().fg(theme.accent.running),
+        ),
+        Span::styled(" exec · ", Style::new().fg(theme.accent.system)),
+        Span::styled(entry.command.clone(), Style::new().fg(theme.semantic.command)),
+    ];
+    if entry.gap {
+        header.push(Span::styled(" 断流", Style::new().fg(theme.accent.error)));
+    }
+    if entry.spilled {
+        header.push(Span::styled(
+            " 泄洪",
+            Style::new().fg(theme.semantic.warning),
+        ));
+    }
+    if entry.truncated {
+        header.push(Span::styled(
+            format!(" {}", theme.glyph.truncated),
+            Style::new().fg(theme.accent.system),
+        ));
+    }
+    let mut lines = vec![Line::from(header)];
+    // 跟随尾窗：只留最后 body_rows 行；超宽行裁尾（终端列预算内不换行）。
+    let tail = crate::app::timeline_model::strip_ansi_escapes(&entry.tail);
+    let all: Vec<&str> = tail.lines().collect();
+    let body_rows = height.saturating_sub(1);
+    let skip = all.len().saturating_sub(body_rows);
+    for row in &all[skip..] {
+        let mut text = (*row).to_string();
+        if text.chars().count() > width {
+            text = text.chars().take(width).collect();
+        }
+        lines.push(Line::from(Span::raw(text)));
+    }
+    while lines.len() < height {
+        lines.push(Line::default());
+    }
+    lines.truncate(height);
+    lines
+}
+
+#[cfg(test)]
+mod exec_panel_tests {
+    use super::*;
+    use crate::app::session::SessionState;
+    use crate::theme::{ColorSupport, ThemeKind};
+
+    fn theme() -> Theme {
+        Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor)
+    }
+
+    fn text_of(lines: &[Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn app_with_exec_session(running: bool) -> App {
+        let (mut app, _rx) = App::new_for_test();
+        app.tabs.push("s1".into());
+        app.sessions
+            .insert("s1".into(), SessionState::new("s1".into()));
+        if running {
+            if let Some(session) = app.sessions.get_mut("s1") {
+                session
+                    .exec_panel
+                    .append_delta("e1", 0, 6, "hello\n", false);
+            }
+        }
+        app
+    }
+
+    /// **高度规则**：正文 ≥10 行才划面板；比例 clamp 在 4..=10。
+    #[test]
+    fn exec_panel_height_follows_ratio_with_bounds() {
+        assert_eq!(exec_panel_height(30), 6);
+        assert_eq!(exec_panel_height(100), 10);
+        assert_eq!(exec_panel_height(20), 4);
+        assert_eq!(exec_panel_height(9), 0, "正文不足 10 行不划面板");
+    }
+
+    /// **布局单点分割**：有运行中 exec → body 底部划出面板、bottom 位置不动；
+    /// 无运行中 exec → 几何与旧布局完全一致（零回归面）。
+    #[test]
+    fn layout_splits_only_while_exec_running() {
+        let area = Rect::new(0, 0, 80, 40);
+        let theme = theme();
+
+        let (plain_body, plain_bottom, plain_panel) =
+            fullscreen_layout(&app_with_exec_session(false), area, &theme, &FullscreenView::default());
+        assert!(plain_panel.is_none(), "无运行中 exec 不得划面板");
+
+        let (body, bottom, panel) =
+            fullscreen_layout(&app_with_exec_session(true), area, &theme, &FullscreenView::default());
+        let panel = panel.expect("运行中 exec 必须划面板");
+        assert_eq!(body.width, plain_body.width);
+        assert!(body.height < plain_body.height, "正文让出面板行数");
+        assert_eq!(bottom, plain_bottom, "composer 区几何不动");
+        assert_eq!(panel.height, exec_panel_height(plain_body.height));
+        assert_eq!(panel.y, plain_body.bottom().saturating_sub(panel.height));
+        assert_eq!(body.bottom(), panel.y, "面板紧贴正文底部");
+    }
+
+    /// **面板内容**：头部带命令与标注，正文是尾窗的**最后**几行（跟随），
+    /// ANSI 序列剥离，行数恰好填满面板高度。
+    #[test]
+    fn exec_panel_lines_render_header_and_tail_follow() {
+        let mut entry = crate::app::exec_panel::ExecPanelEntry::default();
+        entry.command = "cargo test".into();
+        entry.tail = "\x1b[31mred\x1b[0m\nline2\nline3\nline4\nline5".into();
+        entry.gap = true;
+        entry.spilled = true;
+
+        let lines = exec_panel_lines(&entry, 40, 4, &theme());
+        assert_eq!(lines.len(), 4, "头部 + 3 行尾窗");
+        let rendered = text_of(&lines);
+        assert!(rendered.contains("cargo test"), "头部必须有命令");
+        assert!(rendered.contains("断流"), "gap 必须显式标注");
+        assert!(rendered.contains("泄洪"), "泄洪必须显式标注");
+        assert!(!rendered.contains('\x1b'), "ANSI 必须剥离");
+        let body = rendered.split('\n').skip(1).collect::<Vec<_>>().join("\n");
+        assert_eq!(body, "line3\nline4\nline5", "跟随尾窗只留最后 N 行");
+    }
+}

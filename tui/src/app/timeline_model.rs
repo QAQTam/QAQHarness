@@ -5,7 +5,7 @@
 //! 单调送达（`qaqh-client` 保证尾追顺序），但 reducer 本身必须对重复应用幂等
 //! ——undo 后的重取、断点续传的回放都可能造成重复条目。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use crate::app::transcript_view::{
     TimelineBlockKind, TimelineBlockState, TimelineFailure, TimelineTool, TimelineToolState,
@@ -19,7 +19,7 @@ use crate::protocol::{
 const MAX_PROGRESS_LEN: usize = 8192;
 const PROGRESS_TAIL_KEEP: usize = 6144;
 
-fn retain_utf8_tail(value: &mut String, max_bytes: usize) -> bool {
+pub(crate) fn retain_utf8_tail(value: &mut String, max_bytes: usize) -> bool {
     if value.len() <= max_bytes {
         return false;
     }
@@ -209,6 +209,8 @@ pub struct ToolCard {
     pub view: Option<ToolArtifactView>,
     /// 顶层退出码（`ToolArtifactView::ExecOutput` 携带）。
     pub exit_code: Option<i32>,
+    /// 支撑本调用的 exec 会话（bash 家族）；ADR-0087 指针化判据。
+    pub exec_session_id: Option<String>,
     /// 调用完成墙钟（epoch ms，runtime 终态发射时盖戳）；缺席不画。
     pub completed_at_ms: Option<u64>,
     /// 参数流式行数估算；None = 无（未接线 / 已终态 / 历史快照）。
@@ -250,6 +252,7 @@ impl From<TimelineTool> for ToolCard {
             permission: t.permission,
             view: t.view,
             exit_code: t.exit_code,
+            exec_session_id: t.exec_session_id,
             completed_at_ms: t.completed_at_ms,
             stream_estimate: None,
         }
@@ -442,11 +445,6 @@ pub struct TimelineModel {
     pub compaction_marks: Vec<CompactionMark>,
     /// 正在进行的压缩（瞬态，见 [`InFlightCompact`]）；`None` = 没有在压。
     pub in_flight_compact: Option<InFlightCompact>,
-    /// 信封墙钟比 timeline 条目先到时暂存（回合尚未物化）。
-    ///
-    /// 只存尚未被 `TurnOpened` 兑现的那几个；兑现即移除。快照替换时清空——
-    /// 快照是权威全量，任何「等待回填」的暂存都不该跨代存活。
-    pending_turn_ms: BTreeMap<String, u64>,
 }
 
 impl TimelineModel {
@@ -732,10 +730,15 @@ impl TimelineModel {
         };
         let text = content_text(&block.content, cache);
         if block.kind == BlockKind::User {
+            // 用户输入的单源是 `turn.user_text`（吸顶 pin / 导出 / 「❯」行都读它）；
+            // 不落 `round.blocks`，否则投影层会把它再画成一条 Assistant 文本
+            // （消息区出现两条同样的用户消息）。
             let turn = &mut self.turns[turn_index];
             if !text.is_empty() {
                 turn.user_text = text.clone();
             }
+            self.bump();
+            return ApplyOutcome::Applied;
         }
         // 从**其它**回合摘掉同名块（`TimelineAppended` 可能迟于流式增量到达，块先
         // 落在上一回合的临时锚上）。
@@ -1066,7 +1069,6 @@ impl TimelineModel {
         self.turns.sort_by_key(|turn| turn.turn_index.unwrap_or(u64::MAX));
         self.has_more = snapshot.turns.len() as u32 >= SESSION_TURN_WINDOW;
         self.total_turns = self.total_turns.max(self.turns.len() + self.dropped_turns);
-        self.pending_turn_ms.clear();
         self.rebaseline_epoch = self.rebaseline_epoch.saturating_add(1);
         self.bump();
     }
@@ -1081,6 +1083,10 @@ impl TimelineModel {
         let marker = format!("[正文待取回 {head}");
         let mut changed = false;
         for turn in &mut self.turns {
+            if turn.user_text.starts_with(&marker) && turn.user_text != text {
+                turn.user_text = text.to_owned();
+                changed = true;
+            }
             for round in &mut turn.rounds {
                 for block in &mut round.blocks {
                     if block.text.starts_with(&marker) && block.text != text {
@@ -1132,11 +1138,18 @@ impl TimelineModel {
             }
             let blocks = blocks_by_turn.remove(&turn_id).unwrap_or_default();
             let started_at_ms = blocks.first().map(|block| block.created_at_ms);
+            // 用户输入单源是 `user_text`；历史页同样从 User 块回填（块本身不落
+            // `round.blocks`，否则消息区会重复一条）。
+            let user_text = blocks
+                .iter()
+                .find(|block| block.kind == BlockKind::User)
+                .map(|block| content_text(&block.content, cache))
+                .unwrap_or_default();
             merged.push(Turn {
                 turn_id,
                 turn_index: None,
                 started_at_ms,
-                user_text: String::new(),
+                user_text,
                 // 历史页里的回合一律按已封口呈现；权威终态随下一次快照/事件到来。
                 state: TimelineTurnState::Completed,
                 failure: None,
@@ -1325,6 +1338,7 @@ fn empty_tool_card() -> ToolCard {
         failure: None,
         permission: None,
         exit_code: None,
+        exec_session_id: None,
         completed_at_ms: None,
         stream_estimate: None,
         view: None,
@@ -1412,6 +1426,10 @@ fn tool_from_view(
         failure: call.failure.as_ref().map(TimelineFailure::from),
         permission: None,
         exit_code,
+        exec_session_id: call
+            .exec_session_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
         completed_at_ms: call.finished_at_ms,
         view,
     }
@@ -1442,6 +1460,11 @@ impl Block {
         tools: &[ToolCallView],
         cache: &HashMap<String, String>,
     ) -> Option<Self> {
+        if block.kind == BlockKind::User {
+            // 用户输入权威在 `turn.user_text`（`Turn::from_snapshot` 已回填），
+            // 不进块列表——进去了就会以 Assistant 文本重复投影。
+            return None;
+        }
         let kind = block_kind(block.kind)?;
         let block_id = model_block_id(block)?;
         let text = content_text(&block.content, cache);

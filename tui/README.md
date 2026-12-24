@@ -31,7 +31,7 @@ cargo build --release --locked
 ./target/release/qaqh-tui resume
 ```
 
-环境变量：`QAQH_DATA_DIR`（数据目录覆盖，默认 `%USERPROFILE%\.qaqh` 或 `$XDG_CONFIG_HOME/qaqh`）、
+环境变量：`QAQH_DATA_DIR`（数据目录覆盖，默认 `~/.qaqh`）、
 `QAQH_CHANNEL`（频道覆盖，debug 默认 `dev`，release 默认 `stable`）、
 `QAQH_THEME`（`night` / `day` / `terminal` / `auto`）、
 `QAQH_TUI_LOG`（诊断日志落盘路径，见下「排障」）。
@@ -65,8 +65,7 @@ TUI 自身默认不落日志。设了 `QAQH_TUI_LOG=<path>` 后才安装一个�
 
 配置由 **TUI 独立管理**，与 daemon 的配置、远端连接目标无关：
 
-- Linux/macOS：`${XDG_CONFIG_HOME:-$HOME/.config}/qaqh-tui/config.toml`
-- Windows：`%APPDATA%\qaqh-tui\config.toml`
+- 全平台：`${QAQH_DATA_DIR:-~/.qaqh}/tui/config.toml`
 
 ```toml
 performance_mode = true

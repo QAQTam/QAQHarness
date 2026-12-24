@@ -1323,6 +1323,8 @@ pub fn render(
     let running = store.activity == ActivityState::Running;
     let blocked = (!running).then(|| store.send_block_reason()).flatten();
     let entity = cx.entity().downgrade();
+    let entity_paste = entity.clone();
+    let drop_accent = t.accent;
 
     // 素材行:图片缩略(角标 ×)+ 文本引用 chip(尾部 ×)。
     let strip = (!store.images.is_empty() || !store.attachments.is_empty()).then(|| {
@@ -1340,56 +1342,50 @@ pub fn render(
                     .attachments
                     .iter()
                     .enumerate()
-                    .map(|(index, reference)| file_chip(cx, index, reference, t)),
+                    .map(|(index, reference)| {
+                        file_chip(
+                            cx,
+                            index,
+                            crate::attachments::file_chip_label(store, reference),
+                            t,
+                        )
+                    }),
             )
     });
 
     // 工具行:左 = 附件入口 + 发送回执态;右 = 可视化 Popover 选择器 + 主发送/停止圆钮。
     let mut toolbar = div().flex().items_center().gap_1p5().px_1().pt_0p5();
-    if store.attachment_pending {
-        toolbar = toolbar.child(status_icon(IconName::LoaderCircle, t.accent));
-    } else {
-        toolbar = toolbar.child(icon_button(
-            cx,
-            "composer-attach",
-            IconName::Plus,
-            t.dim,
-            "添加图片或文本附件",
-            cx.listener(|store, _, _, cx| {
-                if store.attachment_pending {
-                    return;
+    toolbar = toolbar.child(icon_button(
+        cx,
+        "composer-attach",
+        IconName::Plus,
+        t.dim,
+        "添加图片或 UTF-8 文本附件（支持多选、拖入与粘贴）",
+        cx.listener(|_store, _, _, cx| {
+            let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some("选择图片或 UTF-8 文本（最大 4 MiB）".into()),
+            });
+            cx.spawn(async move |entity, cx| {
+                if let Ok(Ok(Some(paths))) = picker.await
+                    && !paths.is_empty()
+                {
+                    let _ = entity.update(cx, |store, cx| {
+                        for path in paths {
+                            crate::attachments::enqueue_file_upload(store, path);
+                        }
+                        cx.notify();
+                    });
                 }
-                let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some("选择图片或 UTF-8 文本（最大 4 MiB）".into()),
-                });
-                cx.spawn(async move |entity, cx| {
-                    if let Ok(Ok(Some(paths))) = picker.await
-                        && let Some(path) = paths.into_iter().next()
-                    {
-                        let _ = entity.update(cx, |store, cx| {
-                            store.attachment_pending = true;
-                            if store
-                                .requests()
-                                .unbounded_send(qaqh_gpui_wire::bridge::BridgeRequest::AttachFile {
-                                    session_id: store.session_id.clone(),
-                                    path,
-                                })
-                                .is_err()
-                            {
-                                store.attachment_pending = false;
-                                store.operation_error = Some("连接已关闭".into());
-                            }
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            }),
-            t,
-        ));
+            })
+            .detach();
+        }),
+        t,
+    ));
+    if store.attachment_state.is_pending() {
+        toolbar = toolbar.child(status_icon(IconName::LoaderCircle, t.accent));
     }
     if let Some(outbox) = &store.outbox {
         match outbox.state {
@@ -1524,6 +1520,16 @@ pub fn render(
                     t.border_subtle
                 })
                 .shadow(shadow_composer(t, running))
+                .drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
+                    style
+                        .border_color(drop_accent)
+                        .bg(soft(drop_accent, 0.05))
+                })
+                .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
+                    |store, paths: &gpui_kit::ExternalPaths, window, cx| {
+                        crate::attachments::handle_external_paths(store, &paths.0, window, cx);
+                    },
+                ))
                 .child(
                     div()
                         .px_2p5()
@@ -1531,7 +1537,20 @@ pub fn render(
                         .pb_1p5()
                         .flex()
                         .flex_col()
-                        .child(Textarea::new(&store.composer).appearance(false).bordered(false))
+                        .child(
+                            Textarea::new(&store.composer)
+                                .appearance(false)
+                                .bordered(false)
+                                .on_paste(move |item, window, cx| {
+                                    entity_paste
+                                        .update(cx, |store, cx| {
+                                            crate::attachments::handle_paste(
+                                                store, item, window, cx,
+                                            )
+                                        })
+                                        .unwrap_or(false)
+                                }),
+                        )
                         .children(strip)
                         .child(toolbar),
                 )
@@ -1546,9 +1565,19 @@ fn image_chip(
     bytes: Option<std::sync::Arc<[u8]>>,
     t: &Palette,
 ) -> AnyElement {
+    let preview_ref = image.clone();
     div()
         .relative()
-        .child(qaqh_gpui_render::media::thumb(image, bytes))
+        .child(
+            div()
+                .id(SharedString::from(format!("composer-image-open-{index}")))
+                .cursor_pointer()
+                .on_click(cx.listener(move |store, _, _, cx| {
+                    store.attachment_state.open_lightbox(preview_ref.clone());
+                    cx.notify();
+                }))
+                .child(qaqh_gpui_render::media::thumb(image, bytes)),
+        )
         .child(
             div()
                 .id(SharedString::from(format!("composer-image-remove-{index}")))
@@ -1575,7 +1604,7 @@ fn image_chip(
 fn file_chip(
     cx: &mut Context<SessionStore>,
     index: usize,
-    reference: &qaqh_protocol::ContentRef,
+    label: String,
     t: &Palette,
 ) -> AnyElement {
     div()
@@ -1595,21 +1624,8 @@ fn file_chip(
                 .text_color(t.dim)
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .max_w(px(120.))
-                .child(SharedString::from(
-                    match reference {
-                        qaqh_protocol::ContentRef::Inline { text } => text
-                            .chars()
-                            .take(14)
-                            .collect::<String>(),
-                        qaqh_protocol::ContentRef::Windowed {
-                            total_bytes, ..
-                        } => format!("尾窗 {total_bytes} B"),
-                        qaqh_protocol::ContentRef::Blob { hash, len } => {
-                            format!("{}… {len} B", &hash.to_hex()[..10])
-                        }
-                    },
-                )),
+                .max_w(px(180.))
+                .child(SharedString::from(label)),
         )
         .child(
             div()
