@@ -294,7 +294,7 @@ impl MarkdownPlugin for LinkIconPlugin {
         &self,
         node: &MarkdownNode,
         context: &InlineRenderContext,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
         let data = node.data::<LinkIconData>()?.clone();
@@ -302,51 +302,38 @@ impl MarkdownPlugin for LinkIconPlugin {
         let id_offset = node.source_range().map_or(0, |r| r.start);
         if let LinkTarget::GitHub(gh_ref) = data.target {
             return Some(crate::github::render_github_pill(
-                gh_ref,
-                data.label,
-                id_offset,
-                context,
-                self.session.clone(),
-                &t,
-                cx,
+                gh_ref, data.label, id_offset, context, self.session.clone(), &t, window, cx,
             ));
         }
 
         let ((lead_icon, lead_role), trail) = link_icons(&data.target);
         let is_web = matches!(data.target, LinkTarget::Web(_));
-
-        let label_view = if data.is_code {
-            div()
-                .px(px(4.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(t.code_bg)
-                .border_1()
-                .border_color(t.border_subtle)
-                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                .text_color(t.code_fg)
-                .child(SharedString::from(data.label))
-                .into_any_element()
+        let (label_view, baseline) = if data.is_code {
+            let mono = qaqh_gpui_kit::fonts::mono_font_family();
+            let font_size = context.font_size() * crate::inline_pill::INLINE_CODE_FONT_SCALE;
+            let metrics =
+                crate::inline_pill::measure(&data.label, font_size, Some(mono.clone()), context, window);
+            let el = div()
+                .px(px(4.)).py(px(1.)).rounded(px(4.))
+                .bg(t.code_bg).border_1().border_color(t.border_subtle)
+                .font_family(mono).text_size(metrics.font_size).line_height(metrics.glyph_height())
+                .text_color(t.code_fg).child(SharedString::from(data.label))
+                .into_any_element();
+            (el, Some(metrics.baseline_with_sibling_icon(px(2.), px(13.))))
         } else {
-            div()
+            let el = div()
+                .text_size(context.font_size()).line_height(context.line_height())
                 .text_color(if is_web { t.syn_function } else { t.text })
-                .underline()
-                .child(SharedString::from(data.label))
-                .into_any_element()
+                .underline().child(SharedString::from(data.label))
+                .into_any_element();
+            (el, None)
         };
 
         let target = data.target;
         let session = self.session.clone();
         let mut row = div()
-            .id(("md-link-icon", id_offset))
-            .px(px(2.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(3.))
-            .text_size(context.font_size())
-            .line_height(context.line_height())
-            .cursor_pointer()
+            .id(("md-link-icon", id_offset)).px(px(2.)).rounded(px(4.))
+            .flex().items_center().gap(px(3.)).cursor_pointer()
             .hover(|style| style.bg(t.hover))
             .on_click(move |_, _, cx| match &target {
                 LinkTarget::Web(url) => cx.open_url(url),
@@ -362,14 +349,13 @@ impl MarkdownPlugin for LinkIconPlugin {
             .child(label_view);
 
         if let Some((trail_icon, trail_role)) = trail {
-            row = row.child(
-                Icon::new(trail_icon)
-                    .with_size(Size::XSmall)
-                    .text_color(trail_role.color(&t)),
-            );
+            row = row.child(Icon::new(trail_icon).with_size(Size::XSmall).text_color(trail_role.color(&t)));
         }
-
-        Some(InlineElement::new(row))
+        let inline = InlineElement::new(row);
+        Some(match baseline {
+            Some(b) => inline.with_baseline(b),
+            None => inline,
+        })
     }
 }
 

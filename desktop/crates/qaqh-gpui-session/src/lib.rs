@@ -23,6 +23,7 @@ pub mod github;
 pub mod goal;
 pub mod handoff;
 pub mod handoff_facts;
+pub(crate) mod inline_pill;
 pub mod inline_todo;
 pub mod markdown;
 pub(crate) mod markdown_stream;

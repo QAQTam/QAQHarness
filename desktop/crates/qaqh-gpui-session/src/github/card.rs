@@ -9,7 +9,7 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, Div, FontWeight, Hsla, SharedString,
-    Stateful, WeakEntity, div, px,
+    Stateful, WeakEntity, Window, div, px,
 };
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_POPOVER, shadow_popover, soft};
 use qaqh_gpui_kit::motion::effective_motion;
@@ -115,6 +115,7 @@ pub fn render_github_pill(
     context: &InlineRenderContext,
     session: WeakEntity<SessionStore>,
     t: &Palette,
+    window: &Window,
     cx: &App,
 ) -> InlineElement {
     let (ready_data, is_loading) = snapshot(cx, &gh_ref);
@@ -150,6 +151,8 @@ pub fn render_github_pill(
 
     let gh_for_hover = gh_ref.clone();
     let url_for_click = gh_ref.url.clone();
+    let metrics = crate::inline_pill::measure(&label, context.font_size(), None, context, window);
+    let baseline = metrics.baseline_with_inner_icon(px(2.), window.rem_size() * 0.75);
     let pill = div()
         .id(("md-gh-pill", id_offset ^ gh_ref.numeric_hint()))
         .px(px(5.))
@@ -161,8 +164,8 @@ pub fn render_github_pill(
         .flex()
         .items_center()
         .gap(px(4.))
-        .text_size(context.font_size())
-        .line_height(context.line_height())
+        .text_size(metrics.font_size)
+        .line_height(metrics.glyph_height())
         .cursor_pointer()
         .hover(|style| style.bg(t.hover))
         .on_hover(move |hovered, _window, cx| {
@@ -187,7 +190,7 @@ pub fn render_github_pill(
             card.content(move |_, _, cx| render_hover_card(&data, cx))
         });
 
-    InlineElement::new(hover_card)
+    InlineElement::new(hover_card).with_baseline(baseline)
 }
 
 fn spin_icon(id: SharedString, color: Hsla, animate: bool) -> AnyElement {
