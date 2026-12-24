@@ -181,10 +181,10 @@ impl ConfigPatch {
             ));
         }
         if let Some(level) = self.permission_level
-            && !(1..=4).contains(&level)
+            && !(1..=3).contains(&level)
         {
             return Err(format!(
-                "permissionLevel 仅允许 1..=4（1=read-only, 2=workspace-write, 3=skip-permissions, 4=sandbox-run），收到 {level}"
+                "permissionLevel 仅允许 1..=3（1=read-only, 2=workspace-write, 3=skip-permissions），收到 {level}"
             ));
         }
         if let Some(goals) = &self.goals
@@ -346,7 +346,7 @@ mod tests {
             ..Default::default()
         };
         assert!(zero_level.validate().is_err(), "档位 0 必须被拒");
-        for level in 1..=4u64 {
+        for level in 1..=3u64 {
             let ok_level = ConfigPatch {
                 permission_level: Some(level),
                 ..Default::default()

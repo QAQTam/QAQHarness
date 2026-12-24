@@ -11,7 +11,7 @@ fn config_patch_rejects_invalid_permission_level_without_mutating() {
         ..Default::default()
     };
 
-    for invalid in [0u64, 5, 255] {
+    for invalid in [0u64, 4, 5, 255] {
         let patch: qaqh_config::profile::ConfigPatch =
             serde_json::from_value(serde_json::json!({ "permissionLevel": invalid }))
                 .expect("deserialize patch");
@@ -26,7 +26,7 @@ fn config_patch_rejects_invalid_permission_level_without_mutating() {
         );
     }
 
-    for valid in [1u64, 2, 3, 4] {
+    for valid in [1u64, 2, 3] {
         let patch_ok: qaqh_config::profile::ConfigPatch =
             serde_json::from_value(serde_json::json!({ "permissionLevel": valid }))
                 .expect("deserialize patch");
@@ -82,7 +82,7 @@ fn config_load_prefers_tier_key_and_validates_range() {
     for (tier, level, expect) in [
         (1u8, Some(4u8), PermissionLevel::ReadOnly),
         (3, Some(1), PermissionLevel::SkipPermissions),
-        (4, None, PermissionLevel::SandboxRun),
+        (4, None, PermissionLevel::ReadOnly),
         (5, None, PermissionLevel::ReadOnly),
         (0, Some(3), PermissionLevel::ReadOnly),
     ] {

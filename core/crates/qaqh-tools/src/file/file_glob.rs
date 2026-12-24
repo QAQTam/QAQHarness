@@ -72,7 +72,43 @@ impl GlobTool {
         let budget_hit = Arc::new(AtomicBool::new(false));
         let deadline_hit = Arc::new(AtomicBool::new(false));
         let cancelled_hit = Arc::new(AtomicBool::new(false));
-        {
+        if crate::file::sandbox_fs::is_routed(ctx) {
+            match crate::file::sandbox_fs::walk_files_in(ctx, root.as_path(), Some(50_000)) {
+                Ok((files, walk_truncated)) => {
+                    let mut matches = collected.lock().unwrap_or_else(|e| e.into_inner());
+                    for path in files {
+                        match limit.stopped() {
+                            Some(WalkStop::Cancelled) => {
+                                cancelled_hit.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            Some(WalkStop::Deadline) => {
+                                deadline_hit.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            None => {}
+                        }
+                        let Ok(rel) = path.strip_prefix(root.as_path()) else {
+                            continue;
+                        };
+                        let rel_str = rel.to_string_lossy().replace('\\', "/");
+                        if matcher.is_match(&rel_str) {
+                            matches.push(rel_str);
+                            if matches.len() >= max_results {
+                                budget_hit.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                    if walk_truncated {
+                        budget_hit.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(error) => {
+                    return Err(glob_error(format!("glob: {error}")));
+                }
+            }
+        } else {
             let walker = ignore::WalkBuilder::new(root.as_path())
 
                 .standard_filters(true)

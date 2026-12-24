@@ -53,8 +53,6 @@ pub enum PermissionLevel {
     WorkspaceWrite = 2,
 
     SkipPermissions = 3,
-
-    SandboxRun = 4,
 }
 
 impl PermissionLevel {
@@ -68,9 +66,8 @@ impl PermissionLevel {
             1 => Ok(Self::ReadOnly),
             2 => Ok(Self::WorkspaceWrite),
             3 => Ok(Self::SkipPermissions),
-            4 => Ok(Self::SandboxRun),
             other => Err(format!(
-                "invalid permission level {other} (must be 1-4: 1=read-only, 2=workspace-write, 3=skip-permissions, 4=sandbox-run)"
+                "invalid permission level {other} (must be 1-3: 1=read-only, 2=workspace-write, 3=skip-permissions)"
             )),
         }
     }
@@ -85,7 +82,7 @@ impl PermissionLevel {
     }
 
     pub fn is_valid_u8(value: u8) -> bool {
-        (1..=4).contains(&value)
+        (1..=3).contains(&value)
     }
 
     pub fn to_u8(self) -> u8 {
@@ -97,16 +94,14 @@ impl PermissionLevel {
             Self::ReadOnly => "read-only",
             Self::WorkspaceWrite => "workspace-write",
             Self::SkipPermissions => "skip-permissions",
-            Self::SandboxRun => "sandbox-run",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::ReadOnly => "Read-Only",
-            Self::WorkspaceWrite => "Workspace-Write",
+            Self::WorkspaceWrite => "Workspace Sandbox",
             Self::SkipPermissions => "Skip Permissions",
-            Self::SandboxRun => "Sandbox Run",
         }
     }
 
@@ -116,13 +111,10 @@ impl PermissionLevel {
                 "Workspace reads auto-approve. Every mutation (write/exec/net) requires per-call approval."
             }
             Self::WorkspaceWrite => {
-                "Auto-approve within the workspace; cross-workspace writes are trusted once per folder. Exec/net require approval."
+                "Workspace read/write and exec run inside the OS sandbox (network denied by default); outside paths require folder-scoped approval."
             }
             Self::SkipPermissions => {
                 "Explicit bypass: ordinary tools auto-approve, including exec/net. Sensitive-path guards still ask."
-            }
-            Self::SandboxRun => {
-                "Exec auto-runs inside the enforced sandbox; unauthorized writes are denied by the kernel and reported back. Deny patterns (recursive delete/secrets/download pipes/metadata) and net tools still ask."
             }
         }
     }
@@ -271,11 +263,8 @@ mod tests {
         assert!(PermissionLevel::try_from_u8(0).is_err());
         assert!(PermissionLevel::try_from_u8(5).is_err());
 
-        assert_eq!(PermissionLevel::from_u8(4), PermissionLevel::SandboxRun);
-        assert_eq!(
-            PermissionLevel::try_from_u8(4),
-            Ok(PermissionLevel::SandboxRun)
-        );
+        assert_eq!(PermissionLevel::from_u8(4), PermissionLevel::ReadOnly);
+        assert!(PermissionLevel::try_from_u8(4).is_err());
     }
 
     #[test]

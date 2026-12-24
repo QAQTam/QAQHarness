@@ -671,7 +671,7 @@ impl Config {
                     Ok(t) => cfg.permission_level = t.to_u8(),
                     Err(_) => {
                         log::warn!(
-                            "[config] invalid permission_tier {tier} in config.toml (must be 1-4); \
+                            "[config] invalid permission_tier {tier} in config.toml (must be 1-3); \
 falling back to 1 (read-only)"
                         );
                         cfg.permission_level = 1;

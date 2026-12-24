@@ -95,10 +95,7 @@ fn assert_sandbox_classified_auto(admission: Admission, label: &str) {
     );
 }
 
-const LEVELS: [PermissionLevel; 2] = [
-    PermissionLevel::WorkspaceWrite,
-    PermissionLevel::SandboxRun,
-];
+const LEVELS: [PermissionLevel; 1] = [PermissionLevel::WorkspaceWrite];
 
 /// 含结构特征但**不触碰**敏感路径/高危分类的 POSIX 命令：分类器只能给 `Unclassified`。
 const HARMLESS_UNCLASSIFIED: [(&str, &str); 5] = [

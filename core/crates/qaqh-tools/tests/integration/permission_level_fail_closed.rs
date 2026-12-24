@@ -7,7 +7,7 @@ use std::path::Path;
 #[test]
 fn invalid_levels_never_resolve_to_skip_permissions() {
 
-    let invalid: Vec<u8> = std::iter::once(0u8).chain(5u8..=255).collect();
+    let invalid: Vec<u8> = std::iter::once(0u8).chain(4u8..=255).collect();
 
     for raw in invalid {
         let level = PermissionLevel::from_u8(raw);
@@ -37,8 +37,7 @@ fn valid_levels_keep_their_meaning() {
         PermissionLevel::from_u8(3),
         PermissionLevel::SkipPermissions
     );
-    assert_eq!(PermissionLevel::from_u8(4), PermissionLevel::SandboxRun);
-    for raw in 1..=4u8 {
+    for raw in 1..=3u8 {
         assert_eq!(PermissionLevel::try_from_u8(raw).unwrap().to_u8(), raw);
     }
 }
@@ -138,13 +137,13 @@ fn read_only_tier_asks_for_mutations_but_autos_workspace_reads() {
 }
 
 #[test]
-fn sandbox_run_tier_policy_face_matches_workspace_write() {
-    let workspace = std::env::temp_dir().join("qaqh-permission-sandbox-run-ws");
+fn workspace_write_tier_keeps_write_auto_and_net_approval() {
+    let workspace = std::env::temp_dir().join("qaqh-permission-workspace-write-ws");
     std::fs::create_dir_all(&workspace).expect("create temp workspace");
     let target = workspace.join("inside.txt");
 
     let write_decision = needs_permission(
-        PermissionLevel::SandboxRun,
+        PermissionLevel::WorkspaceWrite,
         "write",
         &serde_json::json!({ "path": target }),
         &workspace,
@@ -153,11 +152,11 @@ fn sandbox_run_tier_policy_face_matches_workspace_write() {
     );
     assert!(
         matches!(write_decision, PermissionDecision::AutoApprove),
-        "sandbox-run must keep workspace-write's write policy"
+        "workspace-write must auto-approve writes inside workspace"
     );
 
     let net_decision = needs_permission(
-        PermissionLevel::SandboxRun,
+        PermissionLevel::WorkspaceWrite,
         "web_fetch",
         &serde_json::json!({ "url": "http://x.example" }),
         &workspace,
@@ -166,6 +165,6 @@ fn sandbox_run_tier_policy_face_matches_workspace_write() {
     );
     assert!(
         matches!(net_decision, PermissionDecision::AskUser { .. }),
-        "sandbox-run must keep net per-call approval (no enforced network isolation)"
+        "workspace-write must keep net per-call approval"
     );
 }

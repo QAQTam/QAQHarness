@@ -580,7 +580,7 @@ impl SettingsState {
                 }
             }),
             FieldId::PermissionLevel => loaded
-                .map(|c| format!("{}（按 1-4 即时生效）", permission_tier(c.permission_level)))
+                .map(|c| format!("{}（按 1-3 即时生效）", permission_tier(c.permission_level)))
                 .unwrap_or_else(|| "…".into()),
             FieldId::ExecDefaultShell => {
                 let v = d
@@ -1098,7 +1098,7 @@ mod tests {
             c.permission_level = level;
             assert_eq!(
                 SettingsState::default().display(Some(&c), FieldId::PermissionLevel),
-                format!("{name}（按 1-4 即时生效）"),
+                format!("{name}（按 1-3 即时生效）"),
             );
         }
     }

@@ -762,10 +762,7 @@ mod tests {
             category: crate::workspace::permission::ToolCategory::Exec,
         };
         let asks = |admission: Admission| matches!(admission, Admission::ApprovalRequired(_));
-        for level in [
-            crate::workspace::permission::PermissionLevel::WorkspaceWrite as u8,
-            crate::workspace::permission::PermissionLevel::SandboxRun as u8,
-        ] {
+        for level in [crate::workspace::permission::PermissionLevel::WorkspaceWrite as u8] {
             let mut context = legacy_tool_call_context(&invocation, level, &workspace);
             context.sandbox_spec.backend = qaqh_sandbox::SandboxBackend::WindowsProcessContainer;
             let admission = admit_with_context(invocation.clone(), &context, &HashSet::new());
@@ -820,7 +817,7 @@ mod tests {
             category,
         };
         let write_enforced = exec_write_isolation_wired();
-        let tier = crate::workspace::permission::PermissionLevel::SandboxRun as u8;
+        let tier = crate::workspace::permission::PermissionLevel::WorkspaceWrite as u8;
         let asks = |admission: Admission| matches!(admission, Admission::ApprovalRequired(_));
         let ctx_for = |invocation: ToolInvocation, backend: qaqh_sandbox::SandboxBackend| {
             let mut context = legacy_tool_call_context(&invocation, tier, &workspace);

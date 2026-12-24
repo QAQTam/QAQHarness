@@ -1274,9 +1274,8 @@ pub(crate) fn permission_row(
         Some(config) => {
             let buttons = [
                 (1u8, "只读"),
-                (2, "工作区写"),
+                (2, "工作区沙箱"),
                 (3, "跳过授权"),
-                (4, "沙箱运行"),
             ]
             .into_iter()
             .map(|(level, label)| {

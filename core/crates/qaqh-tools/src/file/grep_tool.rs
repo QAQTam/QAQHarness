@@ -201,58 +201,48 @@ impl GrepTool {
         let limit = WalkLimit::from_ctx(ctx);
         let state = Arc::new(SearchState::new(max_results, self.files.clone()));
 
-        let walker = ignore::WalkBuilder::new(root)
-            .standard_filters(true)
-            .require_git(false)
-            .build_parallel();
-        walker.run(|| {
-            let matcher = Arc::clone(&matcher);
-            let glob_filter = Arc::clone(&glob_filter);
-            let ws_abs = Arc::clone(&ws_abs);
-            let state = Arc::clone(&state);
-            let limit = limit.clone();
+        if crate::file::sandbox_fs::is_routed(ctx) {
+            let (files, walk_truncated) =
+                crate::file::sandbox_fs::walk_files_in(ctx, &root, Some(50_000))
+                    .map_err(|error| grep_error(format!("grep: {error}")))?;
+            if walk_truncated {
+                state.truncated.store(true, Ordering::Relaxed);
+            }
             let mut searcher = SearcherBuilder::new()
                 .line_number(!files_only)
                 .after_context(context_lines_radius)
                 .before_context(context_lines_radius)
                 .binary_detection(BinaryDetection::quit(b'\x00'))
                 .build();
-            Box::new(move |entry| {
+            for path in files {
                 match limit.stopped() {
                     Some(WalkStop::Cancelled) => {
                         state.cancelled_hit.store(true, Ordering::Relaxed);
-                        return ignore::WalkState::Quit;
+                        break;
                     }
                     Some(WalkStop::Deadline) => {
                         state.deadline_hit.store(true, Ordering::Relaxed);
-                        return ignore::WalkState::Quit;
+                        break;
                     }
                     None => {}
                 }
-                let Ok(entry) = entry else {
-                    return ignore::WalkState::Continue;
-                };
-                if !entry
-                    .file_type()
-                    .is_some_and(|file_type| file_type.is_file())
-                {
-                    return ignore::WalkState::Continue;
-                }
                 state.scanned.fetch_add(1, Ordering::Relaxed);
-                let path = entry.path();
                 let rel = path
                     .strip_prefix(ws_abs.as_path())
-                    .unwrap_or(path)
+                    .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
                 if !glob_filter(&rel) {
-                    return ignore::WalkState::Continue;
+                    continue;
                 }
-
                 if state.counted.load(Ordering::Acquire) >= state.max {
                     state.truncated.store(true, Ordering::Relaxed);
-                    return ignore::WalkState::Quit;
+                    break;
                 }
+                let Ok(bytes) = crate::file::sandbox_fs::read_bytes_in(ctx, &path, 4 * 1024 * 1024)
+                else {
+                    continue;
+                };
                 state.searched.fetch_add(1, Ordering::Relaxed);
                 let mut sink = CollectSink {
                     path: rel,
@@ -265,27 +255,110 @@ impl GrepTool {
                     files_only,
                     files: state.files.clone(),
                 };
-
-                let _ = searcher.search_path(matcher.as_ref(), path, &mut sink);
+                let _ = searcher.search_slice(matcher.as_ref(), &bytes, &mut sink);
                 if sink.truncated {
                     state.truncated.store(true, Ordering::Relaxed);
                 }
                 if !sink.matches.is_empty() {
                     let fresh = sink.matches.iter().filter(|m| !m.is_context).count();
                     let total = {
-                        let mut lines =
-                            state.lines.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut lines = state.lines.lock().unwrap_or_else(|e| e.into_inner());
                         lines.extend(sink.matches.drain(..));
                         state.counted.fetch_add(fresh, Ordering::AcqRel) + fresh
                     };
                     if total >= state.max {
                         state.truncated.store(true, Ordering::Relaxed);
-                        return ignore::WalkState::Quit;
+                        break;
                     }
                 }
-                ignore::WalkState::Continue
-            })
-        });
+            }
+        } else {
+            let walker = ignore::WalkBuilder::new(root)
+                .standard_filters(true)
+                .require_git(false)
+                .build_parallel();
+            walker.run(|| {
+                let matcher = Arc::clone(&matcher);
+                let glob_filter = Arc::clone(&glob_filter);
+                let ws_abs = Arc::clone(&ws_abs);
+                let state = Arc::clone(&state);
+                let limit = limit.clone();
+                let mut searcher = SearcherBuilder::new()
+                    .line_number(!files_only)
+                    .after_context(context_lines_radius)
+                    .before_context(context_lines_radius)
+                    .binary_detection(BinaryDetection::quit(b'\x00'))
+                    .build();
+                Box::new(move |entry| {
+                    match limit.stopped() {
+                        Some(WalkStop::Cancelled) => {
+                            state.cancelled_hit.store(true, Ordering::Relaxed);
+                            return ignore::WalkState::Quit;
+                        }
+                        Some(WalkStop::Deadline) => {
+                            state.deadline_hit.store(true, Ordering::Relaxed);
+                            return ignore::WalkState::Quit;
+                        }
+                        None => {}
+                    }
+                    let Ok(entry) = entry else {
+                        return ignore::WalkState::Continue;
+                    };
+                    if !entry
+                        .file_type()
+                        .is_some_and(|file_type| file_type.is_file())
+                    {
+                        return ignore::WalkState::Continue;
+                    }
+                    state.scanned.fetch_add(1, Ordering::Relaxed);
+                    let path = entry.path();
+                    let rel = path
+                        .strip_prefix(ws_abs.as_path())
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if !glob_filter(&rel) {
+                        return ignore::WalkState::Continue;
+                    }
+
+                    if state.counted.load(Ordering::Acquire) >= state.max {
+                        state.truncated.store(true, Ordering::Relaxed);
+                        return ignore::WalkState::Quit;
+                    }
+                    state.searched.fetch_add(1, Ordering::Relaxed);
+                    let mut sink = CollectSink {
+                        path: rel,
+                        abs_path: path.to_string_lossy().into_owned(),
+                        matches: Vec::new(),
+                        max_matches: state
+                            .max
+                            .saturating_sub(state.counted.load(Ordering::Relaxed)),
+                        truncated: false,
+                        files_only,
+                        files: state.files.clone(),
+                    };
+
+                    let _ = searcher.search_path(matcher.as_ref(), path, &mut sink);
+                    if sink.truncated {
+                        state.truncated.store(true, Ordering::Relaxed);
+                    }
+                    if !sink.matches.is_empty() {
+                        let fresh = sink.matches.iter().filter(|m| !m.is_context).count();
+                        let total = {
+                            let mut lines =
+                                state.lines.lock().unwrap_or_else(|e| e.into_inner());
+                            lines.extend(sink.matches.drain(..));
+                            state.counted.fetch_add(fresh, Ordering::AcqRel) + fresh
+                        };
+                        if total >= state.max {
+                            state.truncated.store(true, Ordering::Relaxed);
+                            return ignore::WalkState::Quit;
+                        }
+                    }
+                    ignore::WalkState::Continue
+                })
+            });
+        }
 
         let mut all_matches =
             std::mem::take(&mut *state.lines.lock().unwrap_or_else(|e| e.into_inner()));

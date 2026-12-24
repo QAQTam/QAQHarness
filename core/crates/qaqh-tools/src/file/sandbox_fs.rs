@@ -166,6 +166,73 @@ pub(crate) fn rename_in(ctx: &ToolCallContext, from: &Path, to: &Path) -> io::Re
     std::fs::rename(from, to)
 }
 
+pub(crate) fn is_routed(ctx: &ToolCallContext) -> bool {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    {
+        return routed::should_route(&ctx.sandbox_spec);
+    }
+    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos"))))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
+pub(crate) fn walk_files_in(
+    ctx: &ToolCallContext,
+    root: &Path,
+    max_entries: Option<usize>,
+) -> io::Result<(Vec<std::path::PathBuf>, bool)> {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    if routed::should_route(&ctx.sandbox_spec) {
+        let req = qaqh_sandbox::fs_worker::FsRequest::Walk {
+            root: routed::absolute_path(&ctx.workspace_root, &root.to_string_lossy()),
+            max_depth: None,
+            max_entries,
+        };
+        return match routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)? {
+            qaqh_sandbox::fs_worker::FsResponse::WalkEntries { entries, truncated } => {
+                let files = entries
+                    .into_iter()
+                    .filter(|e| !e.is_dir)
+                    .map(|e| e.path)
+                    .collect();
+                Ok((files, truncated))
+            }
+            other => Err(io::Error::other(format!(
+                "unexpected fs-worker response for Walk: {other:?}"
+            ))),
+        };
+    }
+    let _ = (ctx, root, max_entries);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "walk_files_in is only used when sandbox_fs routing is active",
+    ))
+}
+
+pub(crate) fn read_bytes_in(
+    ctx: &ToolCallContext,
+    path: &Path,
+    max_bytes: u64,
+) -> io::Result<Vec<u8>> {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    if routed::should_route(&ctx.sandbox_spec) {
+        let req = qaqh_sandbox::fs_worker::FsRequest::Read {
+            path: routed::absolute_path(&ctx.workspace_root, &path.to_string_lossy()),
+            max_bytes: Some(max_bytes),
+        };
+        return match routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)? {
+            qaqh_sandbox::fs_worker::FsResponse::Bytes { data, .. } => Ok(data),
+            other => Err(io::Error::other(format!(
+                "unexpected fs-worker response for Read: {other:?}"
+            ))),
+        };
+    }
+    let _ = (ctx, path, max_bytes);
+    std::fs::read(path)
+}
+
 #[allow(dead_code)]
 pub(crate) fn remove_file_in(ctx: &ToolCallContext, path: &str) -> io::Result<()> {
     #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]

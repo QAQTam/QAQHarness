@@ -144,10 +144,7 @@ pub fn sandbox_classified_auto(
     let self_admin_hit = exec_hits_self_administration_paths(invocation, workspace_root);
     let eligible = !sandboxed
         && invocation.tool_name == "exec_command"
-        && matches!(
-            context.permission_level,
-            PermissionLevel::WorkspaceWrite | PermissionLevel::SandboxRun
-        )
+        && context.permission_level == PermissionLevel::WorkspaceWrite
         && !requests_escalated_execution(&invocation.args);
     let command = invocation
         .args
