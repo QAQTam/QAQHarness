@@ -90,6 +90,9 @@ pub struct PersistentSandboxConfig {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_network: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -213,6 +213,7 @@ pub fn tool_policy(
     sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     trusted_dirs: HashSet<PathBuf>,
     os_sandbox_enabled: bool,
+    allow_network: bool,
 ) -> ToolPolicySnapshot {
     let workspace_root = workspace_root.into();
     let permission_level = qaqh_tools::workspace::PermissionLevel::from_u8(permission_level);
@@ -224,10 +225,11 @@ pub fn tool_policy(
             qaqh_tools::permission::trust_roots::approval_trust_root_allowed(dir, &workspace_root)
         })
         .collect();
-    let sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission(
+    let sandbox_spec = qaqh_tools::workspace::tool_api::SandboxSpec::for_permission_with_network(
         workspace_root.clone(),
         permission_level,
         os_sandbox_enabled,
+        allow_network,
     )
     .with_trusted_roots(trusted_dirs.iter().cloned());
     ToolPolicySnapshot {
@@ -389,6 +391,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         sandbox,
         persisted_trusted_dirs,
         config.sandbox.enabled,
+        config.sandbox.allow_network,
     );
 
     let (mut defs, ptc_instructions) = {

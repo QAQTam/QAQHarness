@@ -53,6 +53,7 @@ pub fn to_dto(cfg: &Config) -> ConfigDto {
         },
         sandbox: SandboxDto {
             enabled: cfg.sandbox.enabled,
+            allow_network: cfg.sandbox.allow_network,
         },
         session_idle_unload_secs: cfg.session_idle_unload_secs,
         tool_allowlist_enabled: cfg.tool_allowlist_enabled,
@@ -88,10 +89,13 @@ pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> 
     if let Some(v) = &patch.tool_allowlist {
         cfg.tool_allowlist = v.clone();
     }
-    if let Some(sandbox) = &patch.sandbox
-        && let Some(enabled) = sandbox.enabled
-    {
-        cfg.sandbox.enabled = enabled;
+    if let Some(sandbox) = &patch.sandbox {
+        if let Some(enabled) = sandbox.enabled {
+            cfg.sandbox.enabled = enabled;
+        }
+        if let Some(allow_network) = sandbox.allow_network {
+            cfg.sandbox.allow_network = allow_network;
+        }
     }
     if let Some(goals) = &patch.goals {
         if let Some(enabled) = goals.enabled {
@@ -191,25 +195,32 @@ mod tests {
     fn apply_patch_writes_sandbox() {
         let mut cfg = Config::default();
         assert!(cfg.sandbox.enabled);
+        assert!(!cfg.sandbox.allow_network);
         let patch = ConfigPatch {
             sandbox: Some(crate::profile::SandboxPatch {
                 enabled: Some(false),
+                allow_network: Some(true),
             }),
             ..Default::default()
         };
         apply_patch(&mut cfg, &patch).expect("apply sandbox false");
         assert!(!cfg.sandbox.enabled);
+        assert!(cfg.sandbox.allow_network);
         assert!(!to_dto(&cfg).sandbox.enabled);
+        assert!(to_dto(&cfg).sandbox.allow_network);
 
         let patch_on = ConfigPatch {
             sandbox: Some(crate::profile::SandboxPatch {
                 enabled: Some(true),
+                allow_network: Some(false),
             }),
             ..Default::default()
         };
         apply_patch(&mut cfg, &patch_on).expect("apply sandbox true");
         assert!(cfg.sandbox.enabled);
+        assert!(!cfg.sandbox.allow_network);
         assert!(to_dto(&cfg).sandbox.enabled);
+        assert!(!to_dto(&cfg).sandbox.allow_network);
     }
 
     #[test]

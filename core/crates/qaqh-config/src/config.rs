@@ -34,11 +34,15 @@ impl Default for GoalsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SandboxConfig {
     pub enabled: bool,
+    pub allow_network: bool,
 }
 
 impl Default for SandboxConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            allow_network: false,
+        }
     }
 }
 
@@ -705,6 +709,9 @@ falling back to 1 (read-only)"
                 if let Some(enabled) = sb.enabled {
                     cfg.sandbox.enabled = enabled;
                 }
+                if let Some(allow_network) = sb.allow_network {
+                    cfg.sandbox.allow_network = allow_network;
+                }
             }
 
             if let Some(ref hooks) = pc.hooks {
@@ -821,6 +828,7 @@ falling back to 1 (read-only)"
             }),
             sandbox: Some(PersistentSandboxConfig {
                 enabled: Some(self.sandbox.enabled),
+                allow_network: Some(self.sandbox.allow_network),
             }),
             hooks: (!self.hooks.is_empty()).then(|| self.hooks.clone()),
             acp: store

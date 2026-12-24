@@ -86,7 +86,10 @@ mod tests {
                 tool_allowlist_enabled: Some(true),
                 tool_allowlist: Some(vec!["read_file".into(), "write_file".into()]),
                 session_idle_unload_secs: Some(900),
-                sandbox: Some(SandboxPatch { enabled: Some(true) }),
+                sandbox: Some(SandboxPatch {
+                    enabled: Some(true),
+                    allow_network: None,
+                }),
                 goals: Some(GoalsPatch {
                     enabled: Some(true),
                     max_token_budget: Some(Some(50_000)),

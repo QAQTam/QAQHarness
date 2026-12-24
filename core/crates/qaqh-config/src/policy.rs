@@ -228,11 +228,20 @@ impl SandboxSpec {
         level: PermissionLevel,
         sandbox_enabled: bool,
     ) -> Self {
+        Self::for_permission_with_network(workspace_root, level, sandbox_enabled, false)
+    }
+
+    pub fn for_permission_with_network(
+        workspace_root: PathBuf,
+        level: PermissionLevel,
+        sandbox_enabled: bool,
+        allow_network: bool,
+    ) -> Self {
         if !sandbox_enabled {
             return Self::disabled();
         }
         let mut spec = Self::workspace_write(workspace_root);
-        if level == PermissionLevel::SkipPermissions {
+        if allow_network || level == PermissionLevel::SkipPermissions {
             spec.network = NetworkPolicy::Allow;
         }
         spec
@@ -320,5 +329,25 @@ mod tests {
         let trusted = PathBuf::from("/tmp/other-repo");
         let extended = write_spec.with_trusted_roots([trusted.clone(), root.clone()]);
         assert_eq!(extended.writable_roots, vec![root, trusted]);
+    }
+
+    #[test]
+    fn explicit_allow_network_overrides_default_deny() {
+        let root = PathBuf::from("/workspace");
+        let denied = SandboxSpec::for_permission_with_network(
+            root.clone(),
+            PermissionLevel::WorkspaceWrite,
+            true,
+            false,
+        );
+        assert_eq!(denied.network, NetworkPolicy::Deny);
+
+        let allowed = SandboxSpec::for_permission_with_network(
+            root,
+            PermissionLevel::WorkspaceWrite,
+            true,
+            true,
+        );
+        assert_eq!(allowed.network, NetworkPolicy::Allow);
     }
 }

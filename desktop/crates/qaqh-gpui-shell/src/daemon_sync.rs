@@ -659,7 +659,10 @@ mod tests {
             let outcome = crate::settings_ui::save(
                 daemon,
                 ConfigPatch {
-                    sandbox: Some(SandboxPatch { enabled: Some(true) }),
+                    sandbox: Some(SandboxPatch {
+                        enabled: Some(true),
+                        allow_network: None,
+                    }),
                     ..Default::default()
                 },
             );
@@ -717,7 +720,10 @@ mod tests {
             let outcome = crate::settings_ui::save(
                 daemon,
                 ConfigPatch {
-                    sandbox: Some(SandboxPatch { enabled: Some(false) }),
+                    sandbox: Some(SandboxPatch {
+                        enabled: Some(false),
+                        allow_network: None,
+                    }),
                     ..Default::default()
                 },
             );
@@ -725,7 +731,10 @@ mod tests {
             assert!(!daemon.config.as_ref().expect("config").sandbox.enabled);
             let _ = drain(rx);
             let authoritative = ConfigDto {
-                sandbox: qaqh_config::profile::SandboxDto { enabled: true },
+                sandbox: qaqh_config::profile::SandboxDto {
+                    enabled: true,
+                    allow_network: false,
+                },
                 permission_level: 3,
                 ..ConfigDto::default()
             };

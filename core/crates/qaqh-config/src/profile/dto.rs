@@ -50,6 +50,9 @@ pub struct ExecDto {
 pub struct SandboxDto {
 
     pub enabled: bool,
+
+    #[serde(default)]
+    pub allow_network: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -143,6 +146,9 @@ pub const MAX_MCP_IDLE_SHUTDOWN_SECS: u64 = 86_400;
 pub struct SandboxPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_network: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

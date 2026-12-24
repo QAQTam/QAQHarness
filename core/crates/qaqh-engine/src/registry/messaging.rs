@@ -110,6 +110,7 @@ impl AgentRegistry {
                 role,
                 self.trusted_folders.snapshot(),
                 config.sandbox.enabled,
+                config.sandbox.allow_network,
             );
             Ok::<_, String>((
                 session.tool_mode,

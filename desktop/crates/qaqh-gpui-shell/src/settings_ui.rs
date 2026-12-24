@@ -1705,6 +1705,22 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
                 |enabled| ConfigPatch {
                     sandbox: Some(SandboxPatch {
                         enabled: Some(enabled),
+                        allow_network: None,
+                    }),
+                    ..Default::default()
+                },
+            ),
+            inline_switch_row(
+                cx,
+                t,
+                "cfg-sandbox-network",
+                "允许沙箱联网",
+                "默认关闭；开启后沙箱内命令允许访问网络",
+                config.sandbox.allow_network,
+                |allow_network| ConfigPatch {
+                    sandbox: Some(SandboxPatch {
+                        enabled: None,
+                        allow_network: Some(allow_network),
                     }),
                     ..Default::default()
                 },
