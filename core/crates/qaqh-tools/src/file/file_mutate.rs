@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::file_shared::{
-    atomic_write, content_hash, diff_stats_between, normalize_newlines, unified_diff,
+    content_hash, diff_stats_between, normalize_newlines, unified_diff,
 };
 use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
@@ -279,7 +279,7 @@ impl WriteTool {
             }
         }
 
-        match atomic_write(&path, &content) {
+        match crate::file::sandbox_fs::atomic_write_in(ctx, &path, &content) {
             Ok(_) => {
                 self.files.record_write(&path, &content);
                 crate::file::journal::record_change(

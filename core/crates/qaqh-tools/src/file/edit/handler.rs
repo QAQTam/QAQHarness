@@ -11,8 +11,7 @@ use crate::file::edit::core::{
 use crate::file::file_mutate::{
     mutation_error, mutation_error_with_retryable, resolve_mutation_path,};
 use crate::file::file_shared::{
-    Ending, LineEndings, atomic_write, ending_at, normalize_newlines, raw_offset_for_lf_offset,
-    unified_diff,
+    Ending, LineEndings, ending_at, normalize_newlines, raw_offset_for_lf_offset, unified_diff,
 };
 use crate::file::tool_api::{ToolCallContext, ToolExecutionError};
 
@@ -193,7 +192,7 @@ impl EditTool {
         };
 
         let write_content = splice_raw(&raw, &new, &outcome.matches, endings);
-        if let Err(error) = atomic_write(&path, &write_content) {
+        if let Err(error) = crate::file::sandbox_fs::atomic_write_in(ctx, &path, &write_content) {
             return Err(mutation_error(
                 "write_failed",
                 format!(

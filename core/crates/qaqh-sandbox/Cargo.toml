@@ -12,6 +12,7 @@ host = [
     "dep:log",
     "dep:serde",
     "dep:serde_json",
+    "dep:postcard",
     "dep:landlock",
     "dep:libc",
     "dep:seccompiler",
@@ -22,6 +23,7 @@ qaqh-config = { path = "../qaqh-config", default-features = false, optional = tr
 log = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+postcard = { version = "1", default-features = false, features = ["use-std"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { version = "0.4.7", optional = true }

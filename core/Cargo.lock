@@ -4471,6 +4471,7 @@ dependencies = [
  "libc",
  "log",
  "mxc-sdk",
+ "postcard",
  "qaqh-config",
  "seccompiler",
  "serde",

@@ -23,6 +23,10 @@ mod concurrent_read;
 #[path = "integration/linux_pty_sandbox.rs"]
 mod linux_pty_sandbox;
 
+#[cfg(target_os = "linux")]
+#[path = "integration/linux_fs_tool_sandbox.rs"]
+mod linux_fs_tool_sandbox;
+
 #[path = "integration/p22a_normalize_lexically_parity.rs"]
 mod p22a_normalize_lexically_parity;
 

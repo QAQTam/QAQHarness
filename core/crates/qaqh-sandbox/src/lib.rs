@@ -23,6 +23,8 @@ pub mod capability;
 #[cfg(feature = "host")]
 pub mod enforcement;
 #[cfg(feature = "host")]
+pub mod fs_worker;
+#[cfg(feature = "host")]
 pub mod preflight;
 #[cfg(feature = "host")]
 pub mod protocol;
@@ -750,6 +752,9 @@ pub fn probe_network_main(unix_sock_path: Option<&str>) -> i32 {
 
 #[cfg(feature = "host")]
 pub fn helper_main() -> i32 {
+    if std::env::args().nth(1).as_deref() == Some(fs_worker::FS_WORKER_SUBCOMMAND) {
+        return fs_worker::fs_worker_main();
+    }
     #[cfg(target_os = "linux")]
     {
         let mut args = std::env::args().skip(1);

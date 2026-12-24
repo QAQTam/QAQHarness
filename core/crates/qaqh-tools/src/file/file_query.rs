@@ -165,7 +165,7 @@ fn read_one(
         ));
     }
 
-    let raw = match std::fs::read_to_string(&path) {
+    let raw = match crate::file::sandbox_fs::read_to_string_in(ctx, &path) {
         Ok(raw) => raw,
         Err(error) if is_binary_read_error(&error.to_string()) => {
             return Err(read_error(

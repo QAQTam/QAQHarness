@@ -16,6 +16,7 @@ pub mod grep_tool;
 pub mod journal;
 pub(crate) mod match_diag;
 pub mod read_image;
+pub(crate) mod sandbox_fs;
 pub mod support;
 pub mod v2;
 pub(crate) mod walk_limit;

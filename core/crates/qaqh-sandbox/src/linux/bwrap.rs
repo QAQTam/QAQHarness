@@ -335,23 +335,22 @@ pub(crate) fn build_bwrap_argv(
     }
     push_protected_overlays(&mut args, &writable_roots, spec)?;
 
-    // Remount isolated /tmp read-only AFTER any workspace/overlay binds under /tmp
-    // so host /tmp stays hidden and writes outside writable_roots fail with EROFS.
-    args.extend(["--remount-ro".into(), "/tmp".into()]);
-
-    // Expose helper executable read-only inside the minimal root.
-    args.extend(["--ro-bind".into(), helper_str.into(), helper_str.into()]);
-
-    // If PTY payload file is used, bind ONLY that single sealed file read-write
-    // so the inner helper can read and unlink it without exposing host /tmp.
-    // Actually bind read-only inside bwrap and unlink on the host after wait, OR
-    // bind read-only and ignore EROFS on unlink inside bwrap (host cleans up).
+    // Bind PTY payload BEFORE remounting /tmp read-only so bwrap can create
+    // the mountpoint inside the isolated tmpfs while keeping the file itself RO.
     if let Some(payload) = pty_payload_path {
         let payload_str = payload
             .to_str()
             .ok_or_else(|| "PTY payload path is not valid UTF-8".to_owned())?;
         args.extend(["--ro-bind".into(), payload_str.into(), payload_str.into()]);
     }
+
+    // Remount isolated /tmp read-only AFTER any workspace/overlay/payload binds
+    // under /tmp so host /tmp stays hidden and writes outside writable_roots
+    // fail with EROFS.
+    args.extend(["--remount-ro".into(), "/tmp".into()]);
+
+    // Expose helper executable read-only inside the minimal root.
+    args.extend(["--ro-bind".into(), helper_str.into(), helper_str.into()]);
 
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
         args.extend(["--chdir".into(), cwd.to_owned()]);

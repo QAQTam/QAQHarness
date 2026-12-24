@@ -1,0 +1,161 @@
+//! Sandbox-routed file I/O facade for built-in file tools (ADR-0088).
+//!
+//! When `ctx.sandbox_spec.enabled` and a sandbox helper executable is registered
+//! (on Linux/macOS with `local-exec`), all operations execute inside a
+//! session-scoped `SandboxedFsWorker` child process bound to the exact
+//! `ctx.sandbox_spec`. Sandbox denials (`EACCES`/`EPERM`/`EROFS`) are returned
+//! directly as `io::ErrorKind::PermissionDenied` and NEVER fall back to host I/O.
+
+use std::io;
+use std::path::Path;
+
+use crate::file::file_shared::atomic_write;
+use crate::file::tool_api::ToolCallContext;
+
+#[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+mod routed {
+    use std::collections::HashMap;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    use qaqh_sandbox::SandboxSpec;
+    use qaqh_sandbox::fs_worker::{FsError, FsRequest, FsResponse, SandboxedFsWorker};
+
+    struct Entry {
+        spec: SandboxSpec,
+        worker: SandboxedFsWorker,
+    }
+
+    static POOL: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
+
+    fn pool() -> &'static Mutex<HashMap<String, Entry>> {
+        POOL.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn fs_err_to_io(err: FsError) -> io::Error {
+        let kind = if err.kind.is_sandbox_denial() {
+            io::ErrorKind::PermissionDenied
+        } else {
+            match err.kind {
+                qaqh_sandbox::fs_worker::FsErrorKind::NotFound => io::ErrorKind::NotFound,
+                qaqh_sandbox::fs_worker::FsErrorKind::AlreadyExists => io::ErrorKind::AlreadyExists,
+                qaqh_sandbox::fs_worker::FsErrorKind::IsADirectory => io::ErrorKind::IsADirectory,
+                qaqh_sandbox::fs_worker::FsErrorKind::NotADirectory => io::ErrorKind::NotADirectory,
+                qaqh_sandbox::fs_worker::FsErrorKind::InvalidInput => io::ErrorKind::InvalidInput,
+                qaqh_sandbox::fs_worker::FsErrorKind::LimitExceeded => io::ErrorKind::InvalidData,
+                _ => io::ErrorKind::Other,
+            }
+        };
+        io::Error::new(kind, err.message)
+    }
+
+    pub fn call(
+        session_id: &str,
+        spec: &SandboxSpec,
+        workspace_root: &Path,
+        request: &FsRequest,
+    ) -> io::Result<FsResponse> {
+        let mut guard = pool()
+            .lock()
+            .map_err(|_| io::Error::other("fs-worker pool lock poisoned"))?;
+        let needs_respawn = match guard.get(session_id) {
+            Some(entry) => entry.spec != *spec,
+            None => true,
+        };
+        if needs_respawn {
+            // Drop any previous worker before spawning the new one so old
+            // sandbox handles are immediately torn down on spec change.
+            guard.remove(session_id);
+            let cwd = workspace_root.to_str();
+            let worker = SandboxedFsWorker::spawn(spec, cwd)
+                .map_err(|msg| io::Error::new(io::ErrorKind::PermissionDenied, msg))?;
+            guard.insert(
+                session_id.to_owned(),
+                Entry {
+                    spec: spec.clone(),
+                    worker,
+                },
+            );
+        }
+        let entry = guard
+            .get_mut(session_id)
+            .ok_or_else(|| io::Error::other("fs-worker entry missing after spawn"))?;
+        match entry.worker.call(request) {
+            Ok(FsResponse::Error(err)) => Err(fs_err_to_io(err)),
+            Ok(resp) => Ok(resp),
+            Err(io_err) => {
+                // Evict broken worker; never silently fall back to host I/O.
+                guard.remove(session_id);
+                Err(io_err)
+            }
+        }
+    }
+
+    pub fn should_route(spec: &SandboxSpec) -> bool {
+        spec.enabled && qaqh_sandbox::helper_exe_path().is_some()
+    }
+
+    pub fn absolute_path(workspace_root: &Path, path: &str) -> PathBuf {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            workspace_root.join(p)
+        }
+    }
+}
+
+pub(crate) fn atomic_write_in(
+    ctx: &ToolCallContext,
+    path: &str,
+    content: &str,
+) -> io::Result<()> {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    if routed::should_route(&ctx.sandbox_spec) {
+        let req = qaqh_sandbox::fs_worker::FsRequest::WriteAtomic {
+            path: routed::absolute_path(&ctx.workspace_root, path),
+            bytes: content.as_bytes().to_vec(),
+            create_parents: false,
+        };
+        return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
+            .map(|_| ());
+    }
+    let _ = ctx;
+    atomic_write(path, content)
+}
+
+pub(crate) fn read_to_string_in(ctx: &ToolCallContext, path: &str) -> io::Result<String> {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    if routed::should_route(&ctx.sandbox_spec) {
+        let req = qaqh_sandbox::fs_worker::FsRequest::Read {
+            path: routed::absolute_path(&ctx.workspace_root, path),
+            max_bytes: None,
+        };
+        return match routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)? {
+            qaqh_sandbox::fs_worker::FsResponse::Bytes { data, .. } => {
+                String::from_utf8(data).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+            }
+            other => Err(io::Error::other(format!(
+                "unexpected fs-worker response for Read: {other:?}"
+            ))),
+        };
+    }
+    let _ = ctx;
+    std::fs::read_to_string(path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn remove_file_in(ctx: &ToolCallContext, path: &str) -> io::Result<()> {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    if routed::should_route(&ctx.sandbox_spec) {
+        let req = qaqh_sandbox::fs_worker::FsRequest::RemoveFile {
+            path: routed::absolute_path(&ctx.workspace_root, path),
+        };
+        return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
+            .map(|_| ());
+    }
+    let _ = ctx;
+    let _ = Path::new(path);
+    std::fs::remove_file(path)
+}
