@@ -64,7 +64,7 @@ pub use manager::catalog::project_tool_catalog;
 
 pub use authorization::{
     Admission, ApprovalError, AuthorizedToolCall, PermissionChallenge, ToolInvocation,
-    TrustedFolderStore, admit, admit_with_context, load_persisted_trusted_folders,
+    TrustedFolderStore, admit, admit_with_context, load_persisted_trusted_folders_for,
 };
 pub use permission::{
     PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory, TrustedFolderSet,

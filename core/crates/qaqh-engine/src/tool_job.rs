@@ -108,7 +108,7 @@ mod approval_trust;
 mod session_grants;
 
 pub(crate) use approval_trust::plan_approval_trust;
-pub(crate) use session_grants::approved_exec_sandbox_spec;
+pub(crate) use session_grants::{approved_exec_sandbox_spec, approved_write_sandbox_spec};
 pub use session_grants::SessionApprovalStore;
 
 fn mcp_server_of(args: &serde_json::Value) -> Option<&str> {

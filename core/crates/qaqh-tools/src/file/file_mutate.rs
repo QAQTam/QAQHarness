@@ -13,11 +13,14 @@ use super::file_shared::{
 };
 use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
 
-fn write_error(path: &str, error: &std::io::Error) -> String {
+fn write_error_in(sandboxed: bool, path: &str, error: &std::io::Error) -> String {
     use std::io::ErrorKind;
     let hint = match error.kind() {
         ErrorKind::NotFound => {
             "The parent directory may not exist. Use exec command \"ls -la\" to inspect it, and create the directory first."
+        }
+        ErrorKind::PermissionDenied if sandboxed => {
+            "Blocked by the OS sandbox boundary (not a host chmod/read-only issue). Re-request explicit approval for this target, or check if the path is protected (e.g. .git/.qaqh/credentials/data dir)."
         }
         ErrorKind::PermissionDenied => {
             "The target is not writable (read-only attribute or missing permissions). Check with exec command \"ls -la\", and remove the read-only flag if needed."
@@ -29,6 +32,11 @@ fn write_error(path: &str, error: &std::io::Error) -> String {
         _ => "Check disk space, file locks (another process may hold the file), and permissions.",
     };
     format!("[ERROR] Cannot write {path}: {error} [HINT] {hint}")
+}
+
+#[cfg(test)]
+fn write_error(path: &str, error: &std::io::Error) -> String {
+    write_error_in(false, path, error)
 }
 
 pub fn mutation_change_summary(path: &str, added: u32, removed: u32) -> String {
@@ -74,10 +82,10 @@ pub(crate) fn mutation_error_with_retryable(
     ToolExecutionError::Recoverable(error)
 }
 
-fn write_io_error(path: &str, error: &std::io::Error) -> ToolExecutionError {
+fn write_io_error(ctx: &ToolCallContext, path: &str, error: &std::io::Error) -> ToolExecutionError {
     mutation_error(
         "tool_error",
-        write_error(path, error),
+        write_error_in(crate::file::sandbox_fs::is_routed(ctx), path, error),
         None,
         json!({"path": path}),
     )
@@ -219,22 +227,31 @@ impl WriteTool {
         let no_changes = old_content.is_some() && diff.is_empty();
 
         if append {
-            use std::io::Write;
-            let mut file = match std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&path)
-            {
-                Ok(file) => file,
-                Err(error) => return Err(write_io_error(&path, &error)),
+            let full = match &old_content {
+                Some(old) => format!("{old}{content}"),
+                None => content.clone(),
             };
-            match file.write_all(content.as_bytes()) {
+            let append_res = if crate::file::sandbox_fs::is_routed(ctx) {
+                match crate::file::sandbox_fs::read_to_string_in(ctx, &path) {
+                    Ok(existing) => {
+                        let merged = format!("{existing}{content}");
+                        crate::file::sandbox_fs::atomic_write_in(ctx, &path, &merged)
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        crate::file::sandbox_fs::atomic_write_in(ctx, &path, &content)
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&path)
+                    .and_then(|mut file| file.write_all(content.as_bytes()))
+            };
+            match append_res {
                 Ok(_) => {
-
-                    let full = match &old_content {
-                        Some(old) => format!("{old}{content}"),
-                        None => content.clone(),
-                    };
                     self.files.record_write(&path, &full);
                     crate::file::journal::record_change(
                         &ctx.session_id,
@@ -271,7 +288,7 @@ impl WriteTool {
                         no_changes,
                     });
                 }
-                Err(error) => return Err(write_io_error(&path, &error)),
+                Err(error) => return Err(write_io_error(ctx, &path, &error)),
             }
         }
 
@@ -315,7 +332,7 @@ impl WriteTool {
                     no_changes,
                 })
             }
-            Err(error) => Err(write_io_error(&path, &error)),
+            Err(error) => Err(write_io_error(ctx, &path, &error)),
         }
     }
 }

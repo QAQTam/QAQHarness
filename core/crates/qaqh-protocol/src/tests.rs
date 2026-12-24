@@ -73,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 21, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 22, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -105,6 +105,7 @@ fn core_vocab_primitives_round_trip() {
     round_trip(WorkspaceId::new("WS-1").expect("valid"));
     round_trip(content_hash());
     round_trip(PermissionGrantScope::Session);
+    round_trip(PermissionDecisionKind::ApprovedAlways);
     round_trip(GoalStatus::BudgetLimited);
     round_trip(TurnPhase::WaitingUser);
     round_trip(ModelSelection {

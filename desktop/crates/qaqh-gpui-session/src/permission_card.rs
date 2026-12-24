@@ -3,7 +3,30 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, SharedString, div};
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_protocol::PermissionRequestView;
+use qaqh_protocol::{
+    CommandInteractionResolution, PermissionDecisionKind, PermissionGrantScope,
+    PermissionRequestView,
+};
+
+pub(crate) fn choice_resolution(
+    decision: PermissionDecisionKind,
+) -> Option<CommandInteractionResolution> {
+    match decision {
+        PermissionDecisionKind::Approved => Some(CommandInteractionResolution::Approve {
+            scope: PermissionGrantScope::Once,
+        }),
+        PermissionDecisionKind::ApprovedForSession => Some(CommandInteractionResolution::Approve {
+            scope: PermissionGrantScope::Session,
+        }),
+        PermissionDecisionKind::ApprovedAlways => Some(CommandInteractionResolution::Approve {
+            scope: PermissionGrantScope::Persistent,
+        }),
+        PermissionDecisionKind::Rejected => Some(CommandInteractionResolution::Reject {
+            text: String::new(),
+        }),
+        PermissionDecisionKind::Answered | PermissionDecisionKind::Dismissed => None,
+    }
+}
 
 pub(crate) fn capability_label(category: &str) -> &str {
     let trimmed = category.trim();
@@ -129,5 +152,32 @@ mod tests {
         assert_eq!(risk_label("high"), "高风险");
         assert_eq!(risk_label("medium"), "中风险");
         assert_eq!(risk_label("low"), "低风险");
+    }
+
+    #[test]
+    fn maps_permission_choices_to_scopes() {
+        assert!(matches!(
+            choice_resolution(PermissionDecisionKind::Approved),
+            Some(CommandInteractionResolution::Approve {
+                scope: PermissionGrantScope::Once
+            })
+        ));
+        assert!(matches!(
+            choice_resolution(PermissionDecisionKind::ApprovedForSession),
+            Some(CommandInteractionResolution::Approve {
+                scope: PermissionGrantScope::Session
+            })
+        ));
+        assert!(matches!(
+            choice_resolution(PermissionDecisionKind::ApprovedAlways),
+            Some(CommandInteractionResolution::Approve {
+                scope: PermissionGrantScope::Persistent
+            })
+        ));
+        assert!(matches!(
+            choice_resolution(PermissionDecisionKind::Rejected),
+            Some(CommandInteractionResolution::Reject { .. })
+        ));
+        assert!(choice_resolution(PermissionDecisionKind::Dismissed).is_none());
     }
 }

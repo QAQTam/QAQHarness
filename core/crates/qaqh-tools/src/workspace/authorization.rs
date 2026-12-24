@@ -95,6 +95,10 @@ impl AuthorizedToolCall {
         &self.invocation.tool_name
     }
 
+    pub fn category(&self) -> crate::workspace::permission::ToolCategory {
+        self.invocation.category
+    }
+
     pub fn args(&self) -> &serde_json::Value {
         &self.invocation.args
     }
@@ -276,7 +280,7 @@ fn legacy_tool_call_context(
             crate::workspace::permission::PermissionLevel::from_u8(permission_level),
             true,
         )
-        .with_trusted_roots(load_persisted_trusted_folders()),
+        .with_trusted_roots(load_persisted_trusted_folders_for(workspace_root)),
         exec_default_shell: None,
         exec_max_output_chars: None,
         timeout: Duration::ZERO,
@@ -462,17 +466,16 @@ impl std::fmt::Debug for TrustedFolderStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TrustedFolderStore")
-            .field("trusted_dirs", &self.snapshot())
+            .field("is_empty", &self.is_empty())
             .finish()
     }
 }
 
-pub fn load_persisted_trusted_folders() -> HashSet<PathBuf> {
-    crate::workspace::permission::TrustedFolderSet::load("").set().clone()
+pub fn load_persisted_trusted_folders_for(workspace_root: &Path) -> HashSet<PathBuf> {
+    crate::workspace::permission::TrustedFolderSet::load("").dirs_for(workspace_root)
 }
 
 impl TrustedFolderStore {
-
     pub fn load_default() -> Self {
         Self {
             inner: Arc::new(std::sync::RwLock::new(
@@ -481,23 +484,33 @@ impl TrustedFolderStore {
         }
     }
 
-    pub fn snapshot(&self) -> HashSet<PathBuf> {
+    pub fn snapshot_for_workspace(&self, workspace_root: &Path) -> HashSet<PathBuf> {
         self.inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set()
-            .clone()
+            .dirs_for(workspace_root)
     }
 
-    pub fn trust(&self, dir: &Path) -> Result<(), String> {
+    pub fn is_empty(&self) -> bool {
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
+
+    pub fn trust_for_workspace(&self, workspace_root: &Path, dir: &Path) -> Result<(), String> {
         self.inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .trust(dir);
-        if load_persisted_trusted_folders().contains(&dir.to_path_buf()) {
+            .trust_for(workspace_root, dir);
+        if load_persisted_trusted_folders_for(workspace_root).contains(&dir.to_path_buf()) {
             Ok(())
         } else {
-            Err(format!("persist trusted folder {} failed", dir.display()))
+            Err(format!(
+                "persist trusted folder {} for workspace {} failed",
+                dir.display(),
+                workspace_root.display()
+            ))
         }
     }
 }
@@ -517,27 +530,38 @@ mod tests {
         let store_a = super::TrustedFolderStore::load_default();
         let store_b = super::TrustedFolderStore::load_default();
 
+        let ws_a = root.path().join("ws-a");
+        let ws_b = root.path().join("ws-b");
+        std::fs::create_dir_all(&ws_a).expect("create ws_a");
+        std::fs::create_dir_all(&ws_b).expect("create ws_b");
+
         let dir_a = std::env::temp_dir().join("qaqh-trusted-store-isolation-a");
         std::fs::create_dir_all(&dir_a).expect("create dir_a");
         store_a
-            .trust(&dir_a)
-            .expect("trust(dir_a) must persist and verify");
+            .trust_for_workspace(&ws_a, &dir_a)
+            .expect("trust_for_workspace(ws_a, dir_a) must persist and verify");
 
         assert!(
-            store_a.snapshot().contains(&dir_a),
-            "store A must see its own trust write"
+            store_a.snapshot_for_workspace(&ws_a).contains(&dir_a),
+            "store A must see its own trust write for ws_a"
         );
         assert!(
-            !store_b.snapshot().contains(&dir_a),
-            "store B must never observe store A's trust decision (old GLOBAL_TRUSTED leaked across instances)"
+            !store_a.snapshot_for_workspace(&ws_b).contains(&dir_a),
+            "trust granted for ws_a must never leak into ws_b"
+        );
+        assert!(
+            !store_b.snapshot_for_workspace(&ws_a).contains(&dir_a),
+            "store B must never observe store A's in-memory trust decision"
         );
 
         let dir_b = std::env::temp_dir().join("qaqh-trusted-store-isolation-b");
         std::fs::create_dir_all(&dir_b).expect("create dir_b");
-        store_b.trust(&dir_b).expect("trust(dir_b) must persist");
-        assert!(store_b.snapshot().contains(&dir_b));
-        assert!(store_a.snapshot().contains(&dir_a));
-        assert!(!store_a.snapshot().contains(&dir_b));
+        store_b
+            .trust_for_workspace(&ws_b, &dir_b)
+            .expect("trust_for_workspace(ws_b, dir_b) must persist");
+        assert!(store_b.snapshot_for_workspace(&ws_b).contains(&dir_b));
+        assert!(store_a.snapshot_for_workspace(&ws_a).contains(&dir_a));
+        assert!(!store_a.snapshot_for_workspace(&ws_a).contains(&dir_b));
 
         match previous {
             Some(value) => unsafe {

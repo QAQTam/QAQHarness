@@ -302,6 +302,8 @@ pub enum PermissionDecisionKind {
     Approved,
     /// 本会话内批准。
     ApprovedForSession,
+    /// 始终允许（仅限当前工作区/目标目录持久化，非全局放开）。
+    ApprovedAlways,
     /// 拒绝。
     Rejected,
     /// 已回答（提问类交互）。

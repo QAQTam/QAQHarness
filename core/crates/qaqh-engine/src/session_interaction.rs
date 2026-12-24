@@ -146,6 +146,12 @@ pub(crate) fn build_permission_view(
                 tone: ChoiceTone::Secondary,
             },
             InteractionChoiceView {
+                decision: PermissionDecisionKind::ApprovedAlways,
+                label: "始终允许".into(),
+                description: Some("仅限当前工作区/目标目录，不全局放开".into()),
+                tone: ChoiceTone::Secondary,
+            },
+            InteractionChoiceView {
                 decision: PermissionDecisionKind::Rejected,
                 label: "拒绝".into(),
                 description: None,

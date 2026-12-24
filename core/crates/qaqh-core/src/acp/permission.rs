@@ -67,7 +67,8 @@ impl PermissionPrompt {
             .filter_map(|choice| {
                 let kind = match choice.decision {
                     PermissionDecisionKind::Approved => PermissionOptionKind::AllowOnce,
-                    PermissionDecisionKind::ApprovedForSession => PermissionOptionKind::AllowAlways,
+                    PermissionDecisionKind::ApprovedForSession
+                    | PermissionDecisionKind::ApprovedAlways => PermissionOptionKind::AllowAlways,
                     PermissionDecisionKind::Rejected => PermissionOptionKind::RejectOnce,
 
                     _ => return None,
@@ -100,6 +101,9 @@ impl PermissionPrompt {
                 "approved_for_session" => CommandInteractionResolution::Approve {
                     scope: PermissionGrantScope::Session,
                 },
+                "approved_always" => CommandInteractionResolution::Approve {
+                    scope: PermissionGrantScope::Persistent,
+                },
                 _ => CommandInteractionResolution::Reject {
                     text: "rejected by user".to_string(),
                 },
@@ -122,6 +126,7 @@ pub(super) fn decision_id(decision: PermissionDecisionKind) -> &'static str {
     match decision {
         PermissionDecisionKind::Approved => "approved",
         PermissionDecisionKind::ApprovedForSession => "approved_for_session",
+        PermissionDecisionKind::ApprovedAlways => "approved_always",
         PermissionDecisionKind::Rejected => "rejected",
         PermissionDecisionKind::Answered => "answered",
         PermissionDecisionKind::Dismissed => "dismissed",

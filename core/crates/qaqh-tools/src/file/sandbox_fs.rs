@@ -92,17 +92,26 @@ mod routed {
         }
     }
 
+    pub fn evict_session(session_id: &str) {
+        if let Some(pool) = POOL.get()
+            && let Ok(mut guard) = pool.lock()
+        {
+            guard.remove(session_id);
+        }
+    }
+
     pub fn should_route(spec: &SandboxSpec) -> bool {
         spec.enabled && qaqh_sandbox::helper_exe_path().is_some()
     }
 
     pub fn absolute_path(workspace_root: &Path, path: &str) -> PathBuf {
         let p = Path::new(path);
-        if p.is_absolute() {
+        let joined = if p.is_absolute() {
             p.to_path_buf()
         } else {
             workspace_root.join(p)
-        }
+        };
+        crate::file::permission::normalize_lexically(&joined)
     }
 }
 
@@ -176,6 +185,15 @@ pub(crate) fn is_routed(ctx: &ToolCallContext) -> bool {
         let _ = ctx;
         false
     }
+}
+
+/// Immediately drop any cached sandboxed `fs-worker` for `session_id` (used
+/// after a single-call widened write so elevated handles never linger).
+pub fn evict_session(session_id: &str) {
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    routed::evict_session(session_id);
+    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos"))))]
+    let _ = session_id;
 }
 
 pub(crate) fn walk_files_in(

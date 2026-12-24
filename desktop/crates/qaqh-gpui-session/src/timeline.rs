@@ -19,12 +19,11 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::assets::IconName;
 use qaqh_protocol::{
-    ActivityState, BlockId, ContentRef, PermissionGrantScope, ToolCallId, TurnId, TurnTerminal,
+    ActivityState, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal,
 };
 use qaqh_protocol::{
-    BlockActor, BlockKind, BlockView, ChoiceTone, CommandInteractionResolution,
-    ExecSessionStateView, ImageRefView, InputPurpose, PermissionDecisionKind, InteractionKind,
-    ToolCallStatus, ToolCallView, ToolArtifactView,
+    BlockActor, BlockKind, BlockView, ChoiceTone, ExecSessionStateView, ImageRefView,
+    InputPurpose, InteractionKind, ToolCallStatus, ToolCallView, ToolArtifactView,
 };
 
 use qaqh_gpui_kit::icons::{AppIcon, command_icon, render_app_icon};
@@ -3574,26 +3573,11 @@ impl Render for SessionStore {
                     let uid = interaction.interaction_id.as_str().to_owned();
                     let mut buttons: Vec<AnyElement> = Vec::new();
                     for (choice_index, choice) in interaction.choices.iter().enumerate() {
-                        let resolution = match choice.decision {
-                            PermissionDecisionKind::Approved => {
-                                Some(CommandInteractionResolution::Approve {
-                                    scope: PermissionGrantScope::Once,
-                                })
-                            }
-                            PermissionDecisionKind::ApprovedForSession => {
-                                Some(CommandInteractionResolution::Approve {
-                                    scope: PermissionGrantScope::Session,
-                                })
-                            }
-                            PermissionDecisionKind::Rejected => {
-                                Some(CommandInteractionResolution::Reject {
-                                    text: String::new(),
-                                })
-                            }
-                            PermissionDecisionKind::Answered
-                            | PermissionDecisionKind::Dismissed => None,
+                        let Some(resolution) =
+                            crate::permission_card::choice_resolution(choice.decision)
+                        else {
+                            continue;
                         };
-                        let Some(resolution) = resolution else { continue };
                         let color = match choice.tone {
                             ChoiceTone::Primary => t.accent,
                             ChoiceTone::Secondary => t.ok,

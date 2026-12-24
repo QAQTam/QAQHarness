@@ -467,16 +467,31 @@ impl SessionLoop {
         for dir in &trust_plan.session_dirs {
             self.port.trust_dir(dir.clone());
         }
+        if matches!(
+            effective_scope,
+            PermissionGrantScope::Session | PermissionGrantScope::Persistent
+        ) && !details.category.eq_ignore_ascii_case("read")
+            && trust_plan.session_dirs.is_empty()
+            && !details.paths.is_empty()
+        {
+            log::info!(
+                "[permission] approval for {:?} did not widen trusted_dirs (protected/ancestor/inside-workspace); concrete non-protected writes remain scoped to the single approved target",
+                details.paths
+            );
+        }
         if let Some(store) = self.port.trusted_store.get().cloned().flatten() {
             for dir in &trust_plan.persistent_dirs {
                 let trusted = dir.clone();
+                let ws_for_trust = workspace_root.clone();
                 let store = std::sync::Arc::clone(&store);
-                tokio::task::spawn_blocking(move || store.trust(&trusted))
-                    .await
-                    .expect("trust_folder blocking task must not panic")
-                    .unwrap_or_else(|error| {
-                        log::warn!("[permission] persistent trust write failed: {error}")
-                    });
+                tokio::task::spawn_blocking(move || {
+                    store.trust_for_workspace(&ws_for_trust, &trusted)
+                })
+                .await
+                .expect("trust_folder blocking task must not panic")
+                .unwrap_or_else(|error| {
+                    log::warn!("[permission] persistent trust write failed: {error}")
+                });
             }
         }
         if let Some(cwd_dir) = &trust_plan.cwd_dir {

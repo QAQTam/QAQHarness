@@ -21,7 +21,7 @@ pub use permission::{
 };
 pub use trust_roots::{
     approval_trust_root_allowed, contains_self_administration_path,
-    contains_skill_instruction_root,
+    contains_skill_instruction_root, protected_descendants_under,
 };
 
 pub fn resolve_workspace_path(workspace: &str, path: &str) -> String {

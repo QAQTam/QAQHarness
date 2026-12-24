@@ -244,6 +244,103 @@ pub(crate) fn approved_exec_sandbox_spec(
     }
 }
 
+fn is_builtin_fs_write_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "write" | "edit" | "apply_patch" | "delete" | "delete_file" | "copy_range"
+    )
+}
+
+fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let mut current = path.parent()?;
+    while !current.as_os_str().is_empty() {
+        if current.parent().is_none() {
+            return None;
+        }
+        match std::fs::symlink_metadata(current) {
+            Ok(meta) if meta.file_type().is_symlink() => return None,
+            Ok(meta) if meta.is_dir() => return Some(current.to_path_buf()),
+            Ok(_) => return None,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                current = current.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// 为已获批的内置文件写工具计算单次沙箱策略（覆盖 `Once`、尚不存在的新子目录、
+/// 以及父目录含受保护路径但目标文件本身未受保护的跨工作区写入）。
+/// 返回 `(spec, widened)`；`widened == true` 时调用方须在执行后立即驱逐临时 `fs-worker`。
+pub(crate) fn approved_write_sandbox_spec(
+    base: &qaqh_tools::workspace::tool_api::SandboxSpec,
+    tool_name: &str,
+    category: ToolCategory,
+    resources: &[PathBuf],
+    workspace_root: &Path,
+    approved: bool,
+) -> Result<(qaqh_tools::workspace::tool_api::SandboxSpec, bool), String> {
+    if !approved
+        || !base.enabled
+        || category != ToolCategory::Write
+        || !is_builtin_fs_write_tool(tool_name)
+        || resources.is_empty()
+    {
+        return Ok((base.clone(), false));
+    }
+
+    let ws_norm = qaqh_tools::workspace::resolve_target_path(workspace_root.to_path_buf());
+    let mut spec = base.clone();
+    let mut widened = false;
+
+    for raw in resources {
+        if raw.as_os_str().is_empty() {
+            continue;
+        }
+        let target = qaqh_tools::workspace::normalize_lexically(
+            &qaqh_tools::workspace::resolve_target_path_in(raw.clone(), &ws_norm),
+        );
+        if qaqh_tools::workspace::path_within_dir(&target, &ws_norm) {
+            continue;
+        }
+        if base.writable_roots.iter().any(|root| {
+            let root_norm = qaqh_tools::workspace::resolve_target_path(root.clone());
+            qaqh_tools::workspace::path_within_dir(&target, &root_norm)
+                && std::fs::symlink_metadata(&root_norm).is_ok_and(|meta| meta.is_dir())
+        }) {
+            continue;
+        }
+        if !approval_trust_root_allowed(&target, &ws_norm) {
+            return Err(format!(
+                "protected path {} cannot be widened for sandboxed file write",
+                target.display()
+            ));
+        }
+        let Some(mount_dir) = nearest_existing_dir(&target) else {
+            return Err(format!(
+                "cannot locate a safe non-root existing parent directory for {}",
+                target.display()
+            ));
+        };
+        if !spec.writable_roots.contains(&mount_dir) {
+            spec.writable_roots.push(mount_dir.clone());
+            widened = true;
+        }
+        if !approval_trust_root_allowed(&mount_dir, &ws_norm) {
+            for protected in qaqh_tools::permission::protected_descendants_under(&mount_dir, &ws_norm)
+            {
+                if !spec.deny_write_paths.contains(&protected) {
+                    spec.deny_write_paths.push(protected);
+                    widened = true;
+                }
+            }
+        }
+    }
+
+    Ok((spec, widened))
+}
+
 /// 挑战是否可被既有会话授权替代“本次审批”。
 ///
 /// 两把独立的锁：
@@ -464,5 +561,100 @@ mod tests {
             base,
             "only exec_command can ever switch to the disabled spec"
         );
+    }
+
+    #[test]
+    fn approved_write_sandbox_spec_handles_parent_of_workspace_new_subdirs_and_denies_protected_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = qaqh_tools::workspace::resolve_target_path(temp.path().to_path_buf());
+        let ws = parent.join("QAQHarness");
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(ws.join(".qaqh")).unwrap();
+        let base = qaqh_tools::workspace::tool_api::SandboxSpec::workspace_write(ws.clone());
+
+        // Regression: writing ../test.md (parent is workspace ancestor) must mount parent
+        // for this single call while overlaying workspace .git and .qaqh read-only.
+        let sibling_file = parent.join("test.md");
+        let (spec, widened) = approved_write_sandbox_spec(
+            &base,
+            "write",
+            ToolCategory::Write,
+            std::slice::from_ref(&sibling_file),
+            &ws,
+            true,
+        )
+        .expect("ordinary file under workspace ancestor should be allowed for single write");
+        assert!(widened);
+        assert!(spec.writable_roots.contains(&parent));
+        assert!(spec.deny_write_paths.contains(&ws.join(".git")));
+        assert!(spec.deny_write_paths.contains(&ws.join(".qaqh")));
+
+        // New nonexistent nested dir falls back to nearest existing non-root ancestor.
+        let other = parent.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let nested_new = other.join("a").join("b").join("new.md");
+        let (nested_spec, nested_widened) = approved_write_sandbox_spec(
+            &base,
+            "write",
+            ToolCategory::Write,
+            &[nested_new],
+            &ws,
+            true,
+        )
+        .expect("new nested external directory should mount nearest existing parent");
+        assert!(nested_widened);
+        assert!(nested_spec.writable_roots.contains(&other));
+
+        // Protected target itself must fail closed.
+        assert!(
+            approved_write_sandbox_spec(
+                &base,
+                "write",
+                ToolCategory::Write,
+                &[ws.join(".git").join("config")],
+                &ws,
+                true,
+            )
+            .is_ok(),
+            "inside-workspace targets stay handled by existing workspace mount (not widened)"
+        );
+        let home = qaqh_config::platform::home_dir();
+        if home.is_absolute() {
+            assert!(
+                approved_write_sandbox_spec(
+                    &base,
+                    "write",
+                    ToolCategory::Write,
+                    &[home.join(".ssh").join("config")],
+                    &ws,
+                    true,
+                )
+                .is_err(),
+                "sensitive home target must fail closed"
+            );
+        }
+        assert!(
+            approved_write_sandbox_spec(
+                &base,
+                "write",
+                ToolCategory::Write,
+                &[PathBuf::from("/test.md")],
+                &ws,
+                true,
+            )
+            .is_err(),
+            "direct child of filesystem root must fail closed (never mount /)"
+        );
+        let (not_approved, w) = approved_write_sandbox_spec(
+            &base,
+            "write",
+            ToolCategory::Write,
+            &[sibling_file],
+            &ws,
+            false,
+        )
+        .unwrap();
+        assert!(!w);
+        assert_eq!(not_approved, base);
     }
 }

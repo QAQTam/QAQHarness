@@ -85,7 +85,7 @@ pub(super) fn to_interaction_view(
             let (decision, label) = match option.kind {
                 PermissionOptionKind::AllowOnce => (PermissionDecisionKind::Approved, "允许一次"),
                 PermissionOptionKind::AllowAlways => {
-                    (PermissionDecisionKind::ApprovedForSession, "始终允许")
+                    (PermissionDecisionKind::ApprovedAlways, "始终允许")
                 }
                 PermissionOptionKind::RejectOnce => (PermissionDecisionKind::Rejected, "拒绝"),
                 PermissionOptionKind::RejectAlways => (PermissionDecisionKind::Rejected, "始终拒绝"),
@@ -96,7 +96,9 @@ pub(super) fn to_interaction_view(
                 label: label.to_string(),
                 description: None,
                 tone: match decision {
-                    PermissionDecisionKind::Approved | PermissionDecisionKind::ApprovedForSession => {
+                    PermissionDecisionKind::Approved
+                    | PermissionDecisionKind::ApprovedForSession
+                    | PermissionDecisionKind::ApprovedAlways => {
                         ChoiceTone::Primary
                     }
                     PermissionDecisionKind::Rejected => ChoiceTone::Destructive,

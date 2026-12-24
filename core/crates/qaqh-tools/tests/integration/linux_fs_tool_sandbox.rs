@@ -132,3 +132,91 @@ fn write_and_read_tools_enforce_os_sandbox_without_permission_layer() {
     assert_eq!(fs::read(ws.join(".git/config")).unwrap(), b"keep-git");
     assert_eq!(fs::read(ws.join(".qaqh/hooks.toml")).unwrap(), b"keep-hooks");
 }
+
+#[test]
+fn approved_parent_write_succeeds_while_nested_workspace_control_dirs_stay_readonly() {
+    let caps = SandboxCapabilities::detect();
+    if !caps.bubblewrap {
+        eprintln!("skipping approved_parent_write: bubblewrap unavailable");
+        return;
+    }
+    configure_helper_exe();
+
+    let parent_dir = tempfile::tempdir().expect("parent tempdir");
+    let parent = fs::canonicalize(parent_dir.path()).expect("canonical parent");
+    let ws = parent.join("QAQHarness");
+    fs::create_dir_all(ws.join(".git")).expect("create .git");
+    fs::write(ws.join(".git/config"), b"keep-git").expect("seed .git/config");
+    fs::create_dir_all(ws.join(".qaqh")).expect("create .qaqh");
+    fs::write(ws.join(".qaqh/hooks.toml"), b"keep-hooks").expect("seed .qaqh/hooks.toml");
+
+    let mut ctx = sandbox_ctx(&ws, "ses-linux-parent-write");
+    // Exact shape produced by `approved_write_sandbox_spec` for `write("../test.md")`:
+    // parent is added AFTER ws (so bwrap must sort shallower-first), and workspace
+    // control dirs are explicitly overlaid read-only via `deny_write_paths`.
+    ctx.sandbox_spec.writable_roots.push(parent.clone());
+    ctx.sandbox_spec.deny_write_paths.push(ws.join(".git"));
+    ctx.sandbox_spec.deny_write_paths.push(ws.join(".qaqh"));
+
+    let writer = WriteTool {
+        files: FileRuntime::default(),
+    };
+    let target = parent.join("test.md");
+    writer
+        .execute(
+            &ctx,
+            WriteArgs {
+                path: "../test.md".to_owned(),
+                content: "approved sibling write ok\n".to_owned(),
+                append: false,
+            },
+        )
+        .expect("approved write to ../test.md must succeed inside sandbox");
+    assert_eq!(
+        fs::read_to_string(&target).expect("read ../test.md"),
+        "approved sibling write ok\n"
+    );
+
+    // Append mode must also route through sandbox_fs (both positive and negative).
+    writer
+        .execute(
+            &ctx,
+            WriteArgs {
+                path: "../test.md".to_owned(),
+                content: "appended line\n".to_owned(),
+                append: true,
+            },
+        )
+        .expect("approved append to ../test.md must succeed inside sandbox");
+    assert_eq!(
+        fs::read_to_string(&target).expect("read appended ../test.md"),
+        "approved sibling write ok\nappended line\n"
+    );
+
+    // Nested `.git` and `.qaqh` under workspace must STILL be read-only inside bwrap!
+    for protected in [ws.join(".git/config"), ws.join(".qaqh/hooks.toml")] {
+        let _ = writer
+            .execute(
+                &ctx,
+                WriteArgs {
+                    path: protected.to_string_lossy().into_owned(),
+                    content: "pwned".to_owned(),
+                    append: false,
+                },
+            )
+            .expect_err("nested protected dir must remain read-only");
+        let _ = writer
+            .execute(
+                &ctx,
+                WriteArgs {
+                    path: protected.to_string_lossy().into_owned(),
+                    content: "pwned-append".to_owned(),
+                    append: true,
+                },
+            )
+            .expect_err("append to nested protected dir must remain read-only");
+    }
+    assert_eq!(fs::read(ws.join(".git/config")).unwrap(), b"keep-git");
+    assert_eq!(fs::read(ws.join(".qaqh/hooks.toml")).unwrap(), b"keep-hooks");
+    qaqh_tools::file::sandbox_fs::evict_session("ses-linux-parent-write");
+}

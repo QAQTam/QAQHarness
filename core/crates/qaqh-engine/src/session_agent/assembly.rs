@@ -383,7 +383,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
     }
     let persisted_trusted_dirs = trusted_store
         .as_ref()
-        .map(|store| store.snapshot())
+        .map(|store| store.snapshot_for_workspace(&workspace_root))
         .unwrap_or_default();
     let policy = tool_policy(
         workspace_root.clone(),

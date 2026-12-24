@@ -667,56 +667,93 @@ pub fn needs_permission(
     }
 }
 
+fn workspace_trust_key(workspace_root: &Path) -> String {
+    normalize_lexically(&resolve_target_path(workspace_root.to_path_buf()))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 按工作区隔离的持久化信任目录集合（`始终允许` 仅针对所属工作区生效，非全局放开）。
 pub struct TrustedFolderSet {
     session_id: String,
-    dirs: HashSet<PathBuf>,
+    by_workspace: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl TrustedFolderSet {
-
     pub fn load(session_id: &str) -> Self {
         let path = trusted_folders_path(session_id);
-        let dirs = if path.exists() {
-            std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                .map(|v| v.into_iter().map(PathBuf::from).collect())
-                .unwrap_or_default()
+        let by_workspace = if path.exists() {
+            match std::fs::read_to_string(&path) {
+                Ok(raw) => match serde_json::from_str::<std::collections::BTreeMap<String, Vec<String>>>(&raw) {
+                    Ok(map) => map,
+                    Err(error) => {
+                        log::warn!(
+                            "[permission] ignoring unrecognized trusted_folders format at {} (fail-closed): {error}",
+                            path.display()
+                        );
+                        std::collections::BTreeMap::new()
+                    }
+                },
+                Err(error) => {
+                    log::warn!(
+                        "[permission] failed to read trusted_folders at {}: {error}",
+                        path.display()
+                    );
+                    std::collections::BTreeMap::new()
+                }
+            }
         } else {
-            HashSet::new()
+            std::collections::BTreeMap::new()
         };
         Self {
             session_id: session_id.to_string(),
-            dirs,
+            by_workspace,
         }
     }
 
-    pub fn trust(&mut self, dir: &Path) {
-        self.dirs.insert(dir.to_path_buf());
-        self.save();
+    pub fn trust_for(&mut self, workspace_root: &Path, dir: &Path) {
+        let key = workspace_trust_key(workspace_root);
+        let dir_str = dir.to_string_lossy().into_owned();
+        if key.is_empty() || dir_str.is_empty() {
+            return;
+        }
+        let list = self.by_workspace.entry(key).or_default();
+        if !list.contains(&dir_str) {
+            list.push(dir_str);
+            self.save();
+        }
     }
 
-    pub fn contains(&self, dir: &Path) -> bool {
-        self.dirs.contains(dir)
+    pub fn dirs_for(&self, workspace_root: &Path) -> HashSet<PathBuf> {
+        let key = workspace_trust_key(workspace_root);
+        self.by_workspace
+            .get(&key)
+            .map(|list| list.iter().map(PathBuf::from).collect())
+            .unwrap_or_default()
     }
 
-    pub fn set(&self) -> &HashSet<PathBuf> {
-        &self.dirs
+    pub fn contains_for(&self, workspace_root: &Path, dir: &Path) -> bool {
+        let key = workspace_trust_key(workspace_root);
+        let dir_str = dir.to_string_lossy();
+        self.by_workspace
+            .get(&key)
+            .is_some_and(|list| list.iter().any(|entry| entry == dir_str.as_ref()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_workspace.values().all(Vec::is_empty)
     }
 
     fn save(&self) {
         let path = trusted_folders_path(&self.session_id);
-
         let Some(dir) = path.parent() else {
             return;
         };
         let _ = std::fs::create_dir_all(dir);
-        let list: Vec<String> = self
-            .dirs
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        let _ = std::fs::write(&path, serde_json::to_string(&list).unwrap_or_default());
+        let _ = std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&self.by_workspace).unwrap_or_default(),
+        );
     }
 }
 

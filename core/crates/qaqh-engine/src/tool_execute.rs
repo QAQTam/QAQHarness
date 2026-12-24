@@ -132,6 +132,26 @@ impl WorkspaceToolPort {
             authorized.args(),
             user_approved_challenge,
         );
+        let (write_spec, widened_fs_worker) = match crate::tool_job::approved_write_sandbox_spec(
+            &context.sandbox_spec,
+            authorized.tool_name(),
+            authorized.category(),
+            authorized.resources(),
+            &context.workspace_root,
+            user_approved_challenge,
+        ) {
+            Ok(res) => res,
+            Err(reason) => {
+                self.lifecycle.settled(
+                    &request.call_id,
+                    &request.tool_name,
+                    args_json.clone(),
+                    failed_settlement("permission_denied", &reason, None, None),
+                );
+                return Err(ToolFailure::Denied(reason));
+            }
+        };
+        context.sandbox_spec = write_spec;
         context.cancellation = cancel;
 
         let run = self
@@ -139,14 +159,18 @@ impl WorkspaceToolPort {
             .started(&request.call_id, &request.tool_name, args_json.clone());
 
         let causal = self.causal_seed_for_turn(&request.turn_id);
-        let exec_result = match qaqh_tools::workspace::execution::dispatch_authorized_v2_with_causal(
+        let session_id_for_evict = context.session_id.clone();
+        let exec_result = qaqh_tools::workspace::execution::dispatch_authorized_v2_with_causal(
             authorized,
             context,
             &self.manager,
             causal,
         )
-        .await
-        {
+        .await;
+        if widened_fs_worker {
+            qaqh_tools::file::sandbox_fs::evict_session(&session_id_for_evict);
+        }
+        let exec_result = match exec_result {
             Some(result) => result,
             None => {
                 let metrics = run_metrics(&run);

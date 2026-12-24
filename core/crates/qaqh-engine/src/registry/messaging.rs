@@ -104,11 +104,14 @@ impl AgentRegistry {
                 crate::session_agent::assembly::provider_spec(&config, Vec::new())?;
             let workspace_root = super::spawn::ensure_session_workspace(&self.owners, session_id)?;
 
+            let persisted_trusted = self
+                .trusted_folders
+                .snapshot_for_workspace(&workspace_root);
             let policy = crate::session_agent::assembly::tool_policy(
                 workspace_root,
                 config.permission_level,
                 role,
-                self.trusted_folders.snapshot(),
+                persisted_trusted,
                 config.sandbox.enabled,
                 config.sandbox.allow_network,
             );

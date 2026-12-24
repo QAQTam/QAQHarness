@@ -328,6 +328,10 @@ pub(crate) fn build_bwrap_argv(
 
     push_minimal_system_root(&mut args)?;
 
+    // Bind shallower writable roots first so a parent mount never shadows a
+    // deeper root or its TOP_LEVEL_PROTECTED overlays.
+    writable_roots.sort_by_key(|root| (root.as_path().components().count(), root.to_string()));
+
     // Mount writable roots first, then overlay read-only/denied protected paths.
     for root in &writable_roots {
         let root_str = root.to_string();

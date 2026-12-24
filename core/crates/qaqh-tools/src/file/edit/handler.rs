@@ -193,14 +193,19 @@ impl EditTool {
 
         let write_content = splice_raw(&raw, &new, &outcome.matches, endings);
         if let Err(error) = crate::file::sandbox_fs::atomic_write_in(ctx, &path, &write_content) {
+            let hint = if error.kind() == std::io::ErrorKind::PermissionDenied
+                && crate::file::sandbox_fs::is_routed(ctx)
+            {
+                "No changes were written; the OS sandbox boundary blocked this write (not a host chmod issue). Re-request approval or check if the path is protected."
+            } else {
+                "No changes were written; resolve the issue (permissions, disk, file lock) and retry the edit."
+            };
             return Err(mutation_error(
                 "write_failed",
                 format!(
                     "edit: atomic write failed for {raw_path}: {error} — the file on disk was NOT modified"
                 ),
-                Some(
-                    "No changes were written; resolve the issue (permissions, disk, file lock) and retry the edit.",
-                ),
+                Some(hint),
                 json!({}),
             ));
         }

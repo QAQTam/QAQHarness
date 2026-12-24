@@ -580,9 +580,9 @@ async fn session_approval_never_trusts_or_persists_self_managed_paths() {
         policy.sandbox_spec.writable_roots
     );
     assert!(
-        h.store.snapshot().is_empty(),
+        h.store.snapshot_for_workspace(&h.ws).is_empty(),
         "Session scope must not persist trusted dirs: {:?}",
-        h.store.snapshot()
+        h.store.snapshot_for_workspace(&h.ws)
     );
     assert!(!h.persisted_store_file().exists());
 }
@@ -627,9 +627,9 @@ async fn persistent_approval_never_trusts_or_persists_self_managed_paths() {
         policy.sandbox_spec.writable_roots
     );
     assert!(
-        h.store.snapshot().is_empty(),
+        h.store.snapshot_for_workspace(&h.ws).is_empty(),
         "A-5: self-managed paths must never be persisted: {:?}",
-        h.store.snapshot()
+        h.store.snapshot_for_workspace(&h.ws)
     );
     assert!(
         !h.persisted_store_file().exists(),
@@ -702,7 +702,7 @@ async fn approval_paths_in_skill_directories_never_enter_trust_or_persist() {
             "A-5: skill instruction paths must never enter writable_roots: {:?}",
             policy.sandbox_spec.writable_roots
         );
-        assert!(h.store.snapshot().is_empty());
+        assert!(h.store.snapshot_for_workspace(&h.ws).is_empty());
     }
 
     {
@@ -716,9 +716,9 @@ async fn approval_paths_in_skill_directories_never_enter_trust_or_persist() {
             policy.trusted_dirs
         );
         assert!(
-            h.store.snapshot().is_empty(),
+            h.store.snapshot_for_workspace(&h.ws).is_empty(),
             "A-5: skill instruction paths must never be persisted: {:?}",
-            h.store.snapshot()
+            h.store.snapshot_for_workspace(&h.ws)
         );
         assert!(
             !h.persisted_store_file().exists(),
@@ -756,17 +756,23 @@ async fn ordinary_external_path_keeps_folder_trust_and_persistent_store_semantic
         policy.sandbox_spec.writable_roots
     );
     assert!(
-        h.store.snapshot().is_empty(),
+        h.store.snapshot_for_workspace(&h.ws).is_empty(),
         "Session scope stays in memory only: {:?}",
-        h.store.snapshot()
+        h.store.snapshot_for_workspace(&h.ws)
     );
 
     h.approve(&details, &input, PermissionGrantScope::Persistent, false)
         .await;
     assert!(
-        h.store.snapshot().contains(&expected),
-        "Persistent scope still persists an ordinary trusted dir: {:?}",
-        h.store.snapshot()
+        h.store.snapshot_for_workspace(&h.ws).contains(&expected),
+        "Persistent scope persists an ordinary trusted dir for this workspace: {:?}",
+        h.store.snapshot_for_workspace(&h.ws)
+    );
+    let other_ws = outside.path().join("other-workspace");
+    std::fs::create_dir_all(&other_ws).unwrap();
+    assert!(
+        !h.store.snapshot_for_workspace(&other_ws).contains(&expected),
+        "Persistent scope must stay scoped to the approving workspace, never global"
     );
     assert!(h.persisted_store_file().exists());
 }

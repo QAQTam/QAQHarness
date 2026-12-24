@@ -152,6 +152,50 @@ fn is_sensitive_home_path(candidate: &Path) -> bool {
         .any(|protected| path_within_dir(candidate, &protected))
 }
 
+/// 收集落在 `mount_dir` 之内的受保护子路径（仅返回自身存在或直接父目录存在、
+/// 可在 `bwrap` 中安全挂载只读覆盖的条目；跳过已被更浅受保护祖先覆盖的子项）。
+pub fn protected_descendants_under(mount_dir: &Path, workspace_root: &Path) -> Vec<PathBuf> {
+    let mount = normalized(mount_dir);
+    if mount.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let mut candidates = workspace_protected_paths(workspace_root);
+    let data_dir = qaqh_config::platform::data_dir();
+    if data_dir.is_absolute() {
+        candidates.push(data_dir);
+    }
+    candidates.extend(self_administration_paths());
+    candidates.extend(qaqh_skills::skill_roots(workspace_root));
+    candidates.extend(sensitive_home_dirs());
+
+    let mut normalized_candidates: Vec<PathBuf> = candidates
+        .into_iter()
+        .map(|raw| normalized(&raw))
+        .filter(|protected| {
+            !protected.as_os_str().is_empty()
+                && *protected != mount
+                && path_within_dir(protected, &mount)
+        })
+        .collect();
+    normalized_candidates.sort_by_key(|p| (p.components().count(), p.clone()));
+    normalized_candidates.dedup();
+
+    let mut out: Vec<PathBuf> = Vec::new();
+    for protected in normalized_candidates {
+        if out.iter().any(|existing| path_within_dir(&protected, existing)) {
+            continue;
+        }
+        let mountable = std::fs::symlink_metadata(&protected).is_ok()
+            || protected
+                .parent()
+                .is_some_and(|parent| std::fs::symlink_metadata(parent).is_ok());
+        if mountable {
+            out.push(protected);
+        }
+    }
+    out
+}
+
 /// B7 / A-5：候选目录（或文件）是否允许进入 `trusted_dirs` / `writable_roots` 或持久化。
 ///
 /// 失败即拒绝：空路径、文件系统根目录、受保护路径或 skill 路径自身、
