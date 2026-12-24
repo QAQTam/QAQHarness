@@ -1,64 +1,172 @@
-# QAQHarness (`27.0.0`)
+# QAQHarness
 
-Rust Native AI Agent Harness Monorepo（四 Workspace + 移动端架构：`core/` 核心 + `desktop/` GPUI 桌面端 + `tui/` 终端 UI + `pets/` 原生桌宠 + `mobile/` 移动端工程）。
+A Rust-native AI agent harness monorepo built around **RingingV3** — a strongly typed, multiplexed `postcard` protocol shared across the headless daemon, native desktop app, terminal UI, desktop pet, and mobile clients.
 
-> 由原 `qaqh-backend`、`qaqh-gpui`、`qaqh-tui-app` 等仓库合流演进而来，统一以 **RingingV3**（强类型 `postcard` + 多路复用帧传输）作为跨端唯一协议。协议修订号以 [`core/crates/qaqh-protocol/protocol_rev.txt`](core/crates/qaqh-protocol/protocol_rev.txt) 为单一来源：当前 `main` 为 `16`（RingingV3 去重与 `GitStatus` 全量透传）。
+The repository consists of **four Rust workspaces** (`core/`, `desktop/`, `tui/`, `pets/`) and **mobile projects** (`mobile/android/`, `mobile/harmony/`). Release versions follow Git tags (`v*`) and workspace manifests (`core/Cargo.toml`, `desktop/Cargo.toml`, `tui/Cargo.toml`); the single source of truth for the wire protocol revision is [`core/crates/qaqh-protocol/protocol_rev.txt`](core/crates/qaqh-protocol/protocol_rev.txt).
 
-## 当前状态（2026-12-21）
+> [!NOTE]
+> Release notes are generated automatically from Git history and release commit bodies by [`scripts/generate-release-notes.py`](scripts/generate-release-notes.py). See [GitHub Releases](https://github.com/QAQTam/QAQHarness/releases) for per-version changes (`latest` for stable, `v*-canary.*` for prerelease builds).
 
-- **活跃路线**：[`docs/v27.0/V27_0_RC_PLAN.md`](docs/v27.0/V27_0_RC_PLAN.md) — `rc.1` → `rc.6` → `27.0.0` GA。`rc.1` 的三来源 Hooks UI（桌面端 **工具 → Hooks**）、`InspectHooks` / `SetProjectHooksTrust` 信任 RPC 与内置 `qaqh-hooks` 技能已落码。
-- **Windows 沙箱**：[`ADR-0080`](docs/adr/0080-windows-mxc-execution-layer-and-linux-freeze.md) 的 Windows 核心已实施并合入 `main`：唯一后端为 MXC ProcessContainer（`mxc-sdk =1.3.0`、`protocol_rev = 14`），旧 `WindowsToken` / `WindowsRedirect` / ProjFS 后端已物理删除；真实行为自检签发证明，失败不回落裸跑。偏差与未验项见 ADR §实施记录（桌面端编译/真实 MXC CI runner、审批 UI 扩展等仍待收口）。Linux/macOS 本阶段冻结。
-- **冻结 / 挂起**：`agy` / ACP 复用深化、第三方插件市场清单兼容层不再投入；除 Windows 沙箱重设计外不做底层重构。旧 `alpha/beta` 规划已归档至 [`docs/v27.0/archive/`](docs/v27.0/archive/README.md)。
+---
 
-## 目录结构
+## Highlights
 
-- `core/` — **核心 Workspace**（17 个活跃成员 crate + 1 个暂未接线的 `qaqh-harmony-napi`：RingingV3 `qaqh-protocol` / `qaqh-transport` / `qaqh-client`、`qaqh-llm`、`qaqh-engine`、`qaqh-session`、`qaqh-tools`、`qaqh-subagent`、`qaqh-mcp`、`qaqh-skills`、`qaqh-auth`、`qaqh-config`、`qaqh-sandbox`、`qaqh-gitx`、`qaqh-tool-core`、`qaqh-ffi`、`qaqh-core`）
-- `desktop/` — **桌面端 Workspace**（纯原生 GPUI 桌面应用 `qaqh-gpui` 及 `qaqh-gpui-{wire,kit,render,session,shell}`，零 WebView，通过 RingingV3 连接核心）
-- `tui/` — **终端 UI Workspace**（独立 `qaqh-tui` crate，基于 `ratatui` + RingingV3 直连核心）
-- `pets/` — **跨平台原生桌宠 Workspace**（独立 `qaqh-pet` crate，版本 `0.2.0`，`tiny-skia` 纯 CPU 软光栅 + RingingV3；接入计划见 [`PET_CROSS_PLATFORM_REWRITE_PLAN.md`](docs/v27.0/PET_CROSS_PLATFORM_REWRITE_PLAN.md)）
-- `mobile/` — **移动端工程**（`mobile/android/` 与 `mobile/harmony/`，分别对接 `core/crates/qaqh-ffi` 与 `core/crates/qaqh-harmony-napi`）
-- `docs/` — 全仓架构决策记录（[ADR 索引](docs/adr/README.md)）与版本执行蓝图
-- `scripts/` — 六维硬标准静态铁闸（`hard-standard-static.sh`）、跨端联动门禁（`hard-standard-gpui-bridge.sh`）与打包脚本（`package.py`）
-- `justfile` — 跨平台（Linux/macOS bash + Windows pwsh7）统一构建、门禁与打包入口
-- `package/` — 本地打包产物目录（已忽略不入库）
-- `AGENTS.md` — 《项目宪法 v2》
+- **Single cross-client protocol (RingingV3)**: Strongly typed `postcard` frames over local IPC multiplexing with fail-closed version/fingerprint handshakes and zero V2/JSON compatibility layers.
+- **Native clients with zero WebView**:
+  - **Desktop (`qaqh-gpui`)**: Pure native GPU UI built on `gpui-kit` (`=1.1.0`), streaming markdown/code highlighting, built-in terminal (`alacritty_terminal`), Git blame/diff views, theme packs, and Hooks management.
+  - **Terminal UI (`qaqh-tui`)**: Fullscreen `ratatui` client with timeline replay, subagent/team inspection, exec tail panel ([ADR-0087](docs/adr/0087-tui-three-zone-layout-and-exec-tail-panel.md)), mouse support, and local reduced-motion performance mode.
+  - **Desktop Pet (`qaqh-pet`)**: Pure CPU soft-raster companion (`tiny-skia` + `cosmic-text`) with transparent click-through rendering on Wayland (`wlr-layer-shell`), X11, and Windows layered windows.
+- **Fail-closed sandboxing**: OS-level containment with in-process behavioral proofs rather than silent fallback to unsandboxed execution.
+- **Unified CLI**: `qaqh` launches the TUI by default, starts the desktop app, manages the headless daemon, runs non-interactive turns, invokes sandboxed tools directly, or exposes an ACP stdio adapter.
 
-## 快速使用（`just`）
+---
+
+## Platform & Sandbox Status
+
+| Target | Release Artifacts | Sandbox / Runtime Status | Notes |
+| --- | --- | --- | --- |
+| **Linux** (x86_64) | `.tar.gz` archive & Arch `.pkg.tar.zst` (`qaqh`, `qaqh-gpui`, `qaqh-tui`) | **Enforced** via `bwrap` + inner helper + Landlock + seccomp (blocks `AF_UNIX` when network is denied) with behavioral proof ([ADR-0086](docs/adr/0086-linux-sandbox-package-c-and-macos-fail-closed.md)) | Requires Wayland/X11 + Vulkan drivers for `qaqh-gpui`. `qaqh-pet` is built separately on Linux. |
+| **Windows** (x86_64) | NSIS installer (`qaqh`, `qaqh-gpui`, `qaqh-tui`, `qaqh-pet`) | **Enforced** via MXC ProcessContainer (`mxc-sdk =1.3.0`) with behavioral proof ([ADR-0080](docs/adr/0080-windows-mxc-execution-layer-and-linux-freeze.md)) | Legacy `WindowsToken` / `WindowsRedirect` / ProjFS backends have been removed. |
+| **macOS** | CI builds temporarily paused (hosted ARM64 runner capacity) | **Fail-closed** during freeze ([ADR-0086](docs/adr/0086-linux-sandbox-package-c-and-macos-fail-closed.md)) | Never silently falls back to unsandboxed execution; requires explicit elevation approval. |
+| **Android** | Debug APK built in [Android CI](.github/workflows/android.yml) | UniFFI bridge via `core/crates/qaqh-ffi` (JDK 25, SDK 37, NDK `30.0.16248370`) | Targets `aarch64-linux-android` and `x86_64-linux-android`. |
+| **HarmonyOS** | Not yet wired into active CI | `core/crates/qaqh-harmony-napi` currently excluded from `core/Cargo.toml` | Pending RingingV3 cutover. |
+
+See [ADR-0080](docs/adr/0080-windows-mxc-execution-layer-and-linux-freeze.md) and [ADR-0086](docs/adr/0086-linux-sandbox-package-c-and-macos-fail-closed.md) for verified coverage and remaining unverified environments.
+
+---
+
+## Repository Layout
+
+| Path | Description |
+| --- | --- |
+| `core/` | Core Rust workspace (17 active crates: `qaqh-protocol`, `qaqh-transport`, `qaqh-client`, `qaqh-core`, `qaqh-engine`, `qaqh-session`, `qaqh-llm`, `qaqh-tools`, `qaqh-tool-core`, `qaqh-sandbox`, `qaqh-subagent`, `qaqh-mcp`, `qaqh-skills`, `qaqh-auth`, `qaqh-config`, `qaqh-gitx`, `qaqh-ffi`; `qaqh-harmony-napi` excluded) |
+| `desktop/` | Native GPUI desktop workspace (`qaqh-gpui` and `qaqh-gpui-{wire,kit,render,session,shell}`) |
+| `tui/` | Standalone `ratatui` terminal client workspace (`qaqh-tui`) |
+| `pets/` | Standalone cross-platform desktop pet workspace (`qaqh-pet`, `0.2.0`) |
+| `mobile/` | Native mobile client projects (`mobile/android/`, `mobile/harmony/`) |
+| `docs/` | Architecture Decision Records ([ADR index](docs/adr/README.md)), specs, and archived roadmaps |
+| `scripts/` | Static anti-corruption gates (`hard-standard-static.sh`), cross-client bridge gate (`hard-standard-gpui-bridge.sh`), sandbox guard (`sandbox-b12-guard.sh`), packaging (`package.py`, `arch_package.py`, `nsis-package.ps1`), and version/release helpers |
+| `justfile` | Unified cross-platform build, test, gate, and packaging task runner |
+| `AGENTS.md` | Repository engineering constitution and architecture rules |
+| `CONTRIBUTING.md` | Commit conventions, local verification, ADR workflow, and release process |
+
+---
+
+## Getting Started
+
+### Option 1: Install from Releases
+
+Download the latest archive or NSIS installer from [GitHub Releases](https://github.com/QAQTam/QAQHarness/releases).
+
+- **Linux**: extract the archive and run `bash install.sh` (installs to `~/.local` by default, or pass an explicit prefix). Uninstall with `bash uninstall.sh` (preserves sessions, config, and drafts).
+  - Tray quit confirmation dialogs require a native dialog helper (`kdialog` on KDE, `zenity` on GNOME, or `yad`).
+- **Windows**: run the NSIS installer (bundles `qaqh`, `qaqh-gpui`, `qaqh-tui`, and `qaqh-pet`).
+
+On first launch, clients automatically discover or start `qaqh serve`. Configure providers, models, API keys, or browser-based accounts (`chatgpt_plan` / `deepseek_account`) in **Settings**.
+
+### Option 2: Build & Install from Source
+
+#### Prerequisites
+
+- Rust toolchain pinned by [`rust-toolchain.toml`](rust-toolchain.toml) (`nightly-2026-12-02` with `rustfmt`, `clippy`, `rust-src`, and `rustc-codegen-cranelift-preview`)
+- [`just`](https://github.com/casey/just) command runner, [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`), and Python 3
+- **Linux desktop build dependencies** (Debian/Ubuntu names from [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+  ```bash
+  sudo apt-get install -y \
+    libasound2-dev libfontconfig1-dev libxkbcommon-dev \
+    libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config
+  ```
+- **Linux sandbox integration tests** additionally require `bubblewrap` (`bwrap`).
+
+> [!IMPORTANT]
+> Do **not** run multiple `cargo` processes concurrently on the same host. Every `just` recipe runs the concurrency guard first (`scripts/cargo-guard.sh` on Unix, `scripts/cargo-guard.ps1` on Windows) and fails closed if another build is active.
+
+#### Common `just` Commands
 
 ```bash
-# 查看全部命令
-just
+just                  # List all available recipes
 
-# 全仓零告警检查与六维硬标准门禁
-just check
-just hs01
-just hs05
+# Checks and tests
+just check            # Zero-warning check across core, desktop, tui, and pets
+just test-core        # Core workspace tests
+just test-desktop     # Desktop unit tests
+just test-tui         # TUI tests
+just test-pet         # Desktop pet tests
 
-# 分别测试各端（桌宠单独构建/运行，不进 release 打包流水线）
-just test-core
-just test-desktop
-just test-tui
-just test-pet
+# Quality & cross-client gates
+just hs01             # Static anti-corruption gates (gate-1 through gate-6)
+just hs05             # Desktop capability gate, check, tests, and IPC handshake
+just verify-pet       # Desktop pet dependency/protocol purity check
+
+# Run / probe desktop pet
 just run-pet
+just probe-pet
 
-# 统一发布入口：Windows 出 NSIS 安装包，Linux/macOS 出 tar.gz 归档，产物都落根 package/
-# CI Release 也只调这一条命令，本地与发布同口径
-just release
+# Build, package, and install locally
+just release          # Windows: NSIS installer; Linux/macOS: .tar.gz archive -> package/
+just arch-release     # Arch Linux native .pkg.tar.zst package -> package/
+just package-debug    # Low-memory debug packaging verification
+just install-local    # Build and install into the local user directory
 
-# 低内存快速 debug 打包验证
-just package-debug
-
-# 安装到本机用户目录（装完可用 `qaqh` / `qaqh-tui` / `qaqh --desktop`）
-just install-local
+# Release maintenance
+just bump 27.x.y      # Sync core/desktop/tui versions and refresh all 4 Cargo.lock files
 ```
 
-安装后在 Linux 或 Windows 终端均支持统一命令入口（见 `core/crates/qaqh-core/src/cli/mod.rs`）：
+---
 
-- `qaqh [resume|doctor]` — 调起同级终端 UI（`qaqh-tui`）
-- `qaqh --desktop` — 脱离终端启动原生 GPUI 桌面端（`qaqh-gpui`）
-- `qaqh serve [--acp]` — 无头 RingingV3 核心守护（`--acp` 附带 Zed 接入）
-- `qaqh run <prompt|->` — 非交互子代理运行
-- `qaqh tool list|schema|call` — 沙箱工具直调（不经过 LLM）
-- `qaqh acp` — ACP stdio 适配器
-- `qaqh status` / `qaqh stop` / `qaqh todo` / `qaqh mcp` / `qaqh marketplace` — 运维与扩展命令
-- `qaqh --version` / `qaqh --help` — 统一版本与帮助
+## CLI Usage
+
+Implemented in [`core/crates/qaqh-core/src/cli/mod.rs`](core/crates/qaqh-core/src/cli/mod.rs):
+
+| Command | Description |
+| --- | --- |
+| `qaqh [resume\|doctor]` | Launch the terminal UI (`qaqh-tui`) — default when called with no arguments |
+| `qaqh --desktop` | Launch the native GPUI desktop app (`qaqh-gpui`) detached from the terminal |
+| `qaqh serve [--acp]` | Run the headless RingingV3 daemon (`--acp` also configures Zed integration) |
+| `qaqh run <prompt\|->` | Run a non-interactive subagent turn (see `qaqh run --help`) |
+| `qaqh tool list\|schema\|call` | Invoke sandboxed workspace tools directly without calling an LLM |
+| `qaqh acp` | Run the Agent Client Protocol stdio adapter |
+| `qaqh status` / `qaqh stop` | Inspect or gracefully stop the running daemon |
+| `qaqh todo` / `qaqh mcp` / `qaqh marketplace` | Task, MCP server, and marketplace subcommands |
+| `qaqh --version` / `qaqh --help` | Print unified version or help |
+
+---
+
+## Client Diagnostics & Local Config
+
+- **Desktop (`qaqh-gpui`)**:
+  - `qaqh-gpui --version` / `--probe` / `--diagnostics > diagnostics.txt` (diagnostics omit prompts, keys, and config values).
+  - Headless acceptance test (run inside `desktop/`, uses a temp daemon and loopback model):
+    ```bash
+    python3 scripts/check-capabilities.py
+    cargo build --release --locked --features acceptance -j1
+    python3 scripts/acceptance.py --client target/release/qaqh-gpui --daemon ../core/target/release/qaqh
+    ```
+    Packaging rejects binaries built with `acceptance`.
+- **TUI (`qaqh-tui`)**:
+  - Environment variables: `QAQH_DATA_DIR` (default `~/.qaqh`), `QAQH_CHANNEL`, `QAQH_THEME` (`night` / `day` / `terminal` / `auto`), `QAQH_TUI_LOG=<path>` (enables append-only client diagnostic logging), `QAQH_TUI_ANIM=0`, and `NO_COLOR`.
+  - Independent local rendering config: `${QAQH_DATA_DIR:-~/.qaqh}/tui/config.toml` (supports `performance_mode = true` for reduced motion; never sent to the daemon).
+  - Use `--no-spawn` to connect only to an already-running daemon.
+
+---
+
+## Documentation & Governance
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Conventional Commits, local verification, ADR workflow, and release/canary process
+- [AGENTS.md](AGENTS.md) — Engineering constitution, protocol discipline, and code size/safety rules
+- [docs/adr/README.md](docs/adr/README.md) — Architecture Decision Records index
+- [desktop/docs/DESIGN-LAW.md](desktop/docs/DESIGN-LAW.md) & [desktop/docs/capabilities.json](desktop/docs/capabilities.json) — Desktop UI rules and capability manifest
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — CI enforcement across `HS-01`–`HS-06`, sandbox B12 guard, and Linux/Windows baselines
+
+---
+
+## License
+
+Original code in this repository is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+Third-party and asset licenses:
+
+- **Desktop syntax queries** (`desktop/assets/queries/`): Apache-2.0 from `nvim-treesitter` (see [`desktop/assets/queries/README.md`](desktop/assets/queries/README.md)).
+- **Desktop embedded fonts** (`desktop/assets/fonts/`): SIL Open Font License 1.1 for Google Sans and Google Sans Code (see [`desktop/assets/fonts/README.md`](desktop/assets/fonts/README.md)).
+- **Desktop colored icons** (`desktop/assets/icons/`): MIT from Material Icon Theme (see [`desktop/assets/icons/README.md`](desktop/assets/icons/README.md)).
+- **Desktop pet default sprites** (`pets/packs/default/sprites/`): CC-BY-4.0 (see [`pets/ASSETS.md`](pets/ASSETS.md) and [`pets/LICENSE-CC-BY-4.0`](pets/LICENSE-CC-BY-4.0)).
