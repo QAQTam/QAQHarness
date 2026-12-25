@@ -12,7 +12,7 @@ desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory(
 tui_target := env_var_or_default("QAQH_TUI_TARGET_DIR", justfile_directory() + "/tui/target")
 pet_target := env_var_or_default("QAQH_PET_TARGET_DIR", justfile_directory() + "/pets/target")
 # 本机自签证书（ADR-0082）；CI 通过设为空串显式关闭签名，runner 上没有这张证书。
-sign_thumb := env_var_or_default("QAQH_SIGN_THUMBPRINT", "627926FB7A3CF925A9F1356DFDB9D89336395B3D")
+sign_thumb := env_var_or_default("QAQH_SIGN_THUMBPRINT", "5A0FD60EE4EF04C7344B4CD133A005E0535B4762")
 
 # 列出全部可用命令
 default:

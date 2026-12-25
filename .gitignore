@@ -58,6 +58,9 @@ mobile/android/signing.properties
 mobile/android/local.properties
 mobile/android/.gradle/
 mobile/android/.kotlin/
+
+# Windows 本机 Authenticode 代码签名密钥与密码（绝不入库；~/.qaqh 是运行时数据，严禁存放签名）
+/signing/
 mobile/android/build/
 mobile/android/app/build/
 
