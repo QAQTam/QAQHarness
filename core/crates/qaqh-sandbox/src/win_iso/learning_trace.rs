@@ -17,7 +17,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use qaqh_config::policy::NetworkPolicy;
+use qaqh_config_schema::policy::NetworkPolicy;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE,
 };

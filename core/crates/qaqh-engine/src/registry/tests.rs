@@ -307,8 +307,8 @@ async fn idle_unload_on_idle_lead_keeps_teammate_resident() {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -459,8 +459,8 @@ fn assemble_loop_for_test(
         "test-model",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
@@ -476,8 +476,8 @@ fn qaqh_runtime_provider_dto_at(base_url: &str) -> crate::service::providers::ty
     crate::service::providers::types::ProviderUpsertDto {
         name: "Route Test Provider".to_string(),
         base_url: base_url.to_string(),
-        wire: qaqh_config::provider::Wire::Chat,
-        credential: qaqh_config::provider::CredentialSource::ApiKey,
+        wire: qaqh_config_schema::provider::Wire::Chat,
+        credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
         headers: Default::default(),
         compat: None,
         api_key: crate::service::providers::types::SecretWrite::Set("sk-route-test".to_string()),
@@ -575,7 +575,7 @@ async fn seed_route_provider(service: &crate::QaqhService) {
             "route-test-provider",
             "route-test-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("model");
@@ -587,7 +587,7 @@ async fn seed_route_provider(service: &crate::QaqhService) {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "route-test-provider".into(),
                 model_id: "route-test-model".into(),
                 options: Default::default(),
@@ -1043,7 +1043,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
             "activity-provider",
             "activity-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("model");
@@ -1053,7 +1053,7 @@ async fn activity_snapshot_is_event_driven_with_monotonic_seq() {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "activity-provider".into(),
                 model_id: "activity-model".into(),
                 options: Default::default(),
@@ -1202,7 +1202,7 @@ async fn subagent_handoff_successor_stays_under_parent() {
             "fork-provider",
             "fork-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("model");
@@ -1212,7 +1212,7 @@ async fn subagent_handoff_successor_stays_under_parent() {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "fork-provider".into(),
                 model_id: "fork-model".into(),
                 options: Default::default(),
@@ -1312,7 +1312,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
             "seal-provider",
             "seal-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("model");
@@ -1322,7 +1322,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "seal-provider".into(),
                 model_id: "seal-model".into(),
                 options: Default::default(),
@@ -1361,12 +1361,12 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         "test-model",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
-    provider_p.retry = Some(qaqh_config::provider::RetrySpec { max_retries: 1, ..Default::default() });
+    provider_p.retry = Some(qaqh_config_schema::provider::RetrySpec { max_retries: 1, ..Default::default() });
     let parent_loop = crate::session_loop::SessionLoop::new(
         &parent,
         owner_p,
@@ -1577,7 +1577,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
             "sched-fork-provider",
             "sched-fork-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("model");
@@ -1587,7 +1587,7 @@ async fn scheduled_handoff_fork_does_not_panic_on_tokio_worker_and_delivers_doc(
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "sched-fork-provider".into(),
                 model_id: "sched-fork-model".into(),
                 options: Default::default(),

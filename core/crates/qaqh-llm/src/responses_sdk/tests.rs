@@ -303,7 +303,7 @@ fn stale_tool_images_are_stubbed_across_user_boundary() {
     let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
     let compat = provider().responses_compat;
     let b64 = "Zm9vYmFy";
-    let sha = qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
+    let sha = qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image b64");
     let tool = |id: &str| {
         qa_msg(
             "tool",
@@ -1385,7 +1385,7 @@ fn openrouter_responses_emits_attribution_headers_session_id_and_provider_routin
         "tencent/hy4-flash",
         None,
     )
-    .with_openrouter_routing(Some(qaqh_config::provider::OpenRouterProviderRouting {
+    .with_openrouter_routing(Some(qaqh_config_schema::provider::OpenRouterProviderRouting {
         only: vec!["tencent/fp8".into()],
         allow_fallbacks: Some(false),
         ..Default::default()

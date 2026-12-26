@@ -1,6 +1,6 @@
 use qaqh_auth::dsaccount::service::DsAccountModel;
-use qaqh_config::profile::{ModelDef, ModelDefaults, ModelSelection, ProfilesDocument, ProviderDef};
-use qaqh_config::provider::{CredentialSource, ModelCapabilities, Wire};
+use qaqh_config_schema::profile::{ModelDef, ModelDefaults, ModelSelection, ProfilesDocument, ProviderDef};
+use qaqh_config_schema::provider::{CredentialSource, ModelCapabilities, Wire};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -237,7 +237,7 @@ pub(crate) fn reconcile_dsaccount_document(
         id
     } else {
         let id = allocate_dsaccount_provider_id(&doc.providers);
-        let name = qaqh_config::profile::provider_preset("deepseek-oauth")
+        let name = qaqh_config_schema::profile::provider_preset("deepseek-oauth")
             .map(|preset| preset.name)
             .unwrap_or("DeepSeek 官方（OAuth 套餐）")
             .to_string();
@@ -293,7 +293,7 @@ pub(crate) fn reconcile_dsaccount_document(
                 model_id: model_id.to_string(),
                 options: Default::default(),
             };
-            qaqh_config::profile::resolve_model_selection(doc, &sel)
+            qaqh_config_schema::profile::resolve_model_selection(doc, &sel)
                 .is_ok()
                 .then_some(sel)
         });

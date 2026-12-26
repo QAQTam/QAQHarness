@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use qaqh_config::policy::NetworkPolicy;
+use qaqh_config_schema::policy::NetworkPolicy;
 
 use crate::path_policy::VerifiedAbsPath;
 use crate::protected_paths::{CredentialBases, ProtectedKind, TOP_LEVEL_PROTECTED};

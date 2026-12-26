@@ -4,7 +4,7 @@ use qaqh_tools::permission::{is_exec_self_administration_path, is_self_administr
 
 #[test]
 fn self_admin_guard_covers_db_trust_and_exec_session_data() {
-    let data = qaqh_config::platform::data_dir();
+    let data = qaqh_config_schema::platform::data_dir();
     if !data.is_absolute() {
         return;
     }
@@ -26,7 +26,7 @@ fn self_admin_guard_covers_db_trust_and_exec_session_data() {
         );
     }
 
-    let sessions = qaqh_config::platform::sessions_dir();
+    let sessions = qaqh_config_schema::platform::sessions_dir();
     let session_file = sessions.join("seed-a").join("messages.jsonl");
 
     // Decision 1 (Option A): `sessions_dir()` 纳入自管理保护面，防止文件工具直接读取或改写会话凭据/记录。

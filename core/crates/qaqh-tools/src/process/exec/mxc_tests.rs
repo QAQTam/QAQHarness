@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use qaqh_config::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
+use qaqh_config_schema::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
 
 use super::direct::{ExecOutput, direct_exec_sandboxed};
 use super::mxc_support::{

@@ -6,7 +6,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, px};
-use qaqh_config::profile::{ConfigPatch, McpPatch};
+use qaqh_config_schema::profile::{ConfigPatch, McpPatch};
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, button, card, pill};
 use qaqh_gpui_kit::motion::stagger_enter;
 use qaqh_gpui_kit::theme::Palette;

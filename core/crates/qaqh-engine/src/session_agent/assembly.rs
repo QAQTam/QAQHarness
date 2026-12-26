@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use qaqh_session::owner::SessionOwner;
-use qaqh_config::provider::ThinkingParamMode;
+use qaqh_config_schema::provider::ThinkingParamMode;
 
 use crate::provider_job::ProviderRequestSpec;
 use crate::session_loop::SessionLoop;
@@ -15,7 +15,7 @@ pub fn provider_spec(
     config: &qaqh_config::Config,
     tools: Vec<qaqh_tool_core::ToolDef>,
 ) -> Result<ProviderRequestSpec, String> {
-    let deepseek_account = config.credential == qaqh_config::provider::CredentialSource::DeepseekAccount;
+    let deepseek_account = config.credential == qaqh_config_schema::provider::CredentialSource::DeepseekAccount;
     let base_url = if deepseek_account {
         qaqh_auth::dsaccount::protocol::INFERENCE_ORIGIN.to_string()
     } else {
@@ -39,24 +39,24 @@ pub fn provider_spec(
         config.api_key.as_str()
     };
     let provider = match config.wire {
-        qaqh_config::provider::Wire::Chat => qaqh_llm::ProviderConfig::chat(
+        qaqh_config_schema::provider::Wire::Chat => qaqh_llm::ProviderConfig::chat(
             &base_url,
             api_key,
             &config.model,
             None,
             None,
             ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         ),
-        qaqh_config::provider::Wire::Responses => {
+        qaqh_config_schema::provider::Wire::Responses => {
             qaqh_llm::ProviderConfig::responses(&base_url, api_key, &config.model, None)
         }
-        qaqh_config::provider::Wire::Messages => {
+        qaqh_config_schema::provider::Wire::Messages => {
             qaqh_llm::ProviderConfig::messages(&base_url, api_key, &config.model, None)
         }
-        qaqh_config::provider::Wire::Gemini => {
+        qaqh_config_schema::provider::Wire::Gemini => {
             qaqh_llm::ProviderConfig::gemini(&base_url, api_key, &config.model, None)
         }
     };
@@ -72,20 +72,20 @@ pub fn provider_spec(
         .openrouter_routing
         .clone()
         .filter(|routing| !routing.is_empty());
-    if config.wire == qaqh_config::provider::Wire::Responses {
+    if config.wire == qaqh_config_schema::provider::Wire::Responses {
         provider.responses_compat.web_search &= config.model_native_web_search;
     }
-    if deepseek_account && config.wire == qaqh_config::provider::Wire::Responses {
+    if deepseek_account && config.wire == qaqh_config_schema::provider::Wire::Responses {
         apply_deepseek_responses_facts(&mut provider, &config.model);
     }
-    if qaqh_llm::is_openrouter_endpoint(&base_url) && config.wire == qaqh_config::provider::Wire::Responses {
+    if qaqh_llm::is_openrouter_endpoint(&base_url) && config.wire == qaqh_config_schema::provider::Wire::Responses {
         apply_openrouter_responses_facts(&mut provider, &config.model_reasoning_levels);
     }
-    if qaqh_llm::is_bigmodel_endpoint(&base_url) && config.wire == qaqh_config::provider::Wire::Chat {
+    if qaqh_llm::is_bigmodel_endpoint(&base_url) && config.wire == qaqh_config_schema::provider::Wire::Chat {
         apply_bigmodel_chat_facts(&mut provider);
     }
     if qaqh_llm::is_bigmodel_endpoint(&base_url)
-        && config.wire == qaqh_config::provider::Wire::Responses
+        && config.wire == qaqh_config_schema::provider::Wire::Responses
     {
         apply_bigmodel_responses_facts(&mut provider);
     }
@@ -107,7 +107,7 @@ pub fn provider_spec(
 
 fn apply_endpoint_compat(
     mut provider: qaqh_llm::ProviderConfig,
-    compat: &qaqh_config::provider::EndpointCompat,
+    compat: &qaqh_config_schema::provider::EndpointCompat,
 ) -> qaqh_llm::ProviderConfig {
     provider.responses_compat = qaqh_llm::ResponsesCompat {
         web_search: compat.responses_web_search,
@@ -119,7 +119,7 @@ fn apply_endpoint_compat(
         echo_reasoning_content: compat.responses_echo_reasoning_content,
         siwc_plan: compat.responses_siwc_plan,
         apply_patch_freeform: compat.apply_patch_input_format
-            == qaqh_config::provider::ApplyPatchInputFormat::CodexCustom,
+            == qaqh_config_schema::provider::ApplyPatchInputFormat::CodexCustom,
         ..provider.responses_compat
     };
     provider.thinking_mode = compat.thinking_mode.clone();
@@ -152,8 +152,8 @@ fn apply_endpoint_compat(
 }
 
 fn apply_bigmodel_chat_facts(provider: &mut qaqh_llm::ProviderConfig) {
-    provider.cache_field = qaqh_config::provider::CacheTokenField::PromptDetailsCached;
-    provider.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
+    provider.cache_field = qaqh_config_schema::provider::CacheTokenField::PromptDetailsCached;
+    provider.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Inclusive;
     provider.include_stream_usage = false;
     if provider.effort_allowlist.is_none() {
         provider.effort_allowlist = Some(vec![
@@ -174,7 +174,7 @@ fn apply_bigmodel_responses_facts(provider: &mut qaqh_llm::ProviderConfig) {
     // plaintext reasoning content without encrypted_content.
     compat.effort_max = "max".into();
     compat.send_include = false;
-    provider.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
+    provider.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Inclusive;
 }
 
 fn apply_deepseek_responses_facts(provider: &mut qaqh_llm::ProviderConfig, model: &str) {
@@ -461,7 +461,7 @@ mod tests {
             "deepseek-flash",
             None,
         );
-        let mut flash = apply_endpoint_compat(flash, &qaqh_config::provider::EndpointCompat::default());
+        let mut flash = apply_endpoint_compat(flash, &qaqh_config_schema::provider::EndpointCompat::default());
         apply_deepseek_responses_facts(&mut flash, "deepseek-flash");
         assert_eq!(flash.responses_compat.effort_max, "max");
         assert!(!flash.responses_compat.send_include);
@@ -478,7 +478,7 @@ mod tests {
             "deepseek-v4-pro",
             None,
         );
-        let mut pro = apply_endpoint_compat(pro, &qaqh_config::provider::EndpointCompat::default());
+        let mut pro = apply_endpoint_compat(pro, &qaqh_config_schema::provider::EndpointCompat::default());
         apply_deepseek_responses_facts(&mut pro, "deepseek-v4-pro");
         assert!(pro.responses_compat.web_search);
     }
@@ -487,8 +487,8 @@ mod tests {
     fn provider_spec_respects_model_native_web_search_switch() {
         let mut config = qaqh_config::Config::default();
         config.provider_id = "deepseek-oauth".into();
-        config.wire = qaqh_config::provider::Wire::Responses;
-        config.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
+        config.wire = qaqh_config_schema::provider::Wire::Responses;
+        config.credential = qaqh_config_schema::provider::CredentialSource::DeepseekAccount;
         config.max_tokens = 4096;
         config.model = "deepseek-v4-pro".into();
 
@@ -513,11 +513,11 @@ mod tests {
 
     #[test]
     fn compat_projection_carries_the_endpoint_knobs() {
-        let mut compat = qaqh_config::provider::EndpointCompat::default();
+        let mut compat = qaqh_config_schema::provider::EndpointCompat::default();
         compat.responses_effort_max = "xhigh".into();
         compat.responses_send_include = false;
-        compat.apply_patch_input_format = qaqh_config::provider::ApplyPatchInputFormat::CodexCustom;
-        compat.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
+        compat.apply_patch_input_format = qaqh_config_schema::provider::ApplyPatchInputFormat::CodexCustom;
+        compat.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Inclusive;
         let provider = apply_endpoint_compat(
             qaqh_llm::ProviderConfig::responses("https://example.com", "k", "m", None),
             &compat,
@@ -527,17 +527,17 @@ mod tests {
         assert!(provider.responses_compat.apply_patch_freeform);
         assert_eq!(
             provider.cache_usage_semantics,
-            qaqh_config::provider::CacheUsageSemantics::Inclusive
+            qaqh_config_schema::provider::CacheUsageSemantics::Inclusive
         );
 
-        compat.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Exclusive;
+        compat.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Exclusive;
         let provider = apply_endpoint_compat(
             qaqh_llm::ProviderConfig::messages("https://example.com", "k", "m", None),
             &compat,
         );
         assert_eq!(
             provider.cache_usage_semantics,
-            qaqh_config::provider::CacheUsageSemantics::Exclusive
+            qaqh_config_schema::provider::CacheUsageSemantics::Exclusive
         );
     }
 
@@ -606,13 +606,13 @@ mod tests {
         let mut config = qaqh_config::Config::default();
         config.provider_id = "openrouter".into();
         config.base_url = "https://openrouter.ai/api/v1".into();
-        config.wire = qaqh_config::provider::Wire::Responses;
+        config.wire = qaqh_config_schema::provider::Wire::Responses;
         config.model = "tencent/hy4-flash".into();
         config.max_tokens = 4096;
         config
             .provider_headers
             .insert("X-Custom".into(), "val".into());
-        config.openrouter_routing = Some(qaqh_config::provider::OpenRouterProviderRouting {
+        config.openrouter_routing = Some(qaqh_config_schema::provider::OpenRouterProviderRouting {
             only: vec!["tencent/fp8".into()],
             allow_fallbacks: Some(false),
             ..Default::default()
@@ -643,18 +643,18 @@ mod tests {
         let mut config = qaqh_config::Config::default();
         config.provider_id = "glm-coding-plan".into();
         config.base_url = "https://open.bigmodel.cn/api/coding/paas/v4".into();
-        config.wire = qaqh_config::provider::Wire::Chat;
+        config.wire = qaqh_config_schema::provider::Wire::Chat;
         config.model = "glm-5.3-flash".into();
         config.max_tokens = 4096;
 
         let spec = provider_spec(&config, vec![]).expect("bigmodel provider spec");
         assert_eq!(
             spec.provider.cache_field,
-            qaqh_config::provider::CacheTokenField::PromptDetailsCached
+            qaqh_config_schema::provider::CacheTokenField::PromptDetailsCached
         );
         assert_eq!(
             spec.provider.cache_usage_semantics,
-            qaqh_config::provider::CacheUsageSemantics::Inclusive
+            qaqh_config_schema::provider::CacheUsageSemantics::Inclusive
         );
         assert!(!spec.provider.include_stream_usage);
         assert!(spec.provider.supports_thinking);
@@ -682,7 +682,7 @@ mod tests {
         let mut config = qaqh_config::Config::default();
         config.provider_id = "glm-coding-plan".into();
         config.base_url = "https://open.bigmodel.cn/api/v1".into();
-        config.wire = qaqh_config::provider::Wire::Responses;
+        config.wire = qaqh_config_schema::provider::Wire::Responses;
         config.model = "glm-5.3-flash".into();
         config.max_tokens = 4096;
 
@@ -694,7 +694,7 @@ mod tests {
         assert!(!spec.provider.responses_compat.strip_prior_turn_reasoning);
         assert_eq!(
             spec.provider.cache_usage_semantics,
-            qaqh_config::provider::CacheUsageSemantics::Inclusive
+            qaqh_config_schema::provider::CacheUsageSemantics::Inclusive
         );
     }
 
@@ -703,7 +703,7 @@ mod tests {
         let mut msg_cfg = qaqh_config::Config::default();
         msg_cfg.provider_id = "zcode".into();
         msg_cfg.base_url = "https://open.bigmodel.cn".into();
-        msg_cfg.wire = qaqh_config::provider::Wire::Messages;
+        msg_cfg.wire = qaqh_config_schema::provider::Wire::Messages;
         msg_cfg.model = "glm-5.3-flash".into();
         msg_cfg.max_tokens = 4096;
         msg_cfg.compat.path = Some("/api/anthropic/v1/messages".into());
@@ -719,7 +719,7 @@ mod tests {
         let mut gem_cfg = qaqh_config::Config::default();
         gem_cfg.provider_id = "gemini-custom".into();
         gem_cfg.base_url = "https://example.com".into();
-        gem_cfg.wire = qaqh_config::provider::Wire::Gemini;
+        gem_cfg.wire = qaqh_config_schema::provider::Wire::Gemini;
         gem_cfg.model = "gemini-2.5-pro".into();
         gem_cfg.max_tokens = 4096;
         gem_cfg.compat.path = Some("/v1beta/models/{model}:generateContent".into());

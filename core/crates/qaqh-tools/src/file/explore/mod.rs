@@ -120,7 +120,7 @@ impl ExploreTool {
             .collect();
 
         let root_raw = resolve_root(ctx, args.path.as_deref());
-        let strip_verbatim = qaqh_config::platform::strip_verbatim;
+        let strip_verbatim = qaqh_config_schema::platform::strip_verbatim;
         let root_canon = root_raw.canonicalize().map_err(|err| {
             explore_error(format!("explore: cannot access '{}': {err}", root_raw.display()))
         })?;
@@ -595,7 +595,7 @@ fn read_safe_utf8(root_canon: &Path, path: &Path) -> Option<String> {
         return None;
     }
     let canon = path.canonicalize().ok()?;
-    let canon = qaqh_config::platform::strip_verbatim(&canon);
+    let canon = qaqh_config_schema::platform::strip_verbatim(&canon);
     if !canon.starts_with(root_canon) {
         return None;
     }

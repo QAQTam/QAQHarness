@@ -101,6 +101,7 @@ tree_clean "transport 零 serde_json/iroh" qaqh-transport 'serde_json|iroh'
 tree_clean "core 零 iroh" qaqh-core 'iroh'
 tree_clean "tool-core 零工具链回边" qaqh-tool-core 'qaqh-tools|qaqh-engine|qaqh-core|rusqlite|reqwest|rmcp|iroh'
 tree_clean "sandbox 零 qaqh-tools" qaqh-sandbox 'qaqh-tools'
+tree_clean "config-schema 零重依赖" qaqh-config-schema 'qaqh-tools|tokio|reqwest|regex|base64|aws-lc'
 tree_clean "config 零 qaqh-tools" qaqh-config 'qaqh-tools'
 if [ "$TREE_OK" -eq 1 ]; then
     pass "gate-2 cargo tree 依赖纯净度"

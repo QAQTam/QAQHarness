@@ -2,7 +2,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
-use qaqh_config::platform::process_is_running;
+use qaqh_config_schema::platform::process_is_running;
 
 fn spawn_sleeper() -> Child {
     #[cfg(windows)]

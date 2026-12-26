@@ -23,7 +23,7 @@ pub(crate) fn stub_context() -> ToolCallContext {
         call_id: "call-v2-test".to_string(),
         session_id: "session-v2-test".to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/qaqh-tool-core-v2"),
-        permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
+        permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
         sandbox: crate::tool_api::SandboxMode::Main,
         sandbox_spec: crate::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,
@@ -48,7 +48,7 @@ fn big_payload_blobs_and_model_projection_carries_continuation_hint() {
     assert_eq!(*len, 20 * 1024);
 
     assert_eq!(*hash, qaqh_protocol::ContentHash::from_bytes(
-        qaqh_config::sha256_bytes(big.as_bytes())
+        qaqh_config_schema::sha256_bytes(big.as_bytes())
     ));
 
     let artifact = ToolArtifact::FileRead {

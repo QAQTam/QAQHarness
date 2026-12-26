@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use crate::model::{ContentPart, Message, ServerItem};
 use crate::types::{Reasoning, ToolCall};
 use crate::{ChatResponse, NativeToolCall};
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 
 use crate::usage;
 

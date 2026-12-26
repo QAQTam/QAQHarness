@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_sandbox::mxc::{MxcError, MxcRunOutcome, MxcRunRequest};
 
 use crate::process::tool_api::ToolExecutionError;

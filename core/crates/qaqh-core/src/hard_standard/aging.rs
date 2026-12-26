@@ -130,8 +130,8 @@ async fn seed_aging_provider(service: &QaqhService, base_url: &str) {
             &ProviderUpsertDto {
                 name: "HS03 Aging Provider".to_string(),
                 base_url: base_url.to_string(),
-                wire: qaqh_config::provider::Wire::Chat,
-                credential: qaqh_config::provider::CredentialSource::ApiKey,
+                wire: qaqh_config_schema::provider::Wire::Chat,
+                credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                 api_key: SecretWrite::Set("sk-hs03-aging".to_string()),
                 headers: Default::default(),
                 compat: None,
@@ -149,7 +149,7 @@ async fn seed_aging_provider(service: &QaqhService, base_url: &str) {
             "hs03-aging-provider",
             "hs03-aging-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("provider_model_upsert");
@@ -160,7 +160,7 @@ async fn seed_aging_provider(service: &QaqhService, base_url: &str) {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "hs03-aging-provider".into(),
                 model_id: "hs03-aging-model".into(),
                 options: Default::default(),

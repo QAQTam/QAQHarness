@@ -605,7 +605,7 @@ mod enabled {
     fn store_images(session_id: &str, raw: Vec<ToolImage>) -> Vec<ImageRefView> {
         let mut out = Vec::with_capacity(raw.len());
         for image in raw {
-            if let Ok(sha256) = qaqh_config::image_store::store_image_b64(&image.data, &image.mime_type)
+            if let Ok(sha256) = qaqh_config_schema::image_store::store_image_b64(&image.data, &image.mime_type)
                 && let Ok(hash) = qaqh_protocol::ContentHash::from_hex(&sha256)
             {
                 out.push(ImageRefView {

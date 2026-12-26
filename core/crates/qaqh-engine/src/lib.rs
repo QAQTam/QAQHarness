@@ -154,7 +154,7 @@ pub(crate) mod test_env {
                 tmp
             });
             let _ = tmp;
-            crate::QaqhService::init(qaqh_config::platform::data_dir())
+            crate::QaqhService::init(qaqh_config_schema::platform::data_dir())
         })
     }
 }

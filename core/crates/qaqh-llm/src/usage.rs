@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 
 const MODELED_KEYS: &[&str] = &[
     "prompt_tokens",

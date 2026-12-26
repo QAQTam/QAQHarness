@@ -116,7 +116,7 @@ impl QaqhService {
         if let Some(manager) = self.siwc.get() {
             return Ok(Arc::clone(manager));
         }
-        let dir = qaqh_config::platform::data_dir().join("siwc");
+        let dir = qaqh_config_schema::platform::data_dir().join("siwc");
         let manager = Arc::new(
             qaqh_auth::siwc::SiwcManager::new(dir, qaqh_auth::siwc::SiwcConfig::default())
                 .map_err(|e| e.to_string())?,
@@ -674,7 +674,7 @@ impl QaqhService {
             };
             let stored_workspace_id = workspace_ids.remove(&session_id);
             let managed_cwd = meta.cwd.as_deref().is_some_and(|cwd| {
-                qaqh_config::platform::is_managed_session_workspace(std::path::Path::new(cwd))
+                qaqh_config_schema::platform::is_managed_session_workspace(std::path::Path::new(cwd))
             });
             let mut workspace_id = if managed_cwd {
                 None
@@ -811,7 +811,7 @@ fn spawn_exec_env_reloader() {
 fn spawn_config_file_poller() {
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
     tokio::spawn(async move {
-        let path = qaqh_config::ConfigStore::default_location()
+        let path = qaqh_config_schema::ConfigStore::default_location()
             .path()
             .to_path_buf();
         let mut last_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -878,7 +878,7 @@ pub(crate) fn session_canonical_cwd(
         Some(cwd) => {
             let path = std::path::PathBuf::from(&cwd);
             if !path.is_dir() {
-                if !qaqh_config::platform::is_managed_session_workspace(&path) {
+                if !qaqh_config_schema::platform::is_managed_session_workspace(&path) {
                     return Err(format!(
                         "session workspace does not exist: {}",
                         path.display()
@@ -892,7 +892,7 @@ pub(crate) fn session_canonical_cwd(
         }
 
         None => {
-            let path = qaqh_config::platform::default_session_workspace_dir(session_id);
+            let path = qaqh_config_schema::platform::default_session_workspace_dir(session_id);
             std::fs::create_dir_all(&path).map_err(|error| {
                 format!(
                     "create default session workspace {}: {error}",
@@ -907,7 +907,7 @@ pub(crate) fn session_canonical_cwd(
 
 pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::PathBuf {
 
-    qaqh_config::platform::unc_to_legacy(&qaqh_config::platform::strip_verbatim(&path))
+    qaqh_config_schema::platform::unc_to_legacy(&qaqh_config_schema::platform::strip_verbatim(&path))
 }
 
 pub mod accounts;
@@ -1077,7 +1077,7 @@ mod archive_tests {
             std::env::set_var("QAQH_DATA_DIR", tmp.path().join(".qaqh"));
             std::env::set_var("HOME", tmp.path());
         }
-        let service = crate::QaqhService::init(qaqh_config::platform::data_dir());
+        let service = crate::QaqhService::init(qaqh_config_schema::platform::data_dir());
 
         let revision = service
             .provider_catalog()
@@ -1090,8 +1090,8 @@ mod archive_tests {
                 &crate::service::providers::ProviderUpsertDto {
                     name: "Archive Test".into(),
                     base_url: "http://127.0.0.1:9".into(),
-                    wire: qaqh_config::provider::Wire::Responses,
-                    credential: qaqh_config::provider::CredentialSource::ApiKey,
+                    wire: qaqh_config_schema::provider::Wire::Responses,
+                    credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                     api_key: crate::service::providers::SecretWrite::Set(
                         "sk-archive-test".into(),
                     ),
@@ -1110,7 +1110,7 @@ mod archive_tests {
                 "archive-test-provider",
                 "archive-test-model",
                 Some(rev),
-                qaqh_config::profile::ModelDef::default(),
+                qaqh_config_schema::profile::ModelDef::default(),
             )
             .await
             .expect("upsert model");
@@ -1120,7 +1120,7 @@ mod archive_tests {
         service
             .set_default_model_selection(
                 Some(rev),
-                qaqh_config::profile::ModelSelection {
+                qaqh_config_schema::profile::ModelSelection {
                     provider_id: "archive-test-provider".into(),
                     model_id: "archive-test-model".into(),
                     options: Default::default(),

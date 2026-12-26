@@ -412,7 +412,7 @@ fn model_popover(
                     .options
                     .provider_routing
                     .as_ref()
-                    .map(|r| qaqh_config::profile::OpenRouterProviderRouting {
+                    .map(|r| qaqh_config_schema::profile::OpenRouterProviderRouting {
                         only: r.only.clone(),
                         allow_fallbacks: r.allow_fallbacks,
                         order: r.order.clone(),
@@ -464,7 +464,7 @@ fn model_popover(
                             model_id: mid.clone(),
                             options: Default::default(),
                         };
-                        if qaqh_config::profile::resolve_model_selection(catalog, &crate::store::profile_selection(&selection)).is_ok() {
+                        if qaqh_config_schema::profile::resolve_model_selection(catalog, &crate::store::profile_selection(&selection)).is_ok() {
                             let display = model
                                 .display_name
                                 .as_deref()

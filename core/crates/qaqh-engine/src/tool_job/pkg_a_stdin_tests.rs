@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_protocol::ExecOutputSource;
 use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
 use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;

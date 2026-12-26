@@ -10,6 +10,7 @@ build = "build.rs"
 cap-std = { workspace = true }
 qaqh-auth = { path = "../qaqh-auth" }
 qaqh-config = { path = "../qaqh-config" }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-llm = { path = "../qaqh-llm" }
 qaqh-gitx = { path = "../qaqh-gitx", optional = true }

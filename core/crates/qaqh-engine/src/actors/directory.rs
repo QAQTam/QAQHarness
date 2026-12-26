@@ -250,7 +250,7 @@ impl RootDirectory {
         parent_session_id: &str,
         requested_name: &str,
         tools: &[String],
-        selection: Option<&qaqh_config::provider::ModelSelection>,
+        selection: Option<&qaqh_config_schema::provider::ModelSelection>,
         workspace: Option<&str>,
         fork: bool,
         interaction_policy: qaqh_protocol::InteractionPolicy,

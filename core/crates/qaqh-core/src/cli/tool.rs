@@ -300,7 +300,7 @@ where
 }
 
 fn execute_call(options: CallOptions) -> i32 {
-    if let Err(error) = qaqh_config::platform::ensure_data_root() {
+    if let Err(error) = qaqh_config_schema::platform::ensure_data_root() {
         eprintln!("qaqh tool call: {error}");
         return EXIT_FAILURE;
     }

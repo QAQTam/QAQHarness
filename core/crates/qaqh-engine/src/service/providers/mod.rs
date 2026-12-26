@@ -40,7 +40,7 @@ impl QaqhService {
                 let catalog = qaqh_config::watch::authoritative()
                     .map(|cfg| cfg.profiles_catalog.clone())
                     .unwrap_or_default();
-                qaqh_config::profile::resolve_model_selection(
+                qaqh_config_schema::profile::resolve_model_selection(
                     &catalog,
                     &crate::session_meta::model_selection_to_types(value.clone()),
                 )
@@ -48,10 +48,10 @@ impl QaqhService {
             }
 
             meta.model_selection = Some(match selection {
-                SettingOverride::Use(value) => qaqh_config::provider::SettingValue::Use {
+                SettingOverride::Use(value) => qaqh_config_schema::provider::SettingValue::Use {
                     value: crate::session_meta::model_selection_to_types(value.clone()),
                 },
-                SettingOverride::Inherit => qaqh_config::provider::SettingValue::Inherit,
+                SettingOverride::Inherit => qaqh_config_schema::provider::SettingValue::Inherit,
             });
             meta.requested_model_selection = meta.model_selection.clone();
         }

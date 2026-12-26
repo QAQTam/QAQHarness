@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::permission::conflict::paths_from_args;
 
-pub use qaqh_config::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};
+pub use qaqh_config_schema::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};
 
 pub use crate::permission::command_class::{
     ExecCommandClass, ExecShellKind, classify_exec_args, classify_exec_command, default_shell_kind,
@@ -392,7 +392,7 @@ pub fn is_exec_self_administration_path(path: &Path) -> bool {
     if is_self_administration_path(path) {
         return true;
     }
-    let sessions = qaqh_config::platform::sessions_dir();
+    let sessions = qaqh_config_schema::platform::sessions_dir();
     if !sessions.is_absolute() {
         return false;
     }
@@ -1061,18 +1061,18 @@ mod tests {
 
     #[test]
     fn self_administration_files_require_approval_but_session_data_does_not() {
-        let data = qaqh_config::platform::data_dir();
+        let data = qaqh_config_schema::platform::data_dir();
         if !data.is_absolute() {
             return;
         }
         let ws = std::env::temp_dir().join("qaqh-ws-admin");
         for path in [
-            qaqh_config::platform::config_path(),
-            qaqh_config::platform::providers_path(),
+            qaqh_config_schema::platform::config_path(),
+            qaqh_config_schema::platform::providers_path(),
             data.join("secrets.toml"),
             data.join("daemon.endpoint"),
             data.join("daemon.sock"),
-            qaqh_config::platform::daemon_lock_path(),
+            qaqh_config_schema::platform::daemon_lock_path(),
         ] {
             assert!(
                 is_self_administration_path(&path),
@@ -1093,7 +1093,7 @@ mod tests {
         }
 
         for path in [
-            qaqh_config::platform::sessions_dir()
+            qaqh_config_schema::platform::sessions_dir()
                 .join("abc")
                 .join("meta.json"),
             data.join("workspace")

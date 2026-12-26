@@ -73,7 +73,7 @@ pub use permission::{
 pub use safety::SafetyVerdict;
 
 pub fn now_utc8() -> String {
-    qaqh_config::platform::now_utc8()
+    qaqh_config_schema::platform::now_utc8()
 }
 
 pub use qaqh_tool_core::ToolRisk;

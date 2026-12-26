@@ -1,6 +1,6 @@
 //! 配置文档（`providers.toml` JSON）与 V3 词表的接缝。
 //!
-//! `qaqh_config::profile::ProviderDef` 的 `wire` / `credential` 字段用的是后端配置域
+//! `qaqh_config_schema::profile::ProviderDef` 的 `wire` / `credential` 字段用的是后端配置域
 //! 的类型 crate 里的同名枚举——本仓不依赖那个 crate（`qaqh-config` 也没有
 //! re-export 这两个枚举）。配置文档是磁盘 JSON，两个字段在盘上就是下面这几个稳定字符串
 //! （daemon 的 `ListProviderPresets` 也按同一组字符串构造 V3 词表），因此这里按
@@ -9,7 +9,7 @@
 //! 这不是协议转换层：只处理配置文件里的两个纯值字段。
 
 use qaqh_protocol::{CredentialSource, Wire};
-use qaqh_config::profile::ProviderDef;
+use qaqh_config_schema::profile::ProviderDef;
 
 /// 磁盘字符串 → 凭据类别（未知值按 `ApiKey`：BYOK 是配置文档的缺省语义）。
 fn credential_of(raw: &str) -> CredentialSource {
@@ -127,7 +127,7 @@ pub fn is_qwen_token_plan_provider(provider_id: &str, provider: &ProviderDef) ->
 
 /// 生成 OpenRouter 路由策略的紧凑摘要（用于模型行副标题与 tooltip）。
 pub fn openrouter_routing_summary(
-    routing: &qaqh_config::profile::OpenRouterProviderRouting,
+    routing: &qaqh_config_schema::profile::OpenRouterProviderRouting,
 ) -> Option<String> {
     if routing.is_empty() {
         return None;

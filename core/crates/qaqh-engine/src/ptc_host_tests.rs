@@ -73,7 +73,7 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
         std::env::set_var("QAQH_DATA_DIR", dir.path().join(".qaqh"));
         std::env::set_var("HOME", dir.path());
     }
-    let service = QaqhService::init(qaqh_config::platform::data_dir());
+    let service = QaqhService::init(qaqh_config_schema::platform::data_dir());
     let rev = service.provider_catalog().unwrap()["revision"]
         .as_u64()
         .unwrap();
@@ -83,8 +83,8 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
             &crate::service::providers::ProviderUpsertDto {
                 name: "PTC Test".into(),
                 base_url: "http://127.0.0.1:9".into(),
-                wire: qaqh_config::provider::Wire::Responses,
-                credential: qaqh_config::provider::CredentialSource::ApiKey,
+                wire: qaqh_config_schema::provider::Wire::Responses,
+                credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                 api_key: crate::service::providers::SecretWrite::Set("sk-ptc-test".into()),
                 headers: Default::default(),
                 compat: None,
@@ -101,7 +101,7 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
             "ptc-test-provider",
             "ptc-test-model",
             Some(rev),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .unwrap();
@@ -111,7 +111,7 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
     service
         .set_default_model_selection(
             Some(rev),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "ptc-test-provider".into(),
                 model_id: "ptc-test-model".into(),
                 options: Default::default(),
@@ -205,8 +205,8 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         "test-model",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
@@ -354,8 +354,8 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         "test-model",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );

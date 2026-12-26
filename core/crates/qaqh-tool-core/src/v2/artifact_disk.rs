@@ -73,7 +73,7 @@ impl DiskArtifactBlobStore {
 impl ArtifactBlobStore for DiskArtifactBlobStore {
     fn put(&self, bytes: &[u8], media_type: &str) -> Result<ContentRef2, ToolFailure> {
         let len = bytes.len() as u64;
-        let hash = ContentHash::from_bytes(qaqh_config::sha256_bytes(bytes));
+        let hash = ContentHash::from_bytes(qaqh_config_schema::sha256_bytes(bytes));
         let target = self.path_for(&hash);
         if target.exists() {
             return Ok(ContentRef2::Blob { hash, len });
@@ -116,7 +116,7 @@ impl ArtifactBlobStore for DiskArtifactBlobStore {
                 },
             )
         })?;
-        let observed = ContentHash::from_bytes(qaqh_config::sha256_bytes(&bytes));
+        let observed = ContentHash::from_bytes(qaqh_config_schema::sha256_bytes(&bytes));
         if &observed != hash {
             return Err(blob_fault("artifact bytes do not match their content hash"));
         }

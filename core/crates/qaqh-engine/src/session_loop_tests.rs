@@ -204,13 +204,13 @@ mod tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
 
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -351,12 +351,12 @@ mod tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -760,12 +760,12 @@ mod tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -1181,8 +1181,8 @@ mod handoff_tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -2712,12 +2712,12 @@ mod handoff_tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -3074,12 +3074,12 @@ mod disk_full_fail_closed_tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -3242,12 +3242,12 @@ mod disk_full_fail_closed_tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });
@@ -3412,8 +3412,8 @@ mod disk_full_fail_closed_tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -3616,12 +3616,12 @@ mod p3_0_fail_closed_tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });

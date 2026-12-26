@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_sandbox::mxc::{MxcError, MxcErrorCode, SandboxEnvironment};
 use qaqh_sandbox::redact_text;
 
@@ -177,11 +177,11 @@ pub(crate) fn resolve_cwd(
     scratch: &Path,
 ) -> Result<PathBuf, MxcError> {
     if let Some(raw) = requested.map(str::trim).filter(|raw| !raw.is_empty()) {
-        let path = qaqh_config::platform::strip_trailing_separators(
+        let path = qaqh_config_schema::platform::strip_trailing_separators(
             &std::path::absolute(raw)
                 .map_err(|error| MxcError::path_rejected(format!("working directory rejected: {error}")))?,
         );
-        qaqh_config::platform::reject_link_or_reparse(&path).map_err(|error| {
+        qaqh_config_schema::platform::reject_link_or_reparse(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 MxcError::policy_validation("working directory does not exist")
             } else {
@@ -208,8 +208,8 @@ pub(crate) fn resolve_cwd(
     candidates.extend(spec.writable_roots.iter().cloned());
     for candidate in candidates {
         if let Ok(absolute) = std::path::absolute(&candidate) {
-            let absolute = qaqh_config::platform::strip_trailing_separators(&absolute);
-            if qaqh_config::platform::reject_link_or_reparse(&absolute).is_ok()
+            let absolute = qaqh_config_schema::platform::strip_trailing_separators(&absolute);
+            if qaqh_config_schema::platform::reject_link_or_reparse(&absolute).is_ok()
                 && std::fs::symlink_metadata(&absolute).is_ok_and(|meta| meta.is_dir())
             {
                 return Ok(absolute);

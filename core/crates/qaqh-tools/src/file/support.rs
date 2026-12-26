@@ -1,6 +1,6 @@
 
 use qaqh_tool_core::ToolOutputPayload;
-use qaqh_config::platform::now_utc8;
+use qaqh_config_schema::platform::now_utc8;
 
 pub fn arg_path(args: &serde_json::Value) -> Option<&str> {
     args.get("path")

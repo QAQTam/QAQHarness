@@ -1,5 +1,5 @@
-use qaqh_config::profile::ModelDef;
-use qaqh_config::provider::CredentialSource;
+use qaqh_config_schema::profile::ModelDef;
+use qaqh_config_schema::provider::CredentialSource;
 use qaqh_protocol::ProbedModelView;
 use serde_json::{Value, json};
 

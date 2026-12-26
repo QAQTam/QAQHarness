@@ -1,7 +1,7 @@
 
 use std::path::Path;
 
-use qaqh_config::platform::{strip_verbatim, unc_to_legacy};
+use qaqh_config_schema::platform::{strip_verbatim, unc_to_legacy};
 
 #[test]
 fn unc_verbatim_keeps_server_share_root() {

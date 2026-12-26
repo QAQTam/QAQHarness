@@ -2,7 +2,7 @@
 pub use crate::ErrorKind;
 
 use crate::model::{Message, ReasoningKind};
-use qaqh_config::provider::{CacheTokenField, ThinkingParamMode};
+use qaqh_config_schema::provider::{CacheTokenField, ThinkingParamMode};
 
 pub const EFFORT_LADDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -185,7 +185,7 @@ pub struct ProviderConfig {
 
     pub deepseek_account_headers: Vec<(String, String)>,
     pub model: String,
-    pub user_id_mode: Option<qaqh_config::provider::UserSendMode>,
+    pub user_id_mode: Option<qaqh_config_schema::provider::UserSendMode>,
 
     pub chat_path: Option<String>,
     pub responses_path: Option<String>,
@@ -195,7 +195,7 @@ pub struct ProviderConfig {
     pub thinking_mode: ThinkingParamMode,
     pub cache_field: CacheTokenField,
 
-    pub cache_usage_semantics: qaqh_config::provider::CacheUsageSemantics,
+    pub cache_usage_semantics: qaqh_config_schema::provider::CacheUsageSemantics,
     pub include_stream_usage: bool,
     pub supports_thinking: bool,
 
@@ -218,9 +218,9 @@ pub struct ProviderConfig {
 
     pub custom_headers: Vec<(String, String)>,
 
-    pub openrouter_routing: Option<qaqh_config::provider::OpenRouterProviderRouting>,
+    pub openrouter_routing: Option<qaqh_config_schema::provider::OpenRouterProviderRouting>,
 
-    pub retry: Option<qaqh_config::provider::RetrySpec>,
+    pub retry: Option<qaqh_config_schema::provider::RetrySpec>,
 }
 
 impl std::fmt::Debug for ProviderConfig {
@@ -330,7 +330,7 @@ impl ProviderConfig {
         base_url: &str,
         api_key: &str,
         model: &str,
-        user_id_mode: Option<qaqh_config::provider::UserSendMode>,
+        user_id_mode: Option<qaqh_config_schema::provider::UserSendMode>,
         chat_path: Option<String>,
         thinking_mode: ThinkingParamMode,
         cache_field: CacheTokenField,
@@ -354,7 +354,7 @@ impl ProviderConfig {
             gemini_path: None,
             thinking_mode,
             cache_field,
-            cache_usage_semantics: qaqh_config::provider::CacheUsageSemantics::default(),
+            cache_usage_semantics: qaqh_config_schema::provider::CacheUsageSemantics::default(),
             include_stream_usage: false,
             supports_thinking,
             thinking_budget_large: false,
@@ -397,7 +397,7 @@ impl ProviderConfig {
             gemini_path: None,
             thinking_mode: ThinkingParamMode::OpenAi,
             cache_field: CacheTokenField::default(),
-            cache_usage_semantics: qaqh_config::provider::CacheUsageSemantics::default(),
+            cache_usage_semantics: qaqh_config_schema::provider::CacheUsageSemantics::default(),
             include_stream_usage: false,
             supports_thinking: false,
             thinking_budget_large: false,
@@ -440,7 +440,7 @@ impl ProviderConfig {
             gemini_path: None,
             thinking_mode: ThinkingParamMode::OpenAi,
             cache_field: CacheTokenField::default(),
-            cache_usage_semantics: qaqh_config::provider::CacheUsageSemantics::default(),
+            cache_usage_semantics: qaqh_config_schema::provider::CacheUsageSemantics::default(),
             include_stream_usage: false,
             supports_thinking: true,
             thinking_budget_large: false,
@@ -478,7 +478,7 @@ impl ProviderConfig {
             gemini_path,
             thinking_mode: ThinkingParamMode::OpenAi,
             cache_field: CacheTokenField::default(),
-            cache_usage_semantics: qaqh_config::provider::CacheUsageSemantics::default(),
+            cache_usage_semantics: qaqh_config_schema::provider::CacheUsageSemantics::default(),
             include_stream_usage: false,
             supports_thinking: true,
             thinking_budget_large: false,
@@ -505,7 +505,7 @@ impl ProviderConfig {
         self
     }
 
-    pub fn with_retry(mut self, retry: Option<qaqh_config::provider::RetrySpec>) -> Self {
+    pub fn with_retry(mut self, retry: Option<qaqh_config_schema::provider::RetrySpec>) -> Self {
         self.retry = retry;
         self
     }
@@ -531,7 +531,7 @@ impl ProviderConfig {
 
     pub fn with_openrouter_routing(
         mut self,
-        routing: Option<qaqh_config::provider::OpenRouterProviderRouting>,
+        routing: Option<qaqh_config_schema::provider::OpenRouterProviderRouting>,
     ) -> Self {
         self.openrouter_routing = routing.filter(|r| !r.is_empty());
         self
@@ -566,11 +566,11 @@ pub enum StreamEvent {
     WebSearchStatus(String),
     Done {
         raw_message: Message,
-        usage: Option<qaqh_config::provider::ProviderUsage>,
+        usage: Option<qaqh_config_schema::provider::ProviderUsage>,
         stop_reason: Option<String>,
     },
 
-    UsageUpdate(qaqh_config::provider::ProviderUsage),
+    UsageUpdate(qaqh_config_schema::provider::ProviderUsage),
 
     Error {
         kind: ErrorKind,

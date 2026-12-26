@@ -20,7 +20,7 @@ fn service() -> &'static QaqhService {
             tmp
         });
         let _ = tmp;
-        QaqhService::init(qaqh_config::platform::data_dir())
+        QaqhService::init(qaqh_config_schema::platform::data_dir())
     })
 }
 

@@ -15,7 +15,7 @@ use gpui_kit::Window;
 use qaqh_protocol::{ActivityState, SessionId, ToolMode, WorkspaceId};
 
 pub use crate::pages::ToolsTab;
-use qaqh_config::profile::ProfilesDocument;
+use qaqh_config_schema::profile::ProfilesDocument;
 use qaqh_protocol::{
     AccountRequest, AccountResponse, ConfigRequest, ConfigResponse, DsAccountStatusView,
     DsBalanceView, DsBonusView, ProviderPresetView, SessionEvent, SessionRequest, SessionResponse,
@@ -117,7 +117,7 @@ pub struct DaemonStore {
     /// 设置页打开状态(占用主区,侧栏常驻)。
     pub settings_open: bool,
     /// 设置页 daemon 侧数据:config.load 快照 + provider.list + 官方预设表。
-    pub config: Option<qaqh_config::profile::ConfigDto>,
+    pub config: Option<qaqh_config_schema::profile::ConfigDto>,
     /// 本地同帧乐观投影尚未被权威 FullDocument 覆盖（失败时据此回滚一次）。
     pub(crate) config_optimistic: bool,
     pub providers: Option<Arc<ProfilesDocument>>,
@@ -1317,7 +1317,7 @@ impl DaemonStore {
                             });
                         }
                         if !self.new_model.as_ref().is_some_and(|model| {
-                            qaqh_config::profile::resolve_model_selection(
+                            qaqh_config_schema::profile::resolve_model_selection(
                                 &catalog,
                                 &qaqh_gpui_session::store::profile_selection(model),
                             )
@@ -1328,7 +1328,7 @@ impl DaemonStore {
                                 .as_ref()
                                 .map(selection_from_profile)
                                 .filter(|model| {
-                                    qaqh_config::profile::resolve_model_selection(
+                                    qaqh_config_schema::profile::resolve_model_selection(
                                         &catalog,
                                         &qaqh_gpui_session::store::profile_selection(model),
                                     )
@@ -1375,7 +1375,7 @@ impl DaemonStore {
             }
             Ok(ConfigResponse::FullDocument { raw }) => {
                 self.config_optimistic = false;
-                match serde_json::from_str::<qaqh_config::profile::ConfigDto>(raw.as_str()) {
+                match serde_json::from_str::<qaqh_config_schema::profile::ConfigDto>(raw.as_str()) {
                     Ok(config) => {
                         self.config = Some(config);
                         self.sync_global_inputs(window, cx);
@@ -1938,7 +1938,7 @@ pub(crate) fn is_terminal_tool_status(status: qaqh_protocol::ToolCallStatus) -> 
 
 /// `ConfigPatch` → V3 `config.patchFull`（载荷是原始 JSON 文本 `JsonText`）。
 pub(crate) fn config_patch_request(
-    patch: &qaqh_config::profile::ConfigPatch,
+    patch: &qaqh_config_schema::profile::ConfigPatch,
 ) -> BridgeRequest {
     BridgeRequest::Config(ConfigRequest::PatchFull {
         patch: qaqh_protocol::JsonText::new(

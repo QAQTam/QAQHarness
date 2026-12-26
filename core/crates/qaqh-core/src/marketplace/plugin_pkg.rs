@@ -53,8 +53,8 @@ pub fn probe(
     marketplace: &str,
     plugin: &str,
 ) -> Result<PluginPackage, String> {
-    let normalized_root = qaqh_config::platform::strip_trailing_separators(plugin_root);
-    qaqh_config::platform::reject_link_or_reparse(&normalized_root).map_err(|error| {
+    let normalized_root = qaqh_config_schema::platform::strip_trailing_separators(plugin_root);
+    qaqh_config_schema::platform::reject_link_or_reparse(&normalized_root).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             format!("插件目录不存在: {}", plugin_root.display())
         } else {

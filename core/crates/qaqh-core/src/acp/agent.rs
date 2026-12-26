@@ -16,7 +16,7 @@ use qaqh_client::v3::{ClientError, V3Client};
 use qaqh_protocol::{
     InputId, SessionId as CoreSessionId, TurnId, TurnTerminal,
 };
-use qaqh_config::profile::ProfilesDocument;
+use qaqh_config_schema::profile::ProfilesDocument;
 use qaqh_protocol::{
     CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
     ControlRequest, ControlResponse, ImageRefView, InteractionKind, SessionEvent, SessionRequest, SessionResponse,

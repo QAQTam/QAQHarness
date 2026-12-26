@@ -198,7 +198,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data_root = temp.path().join("data-root");
         std::fs::create_dir_all(data_root.join("workspace").join("sessions")).unwrap();
-        let _guard = qaqh_config::platform::push_data_root(&data_root).unwrap();
+        let _guard = qaqh_config_schema::platform::push_data_root(&data_root).unwrap();
         let (_ws_temp, ws) = temp_workspace();
         let ws = resolve(&ws);
         let data_root = resolve(&data_root);
@@ -216,7 +216,7 @@ mod tests {
         assert!(!approval_trust_root_allowed(&ws, &ws), "workspace root contains project skill roots");
         assert!(approval_trust_root_allowed(&temp.path().join("unrelated"), &ws));
 
-        let home = qaqh_config::platform::home_dir();
+        let home = qaqh_config_schema::platform::home_dir();
         assert!(!approval_trust_root_allowed(
             &home.join(".claude").join("skills").join("x").join("SKILL.md"),
             &ws
@@ -230,7 +230,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let data_root = temp.path().join("data-root");
         std::fs::create_dir_all(data_root.join("workspace").join("sessions").join("S1")).unwrap();
-        let _guard = qaqh_config::platform::push_data_root(&data_root).unwrap();
+        let _guard = qaqh_config_schema::platform::push_data_root(&data_root).unwrap();
         let (_ws_temp, ws) = temp_workspace();
         let ws = resolve(&ws);
         let data_root = resolve(&data_root);

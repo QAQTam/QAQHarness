@@ -9,7 +9,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use qaqh_config::policy::{NetworkPolicy, SandboxSpec};
+use qaqh_config_schema::policy::{NetworkPolicy, SandboxSpec};
 use qaqh_sandbox::mxc::{MxcRunRequest, SandboxEnvironment};
 use qaqh_sandbox::win_iso::{
     IsoErrorCode, LayeredAgentSession, is_available, query_learning_mode_support, recover_orphans,

@@ -14,7 +14,7 @@ qaqh-gpui-kit = { workspace = true }
 qaqh-gpui-session = { workspace = true }
 gpui-kit = { workspace = true }
 qaqh-protocol = { workspace = true }
-qaqh-config = { workspace = true }
+qaqh-config-schema = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }

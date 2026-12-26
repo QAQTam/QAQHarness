@@ -11,7 +11,7 @@ use crate::{
     ToolCall as WireToolCall, Usage as WireUsage, stream::StreamEvent as SdkEvent, usage,
 };
 use crate::model::Message;
-use qaqh_config::provider::{CacheTokenField, ThinkingParamMode, ProviderUsage};
+use qaqh_config_schema::provider::{CacheTokenField, ThinkingParamMode, ProviderUsage};
 use reqwest::header::HeaderValue;
 use qaqh_tool_core::ToolDef;
 
@@ -195,7 +195,7 @@ pub(crate) fn project_chat_messages(
                         }
                         ContentPart::ImageRef {
                             sha256, mime_type, ..
-                        } => match qaqh_config::image_store::load_image_b64(sha256, mime_type) {
+                        } => match qaqh_config_schema::image_store::load_image_b64(sha256, mime_type) {
                             _ if stale => {
                                 dropped += 1;
                             }
@@ -339,7 +339,7 @@ fn build_adapter(
     );
     spec.profile = ProfileSelector::Custom(chat_profile(provider));
     let mut transport = crate::TransportConfig::default();
-    transport.user_agent = HeaderValue::from_static(qaqh_config::platform::QAQH_USER_AGENT);
+    transport.user_agent = HeaderValue::from_static(qaqh_config_schema::platform::QAQH_USER_AGENT);
 
     let hub = Arc::new(RetryHub::new(policy.max_retries));
     transport.audit_sink = Some(hub.clone());
@@ -880,7 +880,7 @@ mod tests {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
         let b64 = "Zm9vYmFy";
         let sha =
-            qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
+            qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let tool = |id: &str| {
             qa_msg(
                 "tool",
@@ -1224,7 +1224,7 @@ mod tests {
             true,
         );
         assert!(!req.extra_body.contains_key("user_id"));
-        p.user_id_mode = Some(qaqh_config::provider::UserSendMode::Body);
+        p.user_id_mode = Some(qaqh_config_schema::provider::UserSendMode::Body);
         let req = build_chat_request(
             &p,
             vec![WireMessage::user("hi")],
@@ -1251,7 +1251,7 @@ mod tests {
             None,
         )
         .with_openrouter_compat()
-        .with_openrouter_routing(Some(qaqh_config::provider::OpenRouterProviderRouting {
+        .with_openrouter_routing(Some(qaqh_config_schema::provider::OpenRouterProviderRouting {
             only: vec!["tencent/fp8".into()],
             allow_fallbacks: Some(false),
             ..Default::default()

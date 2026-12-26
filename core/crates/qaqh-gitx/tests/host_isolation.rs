@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_gitx::tools::GitxHost;
-use qaqh_config::policy::PermissionLevel;
+use qaqh_config_schema::policy::PermissionLevel;
 use qaqh_tool_core::tool_api::{
     CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
 };

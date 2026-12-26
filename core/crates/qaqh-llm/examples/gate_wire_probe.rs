@@ -177,7 +177,7 @@ async fn probe() {
         ),
         _ => ProviderConfig::responses(&url, "probe-key", &model, None),
     };
-    provider.retry = Some(qaqh_config::provider::RetrySpec {
+    provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
         max_retries: 0,
         base_delay_secs: 0,
         max_delay_secs: 0,

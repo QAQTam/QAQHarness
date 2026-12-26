@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_protocol::domain::ExecOutputSource;
 use qaqh_tool_core::execution_contract::ExecSessionId;
 use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/qaqh-llm",
+    "crates/qaqh-config-schema",
     "crates/qaqh-config",
     "crates/qaqh-protocol",
     "crates/qaqh-skills",

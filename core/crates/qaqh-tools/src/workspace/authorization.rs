@@ -724,7 +724,7 @@ mod tests {
             Some("Need global package cache write access")
         );
 
-        let session_log = qaqh_config::platform::sessions_dir().join("messages.jsonl");
+        let session_log = qaqh_config_schema::platform::sessions_dir().join("messages.jsonl");
         let inv = invocation(&format!("cat {}", session_log.display()), Some("bash"));
         let admission = admit_with_context(
             inv.clone(),
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn exec_sensitive_guard_resolves_tokens_against_command_cwd() {
         let workspace = std::env::temp_dir().join("qaqh-exec-sensitive-base");
-        let data_dir = qaqh_config::platform::data_dir();
+        let data_dir = qaqh_config_schema::platform::data_dir();
         let invocation = |command: &str, cwd: Option<String>| ToolInvocation {
             session_id: "seed-a".into(),
             call_id: "call-sensitive".into(),
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn exec_cwd_in_session_dir_blocks_auto_approve_even_for_relative_reads() {
         let workspace = std::env::temp_dir().join("qaqh-authorization-exec-cwd");
-        let sessions_dir = qaqh_config::platform::sessions_dir();
+        let sessions_dir = qaqh_config_schema::platform::sessions_dir();
         let invocation = ToolInvocation {
             session_id: "seed-a".into(),
             call_id: "call-exec-cwd".into(),
@@ -912,7 +912,7 @@ mod tests {
             &HashSet::new(),
         )));
 
-        let session_log = qaqh_config::platform::sessions_dir().join("messages.jsonl");
+        let session_log = qaqh_config_schema::platform::sessions_dir().join("messages.jsonl");
         let inv = invocation(
             "exec_command",
             crate::workspace::permission::ToolCategory::Exec,
@@ -1146,7 +1146,7 @@ mod tests {
     #[test]
     fn sandbox_denies_self_administration_files_even_when_workspace_is_unset() {
 
-        let secret = qaqh_config::platform::config_path();
+        let secret = qaqh_config_schema::platform::config_path();
         let admission = invoke(
             "read",
             serde_json::json!({ "path": secret }),

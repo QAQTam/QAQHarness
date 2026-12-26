@@ -36,5 +36,5 @@ pub use file_state::{FileRuntime, ledger_key};
 
 pub use crate::permission::permission;
 
-pub use qaqh_config::platform::now_utc8;
+pub use qaqh_config_schema::platform::now_utc8;
 pub use support::{json_err, json_err_string, json_ok};

@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 use qaqh_llm::model::Message;
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 use qaqh_tool_core::ToolDef;
 use std::{
     sync::{
@@ -42,7 +42,7 @@ pub(crate) const PROGRESS_INTERVAL: Duration = Duration::from_millis(40);
 pub struct ProviderRequestSpec {
     pub provider: qaqh_llm::ProviderConfig,
 
-    pub credential: qaqh_config::provider::CredentialSource,
+    pub credential: qaqh_config_schema::provider::CredentialSource,
     pub tools: Option<Vec<ToolDef>>,
     pub max_tokens: u32,
     pub effort: Option<String>,
@@ -105,7 +105,7 @@ impl ProviderRequestSpec {
     pub fn new(provider: qaqh_llm::ProviderConfig, max_tokens: u32) -> Self {
         Self {
             provider,
-            credential: qaqh_config::provider::CredentialSource::ApiKey,
+            credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
             tools: None,
             max_tokens,
             effort: None,
@@ -132,7 +132,7 @@ impl ProviderRequestSpec {
         self
     }
 
-    pub fn with_credential(mut self, credential: qaqh_config::provider::CredentialSource) -> Self {
+    pub fn with_credential(mut self, credential: qaqh_config_schema::provider::CredentialSource) -> Self {
         self.credential = credential;
         self
     }
@@ -222,7 +222,7 @@ pub async fn run_round(
 fn resolve_provider_credential(
     mut spec: ProviderRequestSpec,
 ) -> Result<ProviderRequestSpec, String> {
-    if spec.credential != qaqh_config::provider::CredentialSource::DeepseekAccount {
+    if spec.credential != qaqh_config_schema::provider::CredentialSource::DeepseekAccount {
         return Ok(spec);
     }
     if spec.provider.kind != qaqh_llm::ProviderKind::Responses {

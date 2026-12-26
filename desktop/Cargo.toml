@@ -44,7 +44,7 @@ qaqh-client = { path = "../core/crates/qaqh-client" }
 qaqh-protocol = { path = "../core/crates/qaqh-protocol" }
 qaqh-transport = { path = "../core/crates/qaqh-transport" }
 # 配置文档(providers.toml / config.toml 的落地模型);前端只要模型层,关掉 runtime 重依赖。
-qaqh-config = { path = "../core/crates/qaqh-config", default-features = false }
+qaqh-config-schema = { path = "../core/crates/qaqh-config-schema" }
 
 # ---- 第三方 ----
 futures = "0.3"

@@ -2,12 +2,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use qaqh_config::acp::{PRESET_AGY_ID, load_acp_config};
-use qaqh_config::{AcpAgentConfig, ConfigStore};
+use qaqh_config_schema::acp::{PRESET_AGY_ID, load_acp_config};
+use qaqh_config_schema::{AcpAgentConfig, ConfigStore};
 use qaqh_protocol::{AcpAgentOrigin, AcpAgentView, AcpAvailability, AcpProbeResultView};
 
 pub(crate) fn collect_views(
-    config: &qaqh_config::AcpConfig,
+    config: &qaqh_config_schema::AcpConfig,
     probes: &BTreeMap<String, Result<AcpProbeResultView, String>>,
 ) -> Vec<AcpAgentView> {
     let mut ordered: Vec<AcpAgentConfig> = Vec::new();
@@ -32,7 +32,7 @@ pub(crate) fn collect_views(
 
 fn to_view(
     agent: AcpAgentConfig,
-    config: &qaqh_config::AcpConfig,
+    config: &qaqh_config_schema::AcpConfig,
     probes: &BTreeMap<String, Result<AcpProbeResultView, String>>,
 ) -> AcpAgentView {
     let probe = probes.get(&agent.id).cloned();
@@ -206,7 +206,7 @@ fn is_executable_file(path: &Path) -> bool {
     true
 }
 
-pub(crate) fn load_from_store(store: &ConfigStore) -> Result<qaqh_config::AcpConfig, String> {
+pub(crate) fn load_from_store(store: &ConfigStore) -> Result<qaqh_config_schema::AcpConfig, String> {
     load_acp_config(store)
 }
 
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn default_config_exposes_agy_preset() {
-        let views = collect_views(&qaqh_config::AcpConfig::default(), &BTreeMap::new());
+        let views = collect_views(&qaqh_config_schema::AcpConfig::default(), &BTreeMap::new());
         assert_eq!(views.len(), 1);
         let agy = &views[0];
         assert_eq!(agy.id, "agy");
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn disabled_and_probe_failed_states_are_explicit() {
-        let mut config = qaqh_config::AcpConfig::default();
+        let mut config = qaqh_config_schema::AcpConfig::default();
         config.agents.insert(
             "custom".to_string(),
             AcpAgentConfig {
@@ -261,7 +261,7 @@ mod tests {
             PRESET_AGY_ID.to_string(),
             Err("spawn failed".to_string()),
         );
-        let views = collect_views(&qaqh_config::AcpConfig::default(), &probes);
+        let views = collect_views(&qaqh_config_schema::AcpConfig::default(), &probes);
         match &views[0].availability {
             AcpAvailability::ProbeFailed { reason } if reason == "spawn failed" => {}
             other => panic!("expected ProbeFailed, got {other:?}"),

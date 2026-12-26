@@ -109,7 +109,7 @@ pub async fn chat_stream(
         effort.as_deref(),
         user_id.as_deref(),
     );
-    let mut last_usage: Option<qaqh_config::provider::ProviderUsage> = None;
+    let mut last_usage: Option<qaqh_config_schema::provider::ProviderUsage> = None;
     let mut observed = |event: StreamEvent| {
         match &event {
             StreamEvent::Done {

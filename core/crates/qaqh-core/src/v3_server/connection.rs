@@ -596,7 +596,7 @@ async fn execute<T: MuxTransport, B: V3Backend>(
 }
 
 fn request_fingerprint(request: &ControlRequest) -> String {
-    qaqh_config::image_store::sha256_hex(format!("{request:?}").as_bytes())
+    qaqh_config_schema::image_store::sha256_hex(format!("{request:?}").as_bytes())
 }
 
 #[cfg(test)]
@@ -619,7 +619,7 @@ mod tests {
         assert!(!fingerprint.contains("one-time-secret"));
         assert_eq!(
             fingerprint,
-            qaqh_config::image_store::sha256_hex(format!("{request:?}").as_bytes())
+            qaqh_config_schema::image_store::sha256_hex(format!("{request:?}").as_bytes())
         );
     }
 

@@ -6,7 +6,7 @@ use crate::service::QaqhService;
 #[cfg(feature = "mcp")]
 fn artifact_blob_store() -> Arc<qaqh_tool_core::v2::DiskArtifactBlobStore> {
     Arc::new(qaqh_tool_core::v2::DiskArtifactBlobStore::new(
-        qaqh_config::platform::data_dir().join("artifacts"),
+        qaqh_config_schema::platform::data_dir().join("artifacts"),
     ))
 }
 

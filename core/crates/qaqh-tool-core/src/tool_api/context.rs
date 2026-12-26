@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::official_web::OfficialWebBackend;
 use crate::permission::PermissionLevel;
-pub use qaqh_config::policy::SandboxSpec;
+pub use qaqh_config_schema::policy::SandboxSpec;
 use crate::{ExecSessionId, ToolCallOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

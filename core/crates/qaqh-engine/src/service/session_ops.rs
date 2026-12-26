@@ -71,7 +71,7 @@ struct CreateSessionInput {
     title: Option<String>,
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
-    model_selection: Option<qaqh_config::provider::ModelSelection>,
+    model_selection: Option<qaqh_config_schema::provider::ModelSelection>,
     backend: Option<qaqh_protocol::MemberBackend>,
     handoff_from: Option<String>,
 }
@@ -81,7 +81,7 @@ fn create_session_row(
     input: CreateSessionInput,
 ) -> QaqhResult<qaqh_protocol::SessionId> {
     let catalog =
-        qaqh_config::profile::ProfilesStore::load_or_create(&qaqh_config::profile::default_providers_path())
+        qaqh_config_schema::profile::ProfilesStore::load_or_create(&qaqh_config_schema::profile::default_providers_path())
             .map_err(QaqhError::message)?;
     let is_acp = matches!(input.backend, Some(qaqh_protocol::MemberBackend::Acp { .. }));
     let model_selection = if is_acp {
@@ -90,7 +90,7 @@ fn create_session_row(
                 .document()
                 .default_model_selection
                 .clone()
-                .or_else(|| Some(qaqh_config::provider::ModelSelection::default()))
+                .or_else(|| Some(qaqh_config_schema::provider::ModelSelection::default()))
         })
     } else {
         input
@@ -99,7 +99,7 @@ fn create_session_row(
     }
     .ok_or_else(|| QaqhError::invalid("请先在电脑端设置默认服务商和模型"))?;
     if !is_acp {
-        qaqh_config::profile::resolve_model_selection(catalog.document(), &model_selection)
+        qaqh_config_schema::profile::resolve_model_selection(catalog.document(), &model_selection)
             .map_err(QaqhError::message)?;
     }
     let custom_tools = input.custom_tools.unwrap_or_default();
@@ -212,7 +212,7 @@ impl QaqhService {
         &self,
         cwd: Option<String>,
         title: Option<String>,
-        model_selection: Option<qaqh_config::provider::ModelSelection>,
+        model_selection: Option<qaqh_config_schema::provider::ModelSelection>,
         tool_mode: Option<String>,
         custom_tools: Option<Vec<String>>,
         handoff_from: Option<String>,
@@ -233,7 +233,7 @@ impl QaqhService {
         &self,
         cwd: Option<String>,
         title: Option<String>,
-        model_selection: Option<qaqh_config::provider::ModelSelection>,
+        model_selection: Option<qaqh_config_schema::provider::ModelSelection>,
         tool_mode: Option<String>,
         custom_tools: Option<Vec<String>>,
         handoff_from: Option<String>,
@@ -271,7 +271,7 @@ struct CreateRowInput<'a> {
     title: Option<&'a str>,
     tool_mode: Option<String>,
     custom_tools: Option<Vec<String>>,
-    model_selection: qaqh_config::provider::ModelSelection,
+    model_selection: qaqh_config_schema::provider::ModelSelection,
     backend: Option<qaqh_protocol::MemberBackend>,
     handoff_from: Option<&'a str>,
 }

@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use qaqh_config::policy::{SandboxBackend, SandboxSpec};
+use qaqh_config_schema::policy::{SandboxBackend, SandboxSpec};
 use qaqh_sandbox::mxc::MxcRunRequest;
 use qaqh_sandbox::win_iso::{
     IsoError, IsoProcessHandle, LayeredAgentSession, default_wal_path, is_available,

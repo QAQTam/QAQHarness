@@ -330,7 +330,7 @@ mod tests {
 
     use futures::channel::mpsc::UnboundedReceiver;
     use gpui_kit::{AppContext as _, Entity, Window, WindowOptions};
-    use qaqh_config::profile::{ConfigDto, ConfigPatch, SandboxPatch};
+    use qaqh_config_schema::profile::{ConfigDto, ConfigPatch, SandboxPatch};
     use qaqh_gpui_session::persist::{Draft, Workbench};
     use qaqh_gpui_session::store::{SessionStore, rows_from};
     use qaqh_gpui_wire::bridge::BridgeMsg;
@@ -731,7 +731,7 @@ mod tests {
             assert!(!daemon.config.as_ref().expect("config").sandbox.enabled);
             let _ = drain(rx);
             let authoritative = ConfigDto {
-                sandbox: qaqh_config::profile::SandboxDto {
+                sandbox: qaqh_config_schema::profile::SandboxDto {
                     enabled: true,
                     allow_network: false,
                 },

@@ -11,7 +11,7 @@ qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
-qaqh-config = { path = "../qaqh-config" }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 anyhow = "1"
 base64 = { workspace = true }
 chrono = { workspace = true }

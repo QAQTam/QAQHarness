@@ -104,12 +104,12 @@ mod tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });

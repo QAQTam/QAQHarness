@@ -363,12 +363,12 @@ async fn fake_acp_worker_end_to_end_turn_lifecycle() {
     .expect("backend"));
 
     let manager = &backend.acp_clients;
-    *manager.config.lock().unwrap() = qaqh_config::AcpConfig {
+    *manager.config.lock().unwrap() = qaqh_config_schema::AcpConfig {
         extra_search_paths: vec![],
         preset_override: None,
         agents: std::collections::BTreeMap::from([(
             "fake-acp".to_string(),
-            qaqh_config::AcpAgentConfig {
+            qaqh_config_schema::AcpAgentConfig {
                 id: "fake-acp".to_string(),
                 display_name: "Fake ACP".to_string(),
                 command: script.to_string_lossy().into_owned(),

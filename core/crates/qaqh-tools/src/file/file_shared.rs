@@ -9,7 +9,7 @@ pub const READ_MAX_LINE_CHARS: usize = 2_000;
 pub const READ_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn content_hash(content: &str) -> String {
-    qaqh_config::sha256_hex(content.as_bytes())
+    qaqh_config_schema::sha256_hex(content.as_bytes())
 }
 
 pub fn atomic_write(path: &str, content: &str) -> std::io::Result<()> {

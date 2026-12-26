@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 pub struct ProviderUpsertDto {
     pub name: String,
     pub base_url: String,
-    pub wire: qaqh_config::provider::Wire,
-    pub credential: qaqh_config::provider::CredentialSource,
+    pub wire: qaqh_config_schema::provider::Wire,
+    pub credential: qaqh_config_schema::provider::CredentialSource,
     pub headers: BTreeMap<String, String>,
-    pub compat: Option<qaqh_config::provider::EndpointCompat>,
+    pub compat: Option<qaqh_config_schema::provider::EndpointCompat>,
     pub api_key: SecretWrite,
 }
 

@@ -135,7 +135,7 @@ impl ExecCommandTool {
             .as_deref()
             .is_some_and(|reason| !reason.trim().is_empty());
         let effective_sandbox = if escalated {
-            qaqh_config::policy::SandboxSpec::disabled()
+            qaqh_config_schema::policy::SandboxSpec::disabled()
         } else {
             context.sandbox_spec().clone()
         };

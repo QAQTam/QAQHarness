@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use qaqh_config::policy::PermissionLevel;
+use qaqh_config_schema::policy::PermissionLevel;
 use qaqh_sandbox::{NetworkPolicy, SandboxBackend, SandboxSpec};
 use qaqh_tools::file::FileRuntime;
 use qaqh_tools::file::file_mutate::{WriteArgs, WriteTool};

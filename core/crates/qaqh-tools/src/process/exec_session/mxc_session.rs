@@ -10,7 +10,7 @@
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_sandbox::mxc::{MxcChild, MxcError, MxcExit, MxcRunRequest};
 
 use crate::process::exec::mxc_support::{

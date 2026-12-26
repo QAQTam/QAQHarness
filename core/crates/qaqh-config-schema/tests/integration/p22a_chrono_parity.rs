@@ -1,5 +1,5 @@
 
-use qaqh_config::platform::utc8_text_for;
+use qaqh_config_schema::platform::utc8_text_for;
 
 fn old_civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719468;

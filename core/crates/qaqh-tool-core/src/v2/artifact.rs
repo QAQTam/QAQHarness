@@ -45,7 +45,7 @@ pub struct InMemoryBlobStore {
 
 impl ArtifactBlobStore for InMemoryBlobStore {
     fn put(&self, bytes: &[u8], media_type: &str) -> Result<ContentRef2, ToolFailure> {
-        let hash = ContentHash::from_bytes(qaqh_config::sha256_bytes(bytes));
+        let hash = ContentHash::from_bytes(qaqh_config_schema::sha256_bytes(bytes));
         let len = bytes.len() as u64;
         self.blobs
             .lock()

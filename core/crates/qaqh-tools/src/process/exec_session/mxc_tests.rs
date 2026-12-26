@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_protocol::{ExecOutputSource, ExecSessionState, ExecStopReason};
 use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
 

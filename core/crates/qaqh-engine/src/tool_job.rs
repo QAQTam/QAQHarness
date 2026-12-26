@@ -214,7 +214,7 @@ impl WorkspaceToolPort {
     pub fn tool_catalog(
         &self,
         mode: qaqh_protocol::ToolMode,
-        capabilities: &qaqh_config::provider::ModelCapabilities,
+        capabilities: &qaqh_config_schema::provider::ModelCapabilities,
     ) -> qaqh_protocol::ToolCatalog {
         let manager = self
             .manager
@@ -348,7 +348,7 @@ impl WorkspaceToolPort {
         }
         let args_value: serde_json::Value = serde_json::from_slice(&request.args)
             .map_err(|e| ToolFailure::NotStarted(format!("invalid tool JSON arguments: {e}")))?;
-        let args_hash = qaqh_config::image_store::sha256_hex(&request.args);
+        let args_hash = qaqh_config_schema::image_store::sha256_hex(&request.args);
 
         let policy = self
             .policy
@@ -480,7 +480,7 @@ impl WorkspaceToolPort {
     }
 
     pub fn args_hash(args: &[u8]) -> String {
-        qaqh_config::image_store::sha256_hex(args)
+        qaqh_config_schema::image_store::sha256_hex(args)
     }
 }
 

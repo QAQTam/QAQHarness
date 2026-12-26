@@ -22,7 +22,7 @@ tempfile = "3"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
-qaqh-config = { path = "../qaqh-config", default-features = false }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros"] }
 

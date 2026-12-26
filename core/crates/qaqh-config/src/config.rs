@@ -1,6 +1,6 @@
-use crate::error::{ConfigError, ConfigResult};
+use qaqh_config_schema::error::{ConfigError, ConfigResult};
 use crate::secrets::SecretStore;
-use crate::persistent::{
+use qaqh_config_schema::persistent::{
     ConfigStore, PersistentConfig, PersistentExecConfig, PersistentGoalsConfig,
     PersistentMcpConfig, PersistentMcpServerConfig, PersistentSandboxConfig,
 };
@@ -13,7 +13,7 @@ pub struct ExecConfig {
 
     pub env: std::collections::BTreeMap<String, String>,
 
-    pub resource_guard: crate::resource_guard::ResourceGuardConfigDto,
+    pub resource_guard: qaqh_config_schema::resource_guard::ResourceGuardConfigDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -52,23 +52,23 @@ pub struct Config {
     pub provider_name: String,
     pub profile_id: String,
     pub profile_name: String,
-    pub profiles_catalog: crate::profile::ProfilesDocument,
-    pub default_model_selection: Option<crate::profile::ModelSelection>,
-    pub model_capabilities: crate::provider::ModelCapabilities,
+    pub profiles_catalog: qaqh_config_schema::profile::ProfilesDocument,
+    pub default_model_selection: Option<qaqh_config_schema::profile::ModelSelection>,
+    pub model_capabilities: qaqh_config_schema::provider::ModelCapabilities,
     pub model_reasoning_levels: Vec<String>,
     pub model_native_web_search: bool,
-    pub openrouter_routing: Option<crate::provider::OpenRouterProviderRouting>,
+    pub openrouter_routing: Option<qaqh_config_schema::provider::OpenRouterProviderRouting>,
     pub provider_headers: std::collections::BTreeMap<String, String>,
 
     pub api_key: String,
 
     pub base_url: String,
 
-    pub wire: crate::provider::Wire,
+    pub wire: qaqh_config_schema::provider::Wire,
 
-    pub compat: crate::provider::EndpointCompat,
+    pub compat: qaqh_config_schema::provider::EndpointCompat,
 
-    pub credential: crate::provider::CredentialSource,
+    pub credential: qaqh_config_schema::provider::CredentialSource,
 
     pub model: String,
 
@@ -104,7 +104,7 @@ pub struct Config {
 
     pub sandbox: SandboxConfig,
 
-    pub hooks: crate::hooks::HookEventsConfig,
+    pub hooks: qaqh_config_schema::hooks::HookEventsConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -198,7 +198,7 @@ pub struct McpServerConfig {
 
     pub cwd: String,
 
-    #[serde(default = "crate::persistent::default_enabled_true")]
+    #[serde(default = "qaqh_config_schema::persistent::default_enabled_true")]
     pub enabled: bool,
 
     #[serde(default)]
@@ -272,7 +272,7 @@ impl Default for McpConfig {
 }
 
 pub(crate) fn map_mcp_config(
-    mcp: Option<crate::persistent::PersistentMcpConfig>,
+    mcp: Option<qaqh_config_schema::persistent::PersistentMcpConfig>,
 ) -> Result<McpConfig, String> {
     let Some(mcp) = mcp else {
         return Ok(McpConfig::default());
@@ -539,9 +539,9 @@ impl Default for Config {
             provider_headers: Default::default(),
             api_key: String::new(),
             base_url: String::new(),
-            wire: crate::provider::Wire::default(),
-            compat: crate::provider::EndpointCompat::default(),
-            credential: crate::provider::CredentialSource::ApiKey,
+            wire: qaqh_config_schema::provider::Wire::default(),
+            compat: qaqh_config_schema::provider::EndpointCompat::default(),
+            credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
             model: String::new(),
             max_tokens: 16384,
             context_length: DEFAULT_CONTEXT_LENGTH,
@@ -560,7 +560,7 @@ impl Default for Config {
             tool_allowlist: Vec::new(),
             mcp: McpConfig::default(),
             sandbox: SandboxConfig::default(),
-            hooks: crate::hooks::HookEventsConfig::default(),
+            hooks: qaqh_config_schema::hooks::HookEventsConfig::default(),
         }
     }
 }
@@ -617,7 +617,7 @@ impl Config {
         let mut needs_rewrite = false;
         if let Some(pc) = pc {
             let provider_path = store.path().with_file_name("providers.toml");
-            let provider_store = crate::profile::ProfilesStore::load_or_create(&provider_path)
+            let provider_store = qaqh_config_schema::profile::ProfilesStore::load_or_create(&provider_path)
                 .map_err(|error| ConfigError::invalid(format!("load providers.toml: {error}")))?;
             cfg.profiles_catalog = provider_store.document().clone();
             cfg.default_model_selection = cfg.profiles_catalog.default_model_selection.clone();
@@ -663,11 +663,11 @@ impl Config {
                 });
                 cfg.exec.env = exec.env.unwrap_or_default();
                 cfg.exec.resource_guard =
-                    crate::resource_guard::from_persistent(exec.resource_guard.as_ref());
+                    qaqh_config_schema::resource_guard::from_persistent(exec.resource_guard.as_ref());
             }
 
             if let Some(tier) = pc.permission_tier {
-                match crate::policy::PermissionLevel::try_from_u8(tier) {
+                match qaqh_config_schema::policy::PermissionLevel::try_from_u8(tier) {
                     Ok(t) => cfg.permission_level = t.to_u8(),
                     Err(_) => {
                         log::warn!(
@@ -678,7 +678,7 @@ falling back to 1 (read-only)"
                     }
                 }
             } else if let Some(pl) = pc.permission_level {
-                match crate::policy::PermissionLevel::from_legacy_u8(pl) {
+                match qaqh_config_schema::policy::PermissionLevel::from_legacy_u8(pl) {
                     Some(tier) => cfg.permission_level = tier.to_u8(),
                     None => {
                         log::warn!(
@@ -839,12 +839,12 @@ falling back to 1 (read-only)"
         };
         log::info!(
             "[Config::save] writing to {}",
-            crate::platform::config_path().display()
+            qaqh_config_schema::platform::config_path().display()
         );
         if !store.save(&pc) {
             return Err(ConfigError::invalid(format!(
                 "Failed to save config to {}",
-                crate::platform::config_path().display()
+                qaqh_config_schema::platform::config_path().display()
             )));
         }
 
@@ -1028,14 +1028,14 @@ mod c3_migration_tests {
         assert!(cfg.base_url.is_empty());
         assert!(cfg.default_model_selection.is_none());
         assert!(cfg.profiles_catalog.providers.is_empty());
-        assert_eq!(cfg.wire, crate::provider::Wire::Chat);
+        assert_eq!(cfg.wire, qaqh_config_schema::provider::Wire::Chat);
         assert_eq!(cfg.max_tokens, 16_384);
         assert_eq!(cfg.context_length, 383_000);
         assert!(cfg.reasoning_effort.is_empty());
         assert!(cfg.api_key.is_empty(), "预设不得带密钥");
         assert_eq!(
             cfg.compat,
-            crate::provider::EndpointCompat::default(),
+            qaqh_config_schema::provider::EndpointCompat::default(),
             "compat 示例只存在于注释里，解析结果必须是 wire 缺省"
         );
 

@@ -278,7 +278,7 @@ mod schema_spot_check {
 
 #[cfg(test)]
 mod capability_semantics_cross_check {
-    use qaqh_config::policy::ToolCategory;
+    use qaqh_config_schema::policy::ToolCategory;
     use qaqh_tool_core::tool_api::Concurrency;
 
     use crate::workspace::registration::build_tool_manager;

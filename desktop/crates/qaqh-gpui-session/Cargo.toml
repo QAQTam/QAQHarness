@@ -18,7 +18,7 @@ qaqh-gpui-kit = { workspace = true }
 qaqh-gpui-render = { workspace = true }
 gpui-kit = { workspace = true }
 qaqh-protocol = { workspace = true }
-qaqh-config = { workspace = true }
+qaqh-config-schema = { workspace = true }
 percent-encoding = { workspace = true }
 alacritty_terminal = { workspace = true }
 futures = { workspace = true }

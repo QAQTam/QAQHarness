@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px};
-use qaqh_config::profile::{ConfigDto, McpServerDto};
+use qaqh_config_schema::profile::{ConfigDto, McpServerDto};
 use qaqh_gpui_kit::kit::{BtnKind, button, card, pill};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;

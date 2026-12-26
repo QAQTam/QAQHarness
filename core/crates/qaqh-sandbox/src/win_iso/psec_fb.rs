@@ -11,7 +11,7 @@
 //! - VT_FS_READ_ONLY (14): vector of UTF-8 paths
 //! - VT_FS_DENY (16): vector of UTF-8 paths
 
-use qaqh_config::policy::NetworkPolicy;
+use qaqh_config_schema::policy::NetworkPolicy;
 
 /// Encode a strict PSEC v1.0 specification buffer from already-validated
 /// `PreparedPlan` path lists and network policy.

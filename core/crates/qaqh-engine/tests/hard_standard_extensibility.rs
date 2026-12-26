@@ -129,8 +129,8 @@ async fn seed_provider(service: &QaqhService) {
             &ProviderUpsertDto {
                 name: "HS06 Extensibility Provider".to_string(),
                 base_url: "http://127.0.0.1:9/v1".to_string(),
-                wire: qaqh_config::provider::Wire::Chat,
-                credential: qaqh_config::provider::CredentialSource::ApiKey,
+                wire: qaqh_config_schema::provider::Wire::Chat,
+                credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                 api_key: SecretWrite::Set("sk-hs06".to_string()),
                 headers: Default::default(),
                 compat: None,
@@ -147,7 +147,7 @@ async fn seed_provider(service: &QaqhService) {
             "hs06-provider",
             "hs06-model",
             Some(revision),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("provider_model_upsert");
@@ -157,7 +157,7 @@ async fn seed_provider(service: &QaqhService) {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "hs06-provider".into(),
                 model_id: "hs06-model".into(),
                 options: Default::default(),
@@ -175,10 +175,10 @@ fn external_config() -> qaqh_config::Config {
     config.profile_name = "HS06 Profile".to_string();
     config.base_url = "http://127.0.0.1:9/v1".to_string();
     config.api_key = "sk-hs06".to_string();
-    config.wire = qaqh_config::provider::Wire::Chat;
-    config.credential = qaqh_config::provider::CredentialSource::ApiKey;
+    config.wire = qaqh_config_schema::provider::Wire::Chat;
+    config.credential = qaqh_config_schema::provider::CredentialSource::ApiKey;
     config.model = "hs06-model".to_string();
-    config.default_model_selection = Some(qaqh_config::profile::ModelSelection {
+    config.default_model_selection = Some(qaqh_config_schema::profile::ModelSelection {
         provider_id: "hs06-provider".into(),
         model_id: "hs06-model".into(),
         options: Default::default(),
@@ -271,7 +271,7 @@ async fn hs06_external_async_tool_plugs_in_zero_touch_to_turn_engine() {
 
     let catalog = loop_.tool_catalog(
         qaqh_protocol::ToolMode::Standard,
-        &qaqh_config::provider::ModelCapabilities::default(),
+        &qaqh_config_schema::provider::ModelCapabilities::default(),
     );
     let names: Vec<String> = catalog
         .entries
@@ -307,7 +307,7 @@ async fn hs06_external_async_tool_plugs_in_zero_touch_to_turn_engine() {
         call_id: "hs06-dispatch".to_string(),
         session_id: session_id.to_string(),
         workspace_root: workspace.path().to_path_buf(),
-        permission_level: qaqh_config::policy::PermissionLevel::from_u8(config.permission_level),
+        permission_level: qaqh_config_schema::policy::PermissionLevel::from_u8(config.permission_level),
         sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tools::workspace::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,

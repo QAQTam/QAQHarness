@@ -479,7 +479,7 @@ mod tests {
             call_id: "call_1".to_owned(),
             session_id: session_id.to_owned(),
             workspace_root: PathBuf::from("D:/qaqh-gitx-test/nonexistent-root"),
-            permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
+            permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
             sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
             sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::disabled(),
             exec_default_shell: None,

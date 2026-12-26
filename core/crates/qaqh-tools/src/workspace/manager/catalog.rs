@@ -5,8 +5,8 @@ use qaqh_protocol::{
 };
 use qaqh_tool_core::ToolExposure;
 use qaqh_tool_core::tool_api::ToolDescriptor;
-use qaqh_config::provider::ModelCapabilities;
-use qaqh_config::policy::ToolCategory;
+use qaqh_config_schema::provider::ModelCapabilities;
+use qaqh_config_schema::policy::ToolCategory;
 
 use crate::workspace::ToolRisk;
 use crate::workspace::manager::ToolManager;

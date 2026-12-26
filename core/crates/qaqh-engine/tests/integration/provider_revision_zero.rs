@@ -18,7 +18,7 @@ fn service() -> &'static QaqhService {
             tmp
         });
         let _ = tmp;
-        QaqhService::init(qaqh_config::platform::data_dir())
+        QaqhService::init(qaqh_config_schema::platform::data_dir())
     })
 }
 
@@ -31,8 +31,8 @@ async fn fresh_catalog_writes_at_revision_zero_and_conflicts_after() {
     let dto = ProviderUpsertDto {
         name: "Fresh".into(),
         base_url: "https://provider.invalid/v1".into(),
-        wire: qaqh_config::provider::Wire::Chat,
-        credential: qaqh_config::provider::CredentialSource::ApiKey,
+        wire: qaqh_config_schema::provider::Wire::Chat,
+        credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
         headers: Default::default(),
         compat: None,
         api_key: SecretWrite::Keep,
@@ -56,7 +56,7 @@ async fn fresh_catalog_writes_at_revision_zero_and_conflicts_after() {
             "fresh-provider",
             "m1",
             Some(1),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("revision 1 write");

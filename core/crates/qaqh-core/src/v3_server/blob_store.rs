@@ -31,7 +31,7 @@ impl BlobStore {
     }
 
     pub(crate) fn put(&self, bytes: Vec<u8>) -> ContentHash {
-        let digest: [u8; 32] = qaqh_config::sha256_bytes(&bytes);
+        let digest: [u8; 32] = qaqh_config_schema::sha256_bytes(&bytes);
         let hash = ContentHash::from_bytes(digest);
         let len = bytes.len();
         let mut inner = lock(&self.inner);

@@ -21,6 +21,7 @@ cap-tempfile = { workspace = true }
 agent-client-protocol = { version = "=5.2.0", features = ["stdio", "process"], optional = true }
 uuid = { version = "1", features = ["v4"] }
 qaqh-config = { path = "../qaqh-config" }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp", optional = true }
 qaqh-engine = { path = "../qaqh-engine", default-features = false }

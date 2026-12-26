@@ -219,7 +219,7 @@ pub(crate) fn probe_layered_conpty_psec(helper_exe: &Path) -> Result<String, Iso
     use std::io::Read as _;
     use std::time::Duration;
 
-    use qaqh_config::policy::SandboxSpec;
+    use qaqh_config_schema::policy::SandboxSpec;
 
     use crate::mxc::SandboxEnvironment;
     use crate::preflight::guard::now_ms;

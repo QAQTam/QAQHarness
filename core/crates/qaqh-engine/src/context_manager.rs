@@ -170,7 +170,7 @@ pub(crate) fn assemble_messages_with_resources(
                     content_blocks.push(ContentPart::Text { text: text.clone(), provider_state: None });
                 }
                 for image in &block.images {
-                    match qaqh_config::image_store::load_image_b64(
+                    match qaqh_config_schema::image_store::load_image_b64(
                         &image.hash.to_hex(),
                         &image.mime_type,
                     ) {

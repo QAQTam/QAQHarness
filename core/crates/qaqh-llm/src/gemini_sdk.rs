@@ -16,7 +16,7 @@ use crate::stream::StreamEvent as SdkEvent;
 
 use crate::usage;
 use qaqh_tool_core::ToolDef;
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 
 use super::sdk_common::{
     CancelWatch, Outcome, REQUEST_TOTAL_TIMEOUT, RetryHub, StreamState, apply_management_headers,
@@ -161,7 +161,7 @@ pub(crate) fn project_messages(
                         }
                         ContentPart::ImageRef {
                             sha256, mime_type, ..
-                        } => match qaqh_config::image_store::load_image_b64(sha256, mime_type) {
+                        } => match qaqh_config_schema::image_store::load_image_b64(sha256, mime_type) {
                             _ if stale => {
                                 dropped += 1;
                             }
@@ -245,7 +245,7 @@ fn build_adapter(
     );
     spec.stream_path = Some(stream_path_for(&path));
     let mut transport = crate::TransportConfig::default();
-    transport.user_agent = HeaderValue::from_static(qaqh_config::platform::QAQH_USER_AGENT);
+    transport.user_agent = HeaderValue::from_static(qaqh_config_schema::platform::QAQH_USER_AGENT);
 
     let hub = Arc::new(RetryHub::new(policy.max_retries));
     transport.audit_sink = Some(hub.clone());
@@ -656,7 +656,7 @@ mod tests {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
         let b64 = "Zm9vYmFy";
         let sha =
-            qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
+            qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let tool_use = |id: &str| Message {
     msg_id: None,
     role: Role::Assistant,

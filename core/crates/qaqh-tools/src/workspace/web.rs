@@ -125,10 +125,10 @@ pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readab
     let Some(output) = output else {
         return readable;
     };
-    let target = qaqh_config::platform::strip_trailing_separators(&resolve_output_path(ctx, output));
+    let target = qaqh_config_schema::platform::strip_trailing_separators(&resolve_output_path(ctx, output));
     let target_str = target.to_string_lossy();
     let guard_res = if std::fs::symlink_metadata(&target).is_ok() {
-        qaqh_config::platform::reject_link_or_reparse(&target)
+        qaqh_config_schema::platform::reject_link_or_reparse(&target)
     } else {
         Ok(())
     };

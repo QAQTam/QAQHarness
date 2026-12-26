@@ -502,7 +502,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use qaqh_config::policy::NetworkPolicy;
+    use qaqh_config_schema::policy::NetworkPolicy;
 
     #[test]
     fn exec_prefix_is_the_visible_trimmed_command_and_empty_never_grants() {
@@ -701,7 +701,7 @@ mod tests {
             .is_ok(),
             "inside-workspace targets stay handled by existing workspace mount (not widened)"
         );
-        let home = qaqh_config::platform::home_dir();
+        let home = qaqh_config_schema::platform::home_dir();
         if home.is_absolute() {
             assert!(
                 approved_write_sandbox_spec(

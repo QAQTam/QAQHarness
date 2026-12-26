@@ -1,6 +1,6 @@
 pub(super) fn mcp_cli(args: &[String]) -> i32 {
     use qaqh_config::mcp_import::{ExternalServer, ExternalSource};
-    use qaqh_config::ConfigStore;
+    use qaqh_config_schema::ConfigStore;
     use std::path::Path;
 
     let args = match args.first().map(String::as_str) {

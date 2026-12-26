@@ -6,7 +6,7 @@ use mxc_sdk::v1::{
     ClipboardPolicy, Containment, NetworkAction, NetworkPolicy as SdkNetworkPolicy,
 };
 
-use qaqh_config::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
+use qaqh_config_schema::policy::{NetworkPolicy, SandboxBackend, SandboxSpec};
 
 use super::super::env::SandboxEnvironment;
 use super::super::error::MxcErrorCode;

@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_protocol::domain::ExecOutputSource;
 use qaqh_sandbox::preflight::SandboxPreflightState;
 use qaqh_sandbox::{NetworkPolicy, SandboxBackend};

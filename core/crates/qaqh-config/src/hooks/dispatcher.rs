@@ -4,10 +4,10 @@ use std::time::Instant;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::hooks::config::FailurePolicy;
+use qaqh_config_schema::hooks::config::FailurePolicy;
 use crate::hooks::discovery::{HookEntry, HookRegistry};
-use crate::hooks::event::{HookEventEnvelope, HookEventName, HookPayload};
-use crate::hooks::result::{
+use qaqh_config_schema::hooks::event::{HookEventEnvelope, HookEventName, HookPayload};
+use qaqh_config_schema::hooks::result::{
     HookRefusal, ObserveOutcome, PermissionOutcome, PostToolUseOutcome, PreToolUseOutcome,
     PromptOutcome, RunRecord, RunStatus, StopOutcome,
 };
@@ -235,7 +235,7 @@ impl<'a> Dispatch<'a> {
             let payload = HookPayload::ToolUse {
                 tool_name: tool_name.to_string(),
                 tool_input: tool_input.clone(),
-                tool_output: Some(crate::hooks::event::clip_payload_text(tool_output)),
+                tool_output: Some(qaqh_config_schema::hooks::event::clip_payload_text(tool_output)),
             };
             let envelope = self.envelope(HookEventName::PostToolUse, payload, None, None);
             match self.run_one(entry, &envelope).await {
@@ -317,7 +317,7 @@ impl<'a> Dispatch<'a> {
             session_id: self.ctx.session_id.clone(),
             cwd: self.ctx.cwd.clone(),
             workspace_root: self.ctx.workspace_root.clone(),
-            timestamp: crate::hooks::event::rfc3339_utc_now(),
+            timestamp: qaqh_config_schema::hooks::event::rfc3339_utc_now(),
             turn_id,
             call_id,
             permission_mode: self.ctx.permission_mode.clone(),
@@ -412,18 +412,18 @@ impl<'a> Dispatch<'a> {
         event: HookEventName,
         outcome: &RunnerOutcome,
     ) -> GateVerdict {
-        let blocking_gate = !matches!(event.traits().gate, crate::hooks::event::GateKind::Observe);
+        let blocking_gate = !matches!(event.traits().gate, qaqh_config_schema::hooks::event::GateKind::Observe);
         match outcome {
             RunnerOutcome::Completed {
                 exit_code, stdout, ..
-            } if *exit_code == crate::hooks::event::GATE_EXIT_CODE => {
+            } if *exit_code == qaqh_config_schema::hooks::event::GATE_EXIT_CODE => {
 
                 if blocking_gate {
                     GateVerdict::Deny {
                         reason: format!(
                             "blocked by hook '{}' (exit code {})",
                             entry.name,
-                            crate::hooks::event::GATE_EXIT_CODE
+                            qaqh_config_schema::hooks::event::GATE_EXIT_CODE
                         ),
                     }
                 } else {
@@ -443,7 +443,7 @@ impl<'a> Dispatch<'a> {
                             .unwrap_or_else(|| format!("denied by hook '{}'", entry.name)),
                     },
                     Some("ask")
-                        if matches!(event.traits().gate, crate::hooks::event::GateKind::Tool) =>
+                        if matches!(event.traits().gate, qaqh_config_schema::hooks::event::GateKind::Tool) =>
                     {
                         GateVerdict::Ask(
                             decision.reason.clone().unwrap_or_else(|| {
@@ -511,7 +511,7 @@ enum GateVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::config::{FailurePolicy, HookHandler};
+    use qaqh_config_schema::hooks::config::{FailurePolicy, HookHandler};
     use crate::hooks::discovery::HookSource;
     use std::path::PathBuf;
 
@@ -527,7 +527,7 @@ mod tests {
             event,
             matcher: None,
             handler,
-            handler_kind: crate::hooks::config::HandlerKind::Command,
+            handler_kind: qaqh_config_schema::hooks::config::HandlerKind::Command,
             source: HookSource::Config,
             source_dir: PathBuf::from("."),
         }

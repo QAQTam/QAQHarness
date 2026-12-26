@@ -411,7 +411,7 @@ async fn set_hooks_config(value: &JsonText) -> Result<(), RpcError> {
 }
 
 async fn save_patch(backend: &RealBackend, patch: Value) -> Result<Value, RpcError> {
-    let patch: qaqh_config::profile::ConfigPatch = serde_json::from_value(patch)
+    let patch: qaqh_config_schema::profile::ConfigPatch = serde_json::from_value(patch)
         .map_err(|error| bad_request(format!("invalid config.save payload: {error}")))?;
     backend
         .service

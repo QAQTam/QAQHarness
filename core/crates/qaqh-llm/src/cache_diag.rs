@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::model::{ContentPart, Message};
 use qaqh_tool_core::ToolDef;
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 
 use crate::gateway::ProviderConfig;
 

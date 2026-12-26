@@ -18,7 +18,7 @@ impl AgentRegistry {
         &self,
         session_id: &str,
         mode: qaqh_protocol::ToolMode,
-        capabilities: &qaqh_config::provider::ModelCapabilities,
+        capabilities: &qaqh_config_schema::provider::ModelCapabilities,
     ) -> Result<qaqh_protocol::ToolCatalog, String> {
         self.instances
             .get(session_id)

@@ -3,40 +3,25 @@ name = "qaqh-config"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "QAQ-Harness configuration: profile/provider registry, lifecycle hooks, persistent config load/save"
-
-[features]
-default = ["runtime"]
-runtime = [
-    "dep:tokio",
-    "dep:reqwest",
-    "dep:regex",
-    "dep:base64",
-    "dep:log",
-]
+description = "QAQ-Harness configuration runtime: Config loader, DTO patcher, secrets DPAPI, hooks runner/dispatcher, watch"
 
 [dependencies]
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 thiserror = "2"
 tempfile = { workspace = true }
-dunce = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
-log = { version = "0.4", optional = true }
-chrono = { workspace = true }
-base64 = { workspace = true, optional = true }
-tokio = { version = "1", features = ["sync", "time", "process", "rt", "io-util", "macros"], optional = true }
-regex = { version = "1.13", optional = true }
+log = "0.4"
+base64 = { workspace = true }
+tokio = { version = "1", features = ["sync", "time", "process", "rt", "io-util", "macros"] }
+regex = "1.13"
 sha2 = { workspace = true }
 hex = { workspace = true }
-reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
-
-[target.'cfg(unix)'.dependencies]
-# platform::process_is_running 的 kill(pid, 0) 存活/权限探测（v4.14 P8-4 迁入）。
-libc = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 serde_json = "1"

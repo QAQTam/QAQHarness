@@ -163,7 +163,7 @@ fn validate_parent_steps(cwd: &Path, path: &Path) -> Result<(), EngineError> {
             Component::CurDir => {}
             Component::Normal(part) => cursor.push(part),
             Component::ParentDir => {
-                let checked = qaqh_config::platform::strip_trailing_separators(&cursor);
+                let checked = qaqh_config_schema::platform::strip_trailing_separators(&cursor);
                 if checked.as_os_str().is_empty() {
                     return Err(EngineError::Compute(format!(
                         "Invalid '..' traversal in path '{}'",
@@ -183,7 +183,7 @@ fn validate_parent_steps(cwd: &Path, path: &Path) -> Result<(), EngineError> {
                         checked.display()
                     )));
                 }
-                if qaqh_config::platform::reject_link_or_reparse(&checked).is_err() {
+                if qaqh_config_schema::platform::reject_link_or_reparse(&checked).is_err() {
                     return Err(EngineError::Compute(format!(
                         "Ambiguous '..' traversal through symlink or reparse directory '{}'. Retry with an absolute path.",
                         checked.display()
@@ -237,7 +237,7 @@ fn has_link_or_reparse_ancestor_within(root: &Path, path: &Path) -> Option<PathB
         }
         if crate::file::permission::path_within_dir(&cursor, root) && cursor != root {
             if std::fs::symlink_metadata(&cursor).is_ok()
-                && qaqh_config::platform::reject_link_or_reparse(&cursor).is_err()
+                && qaqh_config_schema::platform::reject_link_or_reparse(&cursor).is_err()
             {
                 return Some(cursor);
             }
@@ -257,13 +257,13 @@ pub(crate) fn resolve_workspace_path(cwd: &Path, path: &Path) -> Result<PathBuf,
         cwd.join(path)
     };
 
-    let joined = qaqh_config::platform::strip_trailing_separators(
+    let joined = qaqh_config_schema::platform::strip_trailing_separators(
         &crate::file::permission::normalize_lexically(&joined),
     );
 
     if let Ok(meta) = std::fs::symlink_metadata(&joined)
         && (meta.file_type().is_symlink()
-            || qaqh_config::platform::reject_link_or_reparse(&joined).is_err())
+            || qaqh_config_schema::platform::reject_link_or_reparse(&joined).is_err())
     {
         let target = std::fs::read_link(&joined)
             .map(|p| p.to_string_lossy().to_string())
@@ -550,7 +550,7 @@ fn commit_prepared_hunk(
             old,
         } => {
             let _ = recheck_before_commit(cwd, affected_path)?;
-            qaqh_config::platform::reject_link_or_reparse(resolved).map_err(|e| EngineError::Io {
+            qaqh_config_schema::platform::reject_link_or_reparse(resolved).map_err(|e| EngineError::Io {
                 context: format!("Refusing to delete non-regular or linked path {}", resolved.display()),
                 source: e,
             })?;
@@ -577,7 +577,7 @@ fn commit_prepared_hunk(
             let final_resolved = if let Some(dest) = dest_resolved {
                 let _ = resolve_workspace_path(cwd, dest)?;
                 write_file_with_missing_parent_retry(ctx, cwd, dest, new_contents.as_bytes())?;
-                qaqh_config::platform::reject_link_or_reparse(src_resolved).map_err(|e| EngineError::Io {
+                qaqh_config_schema::platform::reject_link_or_reparse(src_resolved).map_err(|e| EngineError::Io {
                     context: format!("Refusing to remove linked original {}", src_resolved.display()),
                     source: e,
                 })?;
@@ -622,7 +622,7 @@ fn write_file_guarded(
     contents: &[u8],
 ) -> Result<(), EngineError> {
     if std::fs::symlink_metadata(path).is_ok() {
-        qaqh_config::platform::reject_link_or_reparse(path).map_err(|e| EngineError::Io {
+        qaqh_config_schema::platform::reject_link_or_reparse(path).map_err(|e| EngineError::Io {
             context: format!("Refusing to write through symlink or reparse path {}", path.display()),
             source: e,
         })?;

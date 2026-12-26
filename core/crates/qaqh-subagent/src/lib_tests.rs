@@ -224,7 +224,7 @@ async fn missing_task_keeps_the_legacy_error_code() {
         call_id: "call-subagent".to_string(),
         session_id: "parent-seed".to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/workspace"),
-        permission_level: qaqh_config::policy::PermissionLevel::SkipPermissions,
+        permission_level: qaqh_config_schema::policy::PermissionLevel::SkipPermissions,
         sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::workspace_write(
             std::path::PathBuf::from("/tmp/workspace"),
@@ -489,7 +489,7 @@ fn collab_ctx(session: &str) -> ToolCallContext {
         call_id: "call-collab".to_string(),
         session_id: session.to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/qaqh-subagent-tests"),
-        permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
+        permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
         sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,

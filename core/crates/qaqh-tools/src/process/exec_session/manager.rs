@@ -325,7 +325,7 @@ impl ExecSessionManager {
                         ))),
                         Err(err)
                             if sandbox_spec.backend
-                                == qaqh_config::policy::SandboxBackend::WindowsLayeredIsolationPsec =>
+                                == qaqh_config_schema::policy::SandboxBackend::WindowsLayeredIsolationPsec =>
                         {
                             Some(Err(manager_error(
                                 ExecManagerErrorKind::Spawn,

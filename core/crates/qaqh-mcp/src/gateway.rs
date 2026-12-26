@@ -329,7 +329,7 @@ impl AsyncTool for McpListTool {
                 .expect("mcp_list is a valid tool name"),
             domain: qaqh_tool_core::v2::ToolDomain::Mcp,
             description: "List authorized MCP server tools and parameters.".to_string(),
-            category: qaqh_config::policy::ToolCategory::Read,
+            category: qaqh_config_schema::policy::ToolCategory::Read,
             risk: qaqh_tool_core::ToolRisk::ReadOnly,
             capabilities: {
                 let mut caps = qaqh_tool_core::tool_api::ToolCapabilities::default();
@@ -434,7 +434,7 @@ impl AsyncTool for McpCallTool {
                 .expect("mcp_call is a valid tool name"),
             domain: qaqh_tool_core::v2::ToolDomain::Mcp,
             description: "Call a tool on an authorized MCP server.".to_string(),
-            category: qaqh_config::policy::ToolCategory::Exec,
+            category: qaqh_config_schema::policy::ToolCategory::Exec,
             risk: qaqh_tool_core::ToolRisk::Administrative,
             capabilities: {
                 let mut caps = qaqh_tool_core::tool_api::ToolCapabilities::default();
@@ -637,7 +637,7 @@ mod tests {
             call_id: "call-gw".to_string(),
             session_id: "session-gw".to_string(),
             workspace_root: std::path::PathBuf::from("/tmp/qaqh-mcp-gw"),
-            permission_level: qaqh_config::policy::PermissionLevel::WorkspaceWrite,
+            permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
             sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
             sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::disabled(),
             exec_default_shell: None,

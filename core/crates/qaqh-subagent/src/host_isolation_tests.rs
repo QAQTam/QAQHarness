@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use qaqh_config::policy::PermissionLevel;
+use qaqh_config_schema::policy::PermissionLevel;
 use qaqh_protocol::GoalStatus;
 use qaqh_tool_core::tool_api::{
     CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,

@@ -8,7 +8,7 @@ description = "Platform capability discovery and Linux process sandboxing"
 [features]
 default = ["host"]
 host = [
-    "dep:qaqh-config",
+    "dep:qaqh-config-schema",
     "dep:log",
     "dep:serde",
     "dep:serde_json",
@@ -19,7 +19,7 @@ host = [
 ]
 
 [dependencies]
-qaqh-config = { path = "../qaqh-config", default-features = false, optional = true }
+qaqh-config-schema = { path = "../qaqh-config-schema", optional = true }
 log = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }

@@ -1,11 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use qaqh_config::hooks::{
-    FailurePolicy, HookEventsConfig, HookSource, HookTrustStore,
-    discovery,
-    event::rfc3339_utc_now,
-    trust::normalize_root,
-};
+use qaqh_config::hooks::{HookSource, HookTrustStore, discovery, trust::normalize_root};
+use qaqh_config_schema::hooks::{FailurePolicy, HookEventsConfig, event::rfc3339_utc_now};
 use qaqh_protocol::{
     ConfigResponse, HookEntryView, HookSourceView, HooksOverviewView, ProjectHooksTrustView,
     RpcError,
@@ -20,8 +16,8 @@ fn trust_store_path(data_dir: &Path) -> PathBuf {
 }
 
 pub(super) fn validate_config(hooks: &HookEventsConfig) -> Result<(), String> {
-    use qaqh_config::hooks::HookEventName;
-    use qaqh_config::hooks::event::RESERVED_ENV_KEYS;
+    use qaqh_config_schema::hooks::HookEventName;
+    use qaqh_config_schema::hooks::event::RESERVED_ENV_KEYS;
     use qaqh_config::hooks::matcher::HookMatcher;
 
     for event in HookEventName::ALL {
@@ -51,7 +47,7 @@ pub(super) fn validate_config(hooks: &HookEventsConfig) -> Result<(), String> {
 
 pub(super) async fn inspect_hooks(workspace_root: Option<String>) -> Result<ConfigResponse, RpcError> {
     tokio::task::spawn_blocking(move || {
-        let data_dir = qaqh_config::platform::data_dir();
+        let data_dir = qaqh_config_schema::platform::data_dir();
         let config = qaqh_config::Config::load().map_err(|error| error.to_string())?;
         let root = clean_workspace_root(workspace_root.as_deref());
         Ok::<_, String>(build_overview(&config.hooks, &data_dir, root.as_deref()))
@@ -70,7 +66,7 @@ pub(super) async fn set_project_hooks_trust(
     let root = clean_workspace_root(Some(workspace_root.as_str()))
         .ok_or_else(|| bad_request("workspace_root must not be empty"))?;
     tokio::task::spawn_blocking(move || {
-        let data_dir = qaqh_config::platform::data_dir();
+        let data_dir = qaqh_config_schema::platform::data_dir();
         let config = qaqh_config::Config::load().map_err(|error| internal(error.to_string()))?;
         apply_project_trust(&config.hooks, &data_dir, &root, trusted, &expected_digest)
     })
