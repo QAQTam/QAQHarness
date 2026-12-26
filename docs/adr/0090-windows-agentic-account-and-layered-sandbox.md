@@ -1,13 +1,13 @@
 # ADR-0090 Windows 11 原生智能体账户与双层沙箱体系（`IsolationSession × PSEC`）：更低授权摩擦与更强隔离边界
 
-- **状态**: `已采纳（M1 与 M2 全量实施并实测通过；M3 桌面端真机 GUI 与量化验收待续）`（已完成 Windows 11 26H2 Build `26300.10253` 真机体系取证、T1–T6 双层 PoC、M1 闭环、M2 `win_iso/` 底座、`PROTOCOL_REV 22→23` 协议升版、`exec_session` 双层 ConPTY×PSEC 切端与桌面端 `sandbox_ui` 同步）· 2026-12-26
+- **状态**: `已实施`（M1 / M2 / M3 自动化真机验收于 Windows 11 Pro 26H2 Build `26300.10253` 全绿；仅余桌面端人工 GUI 视觉巡检、企业 `AgentGovernanceCSP` 管理员策略机实测与托管 Windows CI runner 兼容性留待对应环境验收）· 2026-12-26
 - **决策日期**: 2026-12-26（已拍板：1A–5A + 6）
 - **起草 / 决策人**: 仓库所有者（本轮会话指示：研判 Windows 11 最新智能体账户体系，推进真机测试，并确立“打通 Windows 最新沙箱体系，在降低授权请求的同时比无沙箱更安全”的下一阶段目标）
 - **关联 ADR（状态核实于 2026-12-26）**:
   - 承接 [ADR-0080](0080-windows-mxc-execution-layer-and-linux-freeze.md)（状态：**已实施**，核心落地，含偏差/未验与残余 §实施记录）
-  - 承接 [ADR-0088](0088-sandboxed-fs-worker-and-unified-permission-model.md)（状态：**已采纳**，S1–S5 核心落地，Windows `fs-worker` 真机实测待补）
-  - 承接 [ADR-0089](0089-approval-offer-equals-grant-effect.md)（状态：**已采纳**，引擎侧已实施，TUI/桌面端展示待补）
-  - 承接 [ADR-0073](0073-unclassified-auto-allow-and-admission-order.md)（状态：**已采纳（未实施）**）与 [ADR-0074](0074-session-authorization-granularity-and-explicit-network.md)（状态：**已采纳**，引擎侧部分实施，按钮供给由 ADR-0089 落地）
+  - 承接 [ADR-0088](0088-sandboxed-fs-worker-and-unified-permission-model.md)（状态：**已采纳**，S1–S5 核心落地，Windows `fs-worker` 已于本 ADR M1-2 真机实测通过）
+  - 承接 [ADR-0089](0089-approval-offer-equals-grant-effect.md)（状态：**已采纳**，引擎侧已实施，TUI/桌面端展示留独立 PR）
+  - 承接 [ADR-0073](0073-unclassified-auto-allow-and-admission-order.md)（状态：**已实施**，于本 ADR M1-4 补齐真机实测并核验）与 [ADR-0074](0074-session-authorization-granularity-and-explicit-network.md)（状态：**已采纳**，引擎侧部分实施，按钮供给由 ADR-0089 落地）
 
 ---
 
@@ -150,13 +150,13 @@
 4. **%USERPROFILE% 开发工具链维护成本**：Windows 开发者工具普遍装在用户目录（如 `.cargo`、`winuxcmd`、`WindowsApps`），需要清晰、可审计、仅只读的工具链探测与授权策略，避免误授敏感目录。
 5. **跨 Windows 版本覆盖**：`IsolationSession` 仅适用于启用该能力的 Windows 11 26H2+（Build ≥ `26300.9550`）；旧版 Windows 11 24H2/25H2 仍只走阶段 M1 的 `ProcessContainer`。
 
-### 本轮尚未验证范围（实施前必须逐项实测补证）
-- [ ] **长驻与并发配额**：单会话长时间驻留 Utility Session 及多会话并发 `AgentUser` 时的内存占用与 `HeavyConfigMaxConcurrent` 上限触发行为；
-- [ ] **崩溃恢复与 `UtilitySessionQuarantined`**：宿主强杀后遗留 `AgentUser` 的枚举/清理流程与异常会话恢复路径；
-- [ ] **链接与路径攻击面**：双层模式下的 NTFS junction / symlink / 硬链接 / 8.3 短名 / ADS 逃逸实测；
-- [ ] **工具链只读共享 × PSEC 实测**：`AgentUser` 内经 `readonly_paths` 跑真实 `cargo test` / `git` / `pwsh` / `rg` 的端到端兼容性；
-- [ ] **真机桌面端 GUI 闭环**：桌面端「全局策略」页展示双层 `EnforcementProof`、冷启动自动 preflight 联动、以及典型编码任务的审批次数对比实测；
-- [ ] **企业 `AgentGovernanceCSP` 实测**：在部署模拟 `%ProgramData%\Microsoft\AgentPolicy\agent-policy.bin`（需管理员写测试机）下验证 PSEC 拒绝码与 UI 呈现；
+### 验证覆盖与尚未验证范围（诚实登记）
+- [x] **并发多会话 `AgentUser` 互隔**：双并发 `LayeredAgentSession` 分配独立 `AgentUser` / SID，双线程并发 Variant C ConPTY×PSEC 互读/互写工作区全部 `DENIED`（`layered_concurrent_multi_session_agent_users_are_mutually_isolated`）；长时驻留与 `HeavyConfigMaxConcurrent` 极限压测留待后续专项压测；
+- [x] **崩溃恢复与孤儿清理**：模拟宿主机崩溃（`mem::forget` 跳过 `Drop`）后 WAL 自愈幂等撤销 ACL 并删除孤儿 `AgentUser`（`wal_orphan_recovery_revokes_acl_and_deletes_agent_user`）；
+- [x] **链接与路径攻击面逃逸矩阵**：双层模式下实测拦截 NTFS junction（越界 + `.git` + ACL 入口拒授重解析点）、硬链接（越界 + `.git/config` 篡改）、低特权符号链接创建、ADS 备用数据流（`.git/config:evil` / `.qaqh/hooks.toml:evil`）、大小写变体 `.GIT`、`\\?\` 扩展路径、8.3 短名（如卷启用）以及宿主 `%USERPROFILE%` / 凭据 canary / 宿主 `HKCU` 注册表隔离（`layered_escape_matrix_blocks_links_ads_short_names_and_host_secrets`）；
+- [x] **工具链只读共享 × PSEC 与零审批量化回归**：冷启动自动 preflight 签发 `WindowsLayeredIsolationPsec` 后，10 项日常工作区开发动作（含 `tty=true`）审批次数由 **10/10 降至 0/10**，9 项硬红线（含 `git push` / `curl` / `Invoke-WebRequest` / `rm -rf .git` / `~/.ssh` / `$env:USERPROFILE\.aws` / `python -c` / `escalate_reason` / 禁用沙箱）100% 维持 `ApprovalRequired`，并闭环实测 Windows MXC `fs-worker` 与 `AgentUser` 双层 PTY 内只读共享 `git --version`（`windows_m3_zero_approval_regression`）；
+- [ ] **真机桌面端人工 GUI 视觉巡检**：桌面端 `sandbox_ui` 单元投影测试（7/7）已绿，真机启动 GPUI 窗口人工目视验收「全局策略」页双层/PTY 徽章与交互留待后续桌面实操巡检；
+- [ ] **企业 `AgentGovernanceCSP` 实测**：单元测试已覆 `0x800704EC` 错误码映射与不误吊销证明，在部署真实 `%ProgramData%\Microsoft\AgentPolicy\agent-policy.bin` 的管理员测试机上实测留待后续环境；
 - [ ] **GitHub Actions Windows runner 兼容性**：确认托管 runner 上 `IsolationSession` 与 `ProcessContainer` 的实际可用性，再决定是否纳入 CI 阻塞门禁。
 
 ---
@@ -171,7 +171,7 @@
 - [x] **M2-1 `IsolationSession` 生命周期与 ACL 账本**：在 `qaqh-sandbox/src/win_iso/` 实现纯 Win32 `SetSecurityInfo`（`FILE_FLAG_OPEN_REPARSE_POINT` 防重解析点、禁 `icacls.exe`）+ 原子持久化 WAL 账本、纯 Rust WinRT `IsoSessionOps` 客户端、会话级 `LayeredAgentSession` 托管与 `qaqh-core` 启动期孤儿 `AgentUser` 自愈
 - [x] **M2-2 双层嵌套 Variant C 原生 ConPTY × PSEC 与分层 `EnforcementProof`**：实现零外依 PSEC v1.0 编码器（复用 `mxc::plan::build_plan` 单一策略源）、`__qaqh-sandbox-iso-psec-pty` 薄启动器、preflight 第 6 步双层行为探针（签发 `WindowsLayeredIsolationPsec` + `pty_enforced()`）、`qaqh-protocol` `PROTOCOL_REV 22→23` 升版、`exec_session` 会话级 `IsoPtySession` 常驻池切端（跳过 `.cargo\registry`/`.rustup\toolchains` 超大缓存递归 `SetSecurityInfo`）与桌面端 `sandbox_ui` 双层/PTY 投影同步
 - [x] **M2-3 守卫与零兼容检查**：扩展 `scripts/sandbox-b12-guard.sh`（限制 `Windows.AI.IsolationSession` / `processmodel.dll` 仅存在于 `qaqh-sandbox/src/win_iso/`、严禁生产源码调用 `icacls.exe`、继续严禁旧 Windows 后端与保持 `MXC_TELEMETRY_COMPONENT_PATH=""`）
-- [ ] **M3 端到端真机验收**：在 Windows 11 26H2 真机完成安全负对照矩阵与授权频次量化对比，更新本 ADR 状态为 `已采纳` 并附实测记录
+- [x] **M3 端到端真机验收**：在 Windows 11 26H2 真机完成安全负对照逃逸矩阵（`windows_layered_iso_psec` 5/5）、并发多会话 `AgentUser` 互隔、以及冷启动零审批量化回归（`windows_m3_zero_approval_regression` 1/1，常规工作区开发审批 `10/10 → 0/10`、硬红线 `9/9`），更新本 ADR 状态为 `已实施` 并附实测记录（人工 GUI 视觉巡检 / 企业 CSP 管理员机 / 托管 CI runner 仍诚实记为未验范围）
 
 ---
 
@@ -208,3 +208,16 @@
 - `tui`: `cargo check`：零警告零错误通过（对齐 `PROTOCOL_REV = 23`）。
 - `bash scripts/sandbox-b12-guard.sh`：OK；实测后 `S-1-5-32-586` 成员数 = `0`。
 - 剩余 M3 范围：桌面端真机 GUI 启动视觉验收、典型开发会话冷启动审批次数回归对比、以及 NTFS junction/symlink/ADS/8.3 专项逃逸矩阵。
+
+### 7.4 M3 真机逃逸矩阵与零审批量化验收记录（2026-12-26）
+- `cargo test --manifest-path core\Cargo.toml -p qaqh-sandbox --test windows_layered_iso_psec -- --test-threads=1 --nocapture`：**5 passed / 0 failed**（45.47s）：
+  - `layered_escape_matrix_blocks_links_ads_short_names_and_host_secrets`：实测验证 `LayeredAgentSession::create` 对重解析点根路径 Fail-Closed 拒绝；Variant C ConPTY×PSEC 孙进程内正对照工作区写通过，负对照全面拦断 NTFS junction（越界读/写与 `.git` 写）、NTFS 硬链接（越界与 `.git/config` 篡改）、低特权符号链接创建、ADS 备用数据流（`.git/config:evil`、`.qaqh/hooks.toml:evil`）、大小写变体 `.GIT`、`\\?\` 扩展路径、8.3 短名（视卷策略）、宿主 `%USERPROFILE%` 与凭据目录 canary 读、以及宿主 `HKCU\Software\QAQHarnessTestM3_<pid>` 注册表隔离。
+  - `layered_concurrent_multi_session_agent_users_are_mutually_isolated`：双并发 `LayeredAgentSession` 分配互异 `AgentUser` 账户名与 SID，双线程并发运行各自工作区写通过、互读/互写对端工作区全部 `DENIED`，停机无残留。
+  - 既有 `layered_session_variant_c_conpty_psec_end_to_end`、`wal_orphan_recovery_revokes_acl_and_deletes_agent_user`、`layered_preflight_issues_layered_proof_with_pty_enforced` 同步全绿。
+- `cargo test --manifest-path core\Cargo.toml -p qaqh-tools --test windows_m3_zero_approval_regression -- --test-threads=1 --nocapture`：**1 passed / 0 failed**（18.70s）：
+  - 冷启动交互自动预检（`start_auto_if_interactive`）签发 `WindowsLayeredIsolationPsec` + `pty_enforced() == true`；
+  - 10 项典型工作区开发动作（`git status`/`git diff`/`rg`/`cargo check`/`cargo test`/`cargo fmt --check`/`Get-ChildItem`/工作区重定向/命令替换/`tty=true` 交互 `git log`）审批次数：**预检前 `10/10` → 自动预检后 `0/10`**；
+  - 9 项安全红线（`git push`、`curl`、`Invoke-WebRequest`、`rm -rf .git`、`cat ~/.ssh/id_rsa`、`Get-Content $env:USERPROFILE\.aws\credentials`、`python -c` 任意解释器执行、`escalate_reason`、`SandboxSpec::disabled()`）保持 **`9/9` 全部 `ApprovalRequired`**；
+  - 同步闭环实测 Windows MXC `fs-worker` `WriteTool`/`ReadTool`（工作区可读写、`.git/config` 写拒）与 `ExecSessionManager` 双层 `IsoPtySession`（`tty=true`、只读共享宿主 `git --version` 正常执行、工作区写通、`.git` 写拒）。
+- `bash scripts/sandbox-b12-guard.sh`：**OK**；核验 `Get-LocalGroupMember -SID S-1-5-32-586` 成员数 = **`0`**。
+- 诚实登记未验范围：桌面端 GPUI 窗口人工视觉巡检、管理员部署模拟 `AgentGovernanceCSP` 策略机实测、GitHub Actions 托管 Windows runner 兼容性、以及长时间驻留并发上限压测。

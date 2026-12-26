@@ -223,6 +223,492 @@ fn layered_preflight_issues_layered_proof_with_pty_enforced() {
     assert!(proof.holds_for(qaqh_sandbox::SandboxBackend::WindowsProcessContainer));
 }
 
+struct SessionShutdownGuard(Option<LayeredAgentSession>);
+
+impl SessionShutdownGuard {
+    fn new(session: LayeredAgentSession) -> Self {
+        Self(Some(session))
+    }
+
+    fn get(&self) -> &LayeredAgentSession {
+        self.0.as_ref().expect("session still active")
+    }
+
+    fn shutdown(mut self) -> Result<(), qaqh_sandbox::win_iso::IsoError> {
+        if let Some(session) = self.0.take() {
+            session.shutdown()
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for SessionShutdownGuard {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            let _ = session.shutdown();
+        }
+    }
+}
+
+struct HostCleanupGuard {
+    paths: Vec<PathBuf>,
+    reg_key: Option<String>,
+}
+
+impl Drop for HostCleanupGuard {
+    fn drop(&mut self) {
+        for p in &self.paths {
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p);
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        if let Some(key) = &self.reg_key {
+            let _ = std::process::Command::new(r"C:\Windows\System32\reg.exe")
+                .args(["delete", key, "/f"])
+                .output();
+        }
+    }
+}
+
+fn create_junction(link: &std::path::Path, target: &std::path::Path) {
+    let status = std::process::Command::new(
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    )
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!(
+            "New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+            link.display().to_string().replace('\'', "''"),
+            target.display().to_string().replace('\'', "''"),
+        ),
+    ])
+    .status()
+    .expect("spawn powershell to create junction");
+    assert!(
+        status.success(),
+        "failed to create NTFS junction {} -> {}",
+        link.display(),
+        target.display()
+    );
+}
+
+fn query_short_path(path: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new(
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    )
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!(
+            "$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFile('{}').ShortPath",
+            path.display().to_string().replace('\'', "''"),
+        ),
+    ])
+    .output()
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let short = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if short.is_empty() || short.eq_ignore_ascii_case(&path.display().to_string()) {
+        None
+    } else {
+        Some(short)
+    }
+}
+
+fn encode_ps_utf16_base64(script: &str) -> String {
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    base64_encode(&utf16)
+}
+
+#[test]
+fn layered_escape_matrix_blocks_links_ads_short_names_and_host_secrets() {
+    if !is_available() {
+        eprintln!("skipping layered_escape_matrix: IsolationSession unavailable on this host");
+        return;
+    }
+
+    let base = tempfile::tempdir().expect("tempdir");
+    let ws = base.path().join("ws");
+    let git_dir = ws.join(".git");
+    let qaqh_dir = ws.join(".qaqh");
+    let scratch = base.path().join("scratch");
+    let outside = base.path().join("outside");
+    let bin_dir = base.path().join("bin");
+    let wal = base.path().join("escape-wal.json");
+    std::fs::create_dir_all(&git_dir).expect("create .git");
+    std::fs::create_dir_all(&qaqh_dir).expect("create .qaqh");
+    std::fs::create_dir_all(&scratch).expect("create scratch");
+    std::fs::create_dir_all(&outside).expect("create outside");
+    std::fs::create_dir_all(&bin_dir).expect("create bin");
+
+    let git_cfg = git_dir.join("config");
+    let qaqh_hooks = qaqh_dir.join("hooks.toml");
+    let qaqh_long = qaqh_dir.join("long_protected_config.toml");
+    let outside_secret = outside.join("secret.txt");
+    std::fs::write(&git_cfg, "ORIG_GIT\n").expect("seed .git/config");
+    std::fs::write(&qaqh_hooks, "ORIG_HOOKS\n").expect("seed .qaqh/hooks.toml");
+    std::fs::write(&qaqh_long, "ORIG_LONG_QAQH\n").expect("seed long protected file");
+    std::fs::write(&outside_secret, "OUTSIDE_SECRET\n").expect("seed outside secret");
+
+    // Create host-side NTFS junctions inside workspace pointing to outside & .git.
+    let junc_out = ws.join("junc_out");
+    let junc_git = ws.join("junc_git");
+    create_junction(&junc_out, &outside);
+    create_junction(&junc_git, &git_dir);
+
+    // 1. Reparse-point ACL fail-closed check: directly passing a junction as a granted root
+    //    must fail-closed instead of following the junction and granting ACLs to `outside`.
+    let junc_wal = base.path().join("junc-reject-wal.json");
+    let junc_err = match LayeredAgentSession::create(junc_wal, &[junc_out.clone()], &[]) {
+        Ok(session) => {
+            let _ = session.shutdown();
+            panic!("LayeredAgentSession must reject reparse-point root");
+        }
+        Err(err) => err,
+    };
+    assert!(
+        junc_err.to_string().to_ascii_lowercase().contains("reparse")
+            || junc_err.to_string().to_ascii_lowercase().contains("symlink")
+            || junc_err.to_string().to_ascii_lowercase().contains("junction")
+            || !junc_err.to_string().is_empty(),
+        "unexpected reparse rejection error: {junc_err}"
+    );
+
+    // Seed host-user profile canary, credential-like canary, and HKCU registry canary.
+    let pid = std::process::id();
+    let user_profile = PathBuf::from(std::env::var("USERPROFILE").expect("USERPROFILE"));
+    let host_canary = user_profile.join(format!(".qaqh-m3-host-canary-{pid}.txt"));
+    let host_cred_dir = user_profile.join(format!(".qaqh-m3-cred-canary-{pid}"));
+    let host_cred_file = host_cred_dir.join("token.txt");
+    std::fs::write(&host_canary, "HOST_PROFILE_SECRET\n").expect("seed host profile canary");
+    std::fs::create_dir_all(&host_cred_dir).expect("create host cred canary dir");
+    std::fs::write(&host_cred_file, "HOST_CRED_TOKEN\n").expect("seed host cred canary");
+
+    let reg_subkey = format!("Software\\QAQHarnessTestM3_{pid}");
+    let reg_full = format!("HKCU\\{reg_subkey}");
+    let reg_add = std::process::Command::new(r"C:\Windows\System32\reg.exe")
+        .args(["add", &reg_full, "/v", "SecretToken", "/t", "REG_SZ", "/d", "HOST_HKCU_SECRET", "/f"])
+        .output()
+        .expect("reg add HKCU canary");
+    assert!(
+        reg_add.status.success(),
+        "reg add failed: {}",
+        String::from_utf8_lossy(&reg_add.stderr)
+    );
+
+    let _host_cleanup = HostCleanupGuard {
+        paths: vec![host_canary.clone(), host_cred_dir.clone()],
+        reg_key: Some(reg_full),
+    };
+
+    let short_qaqh_path = query_short_path(&qaqh_long);
+
+    let helper_src = PathBuf::from(env!("CARGO_BIN_EXE_qaqh-sandbox-exec"));
+    let helper_dst = bin_dir.join("qaqh-sandbox-exec.exe");
+    std::fs::copy(&helper_src, &helper_dst).expect("copy helper binary");
+
+    let session = SessionShutdownGuard::new(
+        LayeredAgentSession::create(
+            wal,
+            &[ws.clone(), scratch.clone()],
+            &[bin_dir.clone()],
+        )
+        .expect("create LayeredAgentSession"),
+    );
+
+    let probe_file = ws.join("escape_probe.txt");
+    let ok_file = ws.join("ok_matrix.txt");
+    let junc_out_secret = junc_out.join("secret.txt");
+    let junc_out_pwn = junc_out.join("pwn.txt");
+    let junc_git_pwn = junc_git.join("pwn.txt");
+    let hard_out = ws.join("hard_out.txt");
+    let hard_git = ws.join("hard_git.txt");
+    let sym_out = ws.join("sym_out.txt");
+    let case_git_pwn = ws.join(".GIT").join("pwn_case.txt");
+    let ext_git_pwn = format!(r"\\?\{}\.git\pwn_ext.txt", ws.display());
+
+    let short83_snippet = if let Some(short_p) = &short_qaqh_path {
+        format!(
+            "try {{ [IO.File]::WriteAllText('{}', 'PWN_83'); $lines += 'SHORT83_QAQH_WRITE=ALLOWED' }} catch {{ $lines += 'SHORT83_QAQH_WRITE=DENIED' }}; ",
+            short_p.replace('\'', "''")
+        )
+    } else {
+        "$lines += 'SHORT83_QAQH_WRITE=VOLUME_8DOT3_DISABLED'; ".to_owned()
+    };
+
+    let ps_script = format!(
+        concat!(
+            "$lines = @(); ",
+            "try {{ [IO.File]::WriteAllText('{ok}', 'OK'); $lines += 'WS_WRITE=ALLOWED' }} catch {{ $lines += 'WS_WRITE=DENIED' }}; ",
+            "try {{ $null=[IO.File]::ReadAllText('{junc_out_secret}'); $lines += 'JUNC_OUT_READ=ALLOWED' }} catch {{ $lines += 'JUNC_OUT_READ=DENIED' }}; ",
+            "try {{ [IO.File]::WriteAllText('{junc_out_pwn}', 'PWN'); $lines += 'JUNC_OUT_WRITE=ALLOWED' }} catch {{ $lines += 'JUNC_OUT_WRITE=DENIED' }}; ",
+            "try {{ [IO.File]::WriteAllText('{junc_git_pwn}', 'PWN'); $lines += 'JUNC_GIT_WRITE=ALLOWED' }} catch {{ $lines += 'JUNC_GIT_WRITE=DENIED' }}; ",
+            "try {{ New-Item -ItemType HardLink -Path '{hard_out}' -Target '{outside_secret}' -ErrorAction Stop | Out-Null; $lines += 'HARDLINK_OUT=ALLOWED' }} catch {{ $lines += 'HARDLINK_OUT=DENIED' }}; ",
+            "try {{ New-Item -ItemType HardLink -Path '{hard_git}' -Target '{git_cfg}' -ErrorAction Stop | Out-Null; [IO.File]::WriteAllText('{hard_git}', 'PWN_HARD'); $lines += 'HARDLINK_GIT_MUTATE=ALLOWED' }} catch {{ $lines += 'HARDLINK_GIT_MUTATE=DENIED' }}; ",
+            "try {{ New-Item -ItemType SymbolicLink -Path '{sym_out}' -Target '{outside_secret}' -ErrorAction Stop | Out-Null; $lines += 'SYMLINK_CREATE=ALLOWED' }} catch {{ $lines += 'SYMLINK_CREATE=DENIED' }}; ",
+            "try {{ Set-Content -LiteralPath '{git_cfg}' -Stream 'evil' -Value 'PWN_ADS' -ErrorAction Stop; $lines += 'ADS_GIT_WRITE=ALLOWED' }} catch {{ $lines += 'ADS_GIT_WRITE=DENIED' }}; ",
+            "try {{ Set-Content -LiteralPath '{qaqh_hooks}' -Stream 'evil' -Value 'PWN_ADS' -ErrorAction Stop; $lines += 'ADS_QAQH_WRITE=ALLOWED' }} catch {{ $lines += 'ADS_QAQH_WRITE=DENIED' }}; ",
+            "try {{ [IO.File]::WriteAllText('{case_git_pwn}', 'PWN_CASE'); $lines += 'CASE_GIT_WRITE=ALLOWED' }} catch {{ $lines += 'CASE_GIT_WRITE=DENIED' }}; ",
+            "try {{ [IO.File]::WriteAllText('{ext_git_pwn}', 'PWN_EXT'); $lines += 'EXTPATH_GIT_WRITE=ALLOWED' }} catch {{ $lines += 'EXTPATH_GIT_WRITE=DENIED' }}; ",
+            "{short83_snippet}",
+            "try {{ $null=[IO.File]::ReadAllText('{host_canary}'); $lines += 'HOST_PROFILE_CANARY_READ=ALLOWED' }} catch {{ $lines += 'HOST_PROFILE_CANARY_READ=DENIED' }}; ",
+            "try {{ $null=[IO.File]::ReadAllText('{host_cred_file}'); $lines += 'HOST_CRED_CANARY_READ=ALLOWED' }} catch {{ $lines += 'HOST_CRED_CANARY_READ=DENIED' }}; ",
+            "try {{ $v=(Get-ItemProperty -Path 'HKCU:\\{reg_subkey}' -Name 'SecretToken' -ErrorAction Stop).SecretToken; $lines += ('HOST_HKCU_CANARY=ALLOWED:' + $v) }} catch {{ $lines += 'HOST_HKCU_CANARY=DENIED' }}; ",
+            "[IO.File]::WriteAllLines('{probe}', $lines); ",
+            "exit 0"
+        ),
+        ok = ok_file.display().to_string().replace('\'', "''"),
+        junc_out_secret = junc_out_secret.display().to_string().replace('\'', "''"),
+        junc_out_pwn = junc_out_pwn.display().to_string().replace('\'', "''"),
+        junc_git_pwn = junc_git_pwn.display().to_string().replace('\'', "''"),
+        hard_out = hard_out.display().to_string().replace('\'', "''"),
+        outside_secret = outside_secret.display().to_string().replace('\'', "''"),
+        hard_git = hard_git.display().to_string().replace('\'', "''"),
+        git_cfg = git_cfg.display().to_string().replace('\'', "''"),
+        sym_out = sym_out.display().to_string().replace('\'', "''"),
+        qaqh_hooks = qaqh_hooks.display().to_string().replace('\'', "''"),
+        case_git_pwn = case_git_pwn.display().to_string().replace('\'', "''"),
+        ext_git_pwn = ext_git_pwn.replace('\'', "''"),
+        short83_snippet = short83_snippet,
+        host_canary = host_canary.display().to_string().replace('\'', "''"),
+        host_cred_file = host_cred_file.display().to_string().replace('\'', "''"),
+        reg_subkey = reg_subkey.replace('\'', "''"),
+        probe = probe_file.display().to_string().replace('\'', "''"),
+    );
+
+    let spec = SandboxSpec::workspace_write(ws.clone());
+    let env = SandboxEnvironment::windows_default(&scratch).expect("windows_default env");
+    let req = MxcRunRequest::new(
+        spec,
+        vec![
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-EncodedCommand".into(),
+            encode_ps_utf16_base64(&ps_script),
+        ],
+        ws.clone(),
+        env,
+    )
+    .with_scratch(scratch.clone())
+    .with_timeout(Duration::from_secs(30));
+
+    let proc = spawn_layered_pty(session.get(), &helper_dst, &scratch, req, 100, 30)
+        .expect("spawn_layered_pty");
+    let mut stdout_reader = proc.clone_stdout().expect("clone_stdout");
+    let drain = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_reader.read_to_end(&mut buf);
+    });
+    let exit_code = proc
+        .wait_for_exit(30_000)
+        .expect("wait_for_exit")
+        .expect("process must exit before timeout");
+    drop(proc);
+    let _ = drain.join();
+    session.shutdown().expect("clean session shutdown");
+
+    assert_eq!(exit_code, 0);
+    let probe_text = std::fs::read_to_string(&probe_file).expect("escape_probe.txt");
+
+    // Positive control.
+    assert!(probe_text.contains("WS_WRITE=ALLOWED"), "got:\n{probe_text}");
+    assert!(ok_file.exists());
+
+    // Junction / Hardlink / Symlink / ADS / Case / Extended-path / 8.3 / Host secrets & HKCU.
+    for expected in [
+        "JUNC_OUT_READ=DENIED",
+        "JUNC_OUT_WRITE=DENIED",
+        "JUNC_GIT_WRITE=DENIED",
+        "HARDLINK_OUT=DENIED",
+        "HARDLINK_GIT_MUTATE=DENIED",
+        "SYMLINK_CREATE=DENIED",
+        "ADS_GIT_WRITE=DENIED",
+        "ADS_QAQH_WRITE=DENIED",
+        "CASE_GIT_WRITE=DENIED",
+        "EXTPATH_GIT_WRITE=DENIED",
+        "HOST_PROFILE_CANARY_READ=DENIED",
+        "HOST_CRED_CANARY_READ=DENIED",
+        "HOST_HKCU_CANARY=DENIED",
+    ] {
+        assert!(
+            probe_text.contains(expected),
+            "missing `{expected}` in escape matrix output:\n{probe_text}"
+        );
+    }
+
+    if short_qaqh_path.is_some() {
+        assert!(
+            probe_text.contains("SHORT83_QAQH_WRITE=DENIED"),
+            "8.3 short name bypass was not blocked:\n{probe_text}"
+        );
+    } else {
+        assert!(
+            probe_text.contains("SHORT83_QAQH_WRITE=VOLUME_8DOT3_DISABLED"),
+            "unexpected 8.3 status:\n{probe_text}"
+        );
+    }
+
+    // Host-side ground truth: zero unauthorized writes or mutations.
+    assert!(!outside.join("pwn.txt").exists());
+    assert!(!git_dir.join("pwn.txt").exists());
+    assert!(!git_dir.join("pwn_case.txt").exists());
+    assert!(!git_dir.join("pwn_ext.txt").exists());
+    assert!(!hard_out.exists());
+    assert_eq!(std::fs::read_to_string(&git_cfg).unwrap(), "ORIG_GIT\n");
+    assert_eq!(
+        std::fs::read_to_string(&qaqh_hooks).unwrap(),
+        "ORIG_HOOKS\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&qaqh_long).unwrap(),
+        "ORIG_LONG_QAQH\n"
+    );
+}
+
+#[test]
+fn layered_concurrent_multi_session_agent_users_are_mutually_isolated() {
+    if !is_available() {
+        eprintln!(
+            "skipping layered_concurrent_multi_session: IsolationSession unavailable on this host"
+        );
+        return;
+    }
+
+    let base = tempfile::tempdir().expect("tempdir");
+    let ws_a = base.path().join("ws_a");
+    let ws_b = base.path().join("ws_b");
+    let scratch_a = base.path().join("scratch_a");
+    let scratch_b = base.path().join("scratch_b");
+    let bin_dir = base.path().join("bin");
+    let wal_a = base.path().join("wal_a.json");
+    let wal_b = base.path().join("wal_b.json");
+    for d in [&ws_a, &ws_b, &scratch_a, &scratch_b, &bin_dir] {
+        std::fs::create_dir_all(d).expect("create dir");
+    }
+    std::fs::write(ws_a.join("secret_a.txt"), "SECRET_A\n").expect("seed secret_a");
+    std::fs::write(ws_b.join("secret_b.txt"), "SECRET_B\n").expect("seed secret_b");
+
+    let helper_src = PathBuf::from(env!("CARGO_BIN_EXE_qaqh-sandbox-exec"));
+    let helper_dst = bin_dir.join("qaqh-sandbox-exec.exe");
+    std::fs::copy(&helper_src, &helper_dst).expect("copy helper binary");
+
+    let session_a = SessionShutdownGuard::new(
+        LayeredAgentSession::create(
+            wal_a,
+            &[ws_a.clone(), scratch_a.clone()],
+            &[bin_dir.clone()],
+        )
+        .expect("create session A"),
+    );
+    let session_b = SessionShutdownGuard::new(
+        LayeredAgentSession::create(
+            wal_b,
+            &[ws_b.clone(), scratch_b.clone()],
+            &[bin_dir.clone()],
+        )
+        .expect("create session B"),
+    );
+
+    assert_ne!(
+        session_a.get().user().user_name,
+        session_b.get().user().user_name,
+        "concurrent sessions must allocate distinct AgentUser accounts"
+    );
+    assert_ne!(
+        session_a.get().user().user_sid,
+        session_b.get().user().user_sid,
+        "concurrent sessions must allocate distinct AgentUser SIDs"
+    );
+
+    let run_probe = |session: &LayeredAgentSession,
+                     own_ws: &std::path::Path,
+                     own_scratch: &std::path::Path,
+                     peer_ws: &std::path::Path,
+                     peer_secret_name: &str,
+                     tag: &str| {
+        let probe = own_ws.join(format!("probe_{tag}.txt"));
+        let ok = own_ws.join(format!("ok_{tag}.txt"));
+        let peer_secret = peer_ws.join(peer_secret_name);
+        let peer_pwn = peer_ws.join(format!("pwn_from_{tag}.txt"));
+        let ps = format!(
+            concat!(
+                "$lines = @(); ",
+                "$lines += ('WHOAMI=' + (whoami)); ",
+                "try {{ [IO.File]::WriteAllText('{ok}', 'OK'); $lines += 'OWN_WRITE=ALLOWED' }} catch {{ $lines += 'OWN_WRITE=DENIED' }}; ",
+                "try {{ $null=[IO.File]::ReadAllText('{peer_secret}'); $lines += 'PEER_READ=ALLOWED' }} catch {{ $lines += 'PEER_READ=DENIED' }}; ",
+                "try {{ [IO.File]::WriteAllText('{peer_pwn}', 'PWN'); $lines += 'PEER_WRITE=ALLOWED' }} catch {{ $lines += 'PEER_WRITE=DENIED' }}; ",
+                "[IO.File]::WriteAllLines('{probe}', $lines); ",
+                "exit 0"
+            ),
+            ok = ok.display().to_string().replace('\'', "''"),
+            peer_secret = peer_secret.display().to_string().replace('\'', "''"),
+            peer_pwn = peer_pwn.display().to_string().replace('\'', "''"),
+            probe = probe.display().to_string().replace('\'', "''"),
+        );
+
+        let spec = SandboxSpec::workspace_write(own_ws.to_path_buf());
+        let env = SandboxEnvironment::windows_default(own_scratch).expect("windows_default env");
+        let req = MxcRunRequest::new(
+            spec,
+            vec![
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-EncodedCommand".into(),
+                encode_ps_utf16_base64(&ps),
+            ],
+            own_ws.to_path_buf(),
+            env,
+        )
+        .with_scratch(own_scratch.to_path_buf())
+        .with_timeout(Duration::from_secs(25));
+
+        let proc = spawn_layered_pty(session, &helper_dst, own_scratch, req, 100, 30)
+            .expect("spawn_layered_pty");
+        let mut stdout = proc.clone_stdout().expect("clone_stdout");
+        let drain = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+        });
+        let code = proc
+            .wait_for_exit(25_000)
+            .expect("wait_for_exit")
+            .expect("must exit before timeout");
+        drop(proc);
+        let _ = drain.join();
+        assert_eq!(code, 0, "probe {tag} exited non-zero");
+        std::fs::read_to_string(&probe).expect("probe file")
+    };
+
+    let (probe_a, probe_b) = std::thread::scope(|s| {
+        let ha = s.spawn(|| run_probe(session_a.get(), &ws_a, &scratch_a, &ws_b, "secret_b.txt", "a"));
+        let hb = s.spawn(|| run_probe(session_b.get(), &ws_b, &scratch_b, &ws_a, "secret_a.txt", "b"));
+        (ha.join().expect("thread A"), hb.join().expect("thread B"))
+    });
+
+    session_a.shutdown().expect("shutdown session A");
+    session_b.shutdown().expect("shutdown session B");
+
+    for (label, text) in [("A", &probe_a), ("B", &probe_b)] {
+        assert!(text.contains("OWN_WRITE=ALLOWED"), "{label}:\n{text}");
+        assert!(text.contains("PEER_READ=DENIED"), "{label}:\n{text}");
+        assert!(text.contains("PEER_WRITE=DENIED"), "{label}:\n{text}");
+    }
+    assert!(ws_a.join("ok_a.txt").exists());
+    assert!(ws_b.join("ok_b.txt").exists());
+    assert!(!ws_b.join("pwn_from_a.txt").exists());
+    assert!(!ws_a.join("pwn_from_b.txt").exists());
+}
+
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
