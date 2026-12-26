@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+
 mod lang;
 mod manifest;
 
@@ -13,8 +15,8 @@ use qaqh_tool_core::v2::{ExploreEntry, ExploreLangCount, FoldPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
-use crate::file::walk_limit::{WalkLimit, WalkStop};
+use qaqh_tool_core::tool_api::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError};
+use qaqh_tool_core::walk_limit::{WalkLimit, WalkStop};
 
 use self::lang::{Lang, extract_ast, import_stems, truncate_chars};
 use self::manifest::summarize_structured;
@@ -631,7 +633,7 @@ fn resolve_root(ctx: &ToolCallContext, raw_path: Option<&str>) -> PathBuf {
             ctx.workspace_root.join(candidate)
         }
     };
-    crate::file::permission::normalize_lexically(&root)
+    qaqh_tool_core::path_util::normalize_lexically(&root)
 }
 
 fn is_skipped_file(rel: &str) -> bool {
@@ -750,3 +752,83 @@ fn explore_error(message: impl Into<String>) -> ToolExecutionError {
 
 #[cfg(test)]
 mod tests;
+
+
+impl qaqh_tool_core::v2::AsyncTool for ExploreTool {
+    type Args = ExploreArgs;
+
+    fn spec(&self) -> qaqh_tool_core::v2::ToolSpec {
+        qaqh_tool_core::v2::ToolSpec {
+            name: qaqh_tool_core::tool_api::ToolName::new("explore")
+                .expect("static tool name must be valid"),
+            domain: qaqh_tool_core::v2::ToolDomain::Search,
+            description: "Map a directory with AST symbols, imports, and hotspot files (Rust, C/C++, TS/JS, Kotlin/Java, manifests, Markdown).".to_owned(),
+            category: qaqh_config_schema::policy::ToolCategory::Read,
+            risk: qaqh_tool_core::ToolRisk::ReadOnly,
+            capabilities: qaqh_tool_core::tool_api::ToolCapabilities {
+                concurrency: qaqh_tool_core::tool_api::Concurrency::Parallel,
+                streaming: false,
+                cancel_grace: std::time::Duration::from_secs(1),
+                idempotent: true,
+                workspace_bound: true,
+                interactive: false,
+                image_output: false,
+            },
+            output_budget: qaqh_tool_core::tool_api::OutputBudget::default(),
+            default_timeout: std::time::Duration::from_secs(30),
+        }
+    }
+
+    fn resources(&self, args: &Self::Args) -> qaqh_tool_core::v2::ResourceScope {
+        match args.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => qaqh_tool_core::v2::ResourceScope::Declared(vec![
+                qaqh_tool_core::v2::ResourceAccess::ReadPath {
+                    path: path.to_owned(),
+                },
+            ]),
+            None => qaqh_tool_core::v2::ResourceScope::None,
+        }
+    }
+
+    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
+        qaqh_tool_core::v2::ToolModeMembership {
+            ptc_wrapped: true,
+            standard_direct: true,
+            minimal: true,
+            minimal_b: true,
+            minimal_c: false,
+        }
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Search,
+            "探索项目",
+            "已探索项目",
+        )
+    }
+
+    fn run(
+        &self,
+        ctx: std::sync::Arc<ToolCallContext>,
+        args: Self::Args,
+    ) -> qaqh_tool_core::v2::BoxToolFuture {
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            ExploreTool
+                .execute(&ctx, args)
+                .map_err(|e| e.to_v2_failure())
+                .map(|output| qaqh_tool_core::v2::ToolArtifact::ExploreMap {
+                    root: output.root,
+                    query: output.query,
+                    files_scanned: output.files_scanned.min(u32::MAX as usize) as u32,
+                    files_parsed: output.files_parsed.min(u32::MAX as usize) as u32,
+                    total_bytes: output.total_bytes,
+                    truncated: output.truncated,
+                    languages: output.languages,
+                    manifests: output.manifests,
+                    hotspots: output.hotspots,
+                    model_summary: output.summary,
+                })
+        })
+    }
+}

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use tree_sitter::{Language, Node, ParseOptions, Parser, ParseState};
 
-use crate::file::walk_limit::WalkLimit;
+use qaqh_tool_core::walk_limit::WalkLimit;
 
 const PER_FILE_PARSE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_SIGS_PER_FILE: usize = 20;

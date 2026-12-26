@@ -24,26 +24,7 @@ pub use trust_roots::{
     contains_skill_instruction_root, protected_descendants_under,
 };
 
-pub fn resolve_workspace_path(workspace: &str, path: &str) -> String {
-    use std::path::Path;
-    if path.is_empty() {
-        return path.to_string();
-    }
-    let p = Path::new(path);
-    if p.is_absolute() {
-        return crate::permission::permission::normalize_lexically(p)
-            .to_string_lossy()
-            .to_string();
-    }
-    if workspace.is_empty() || workspace == "." {
-        return path.to_string();
-    }
-    let joined = Path::new(workspace).join(p);
-
-    crate::permission::permission::normalize_lexically(&joined)
-        .to_string_lossy()
-        .to_string()
-}
+pub use qaqh_tool_core::path_util::resolve_workspace_path;
 
 pub fn display_path(abs_path: &str, workspace: &str) -> String {
 

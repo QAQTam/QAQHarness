@@ -326,12 +326,7 @@ pub fn resolve_target_path_in(path: PathBuf, base: &Path) -> PathBuf {
     resolved
 }
 
-pub fn normalize_lexically(path: &Path) -> PathBuf {
-    if path.as_os_str().is_empty() {
-        return PathBuf::new();
-    }
-    path_clean::clean(path)
-}
+pub use qaqh_tool_core::path_util::normalize_lexically;
 
 fn path_comparison_key(path: &Path) -> Vec<u8> {
     let raw = path.as_os_str().as_encoded_bytes();

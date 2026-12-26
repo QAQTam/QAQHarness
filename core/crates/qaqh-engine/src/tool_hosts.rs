@@ -94,6 +94,10 @@ impl SessionToolHosts {
         {
             let _ = (is_child, team_mode);
         }
+        #[cfg(feature = "explore")]
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_tool_explore::ExploreTool,
+        ));
         #[cfg(feature = "ptc")]
         tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
             qaqh_tool_ptc::RunCodeTool,

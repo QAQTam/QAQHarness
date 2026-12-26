@@ -19,6 +19,7 @@ serde_json = "1"
 anyhow = "1"
 # 冻结面指纹（frozen_surface_hash / policy_hash）。
 hex = { workspace = true }
+path-clean = { workspace = true }
 # v4.12 P6-3：`async_rt`（进程级兜底 runtime + 同步阻塞桥）已物理拆除。
 # 生产面只留 `spawn_blocking`/`JoinSet`（rt）与超时 `sleep`（time）；
 # `#[tokio::test]`（macros）只在 `#[cfg(test)]` 里出现，下沉到 dev-deps。

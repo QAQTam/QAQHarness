@@ -6,12 +6,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::file_shared::{
     content_hash, diff_stats_between, normalize_newlines, unified_diff,
 };
-use crate::file::tool_api::{ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError};
+use crate::file::tool_api::{ToolCallContext, ToolExecutionError};
 
 fn write_error_in(sandboxed: bool, path: &str, error: &std::io::Error) -> String {
     use std::io::ErrorKind;
@@ -47,40 +47,7 @@ pub fn mutation_change_summary(path: &str, added: u32, removed: u32) -> String {
     }
 }
 
-pub fn mutation_error(
-    code: &str,
-    message: impl Into<String>,
-    hint: Option<&str>,
-    details: Value,
-) -> ToolExecutionError {
-    mutation_error_with_retryable(code, message, None, hint, details)
-}
-
-pub(crate) fn mutation_error_with_retryable(
-    code: &str,
-    message: impl Into<String>,
-    retryable: Option<bool>,
-    hint: Option<&str>,
-    details: Value,
-) -> ToolExecutionError {
-    let kind = if code == "stale_file" {
-        ToolErrorKind::Conflict
-    } else if code == "not_found" || code.ends_with("_not_found") {
-        ToolErrorKind::NotFound
-    } else {
-        ToolErrorKind::Execution
-    };
-    let mut error = ToolError::new(kind, message);
-    error.code = ToolErrorCode::parse_or_builtin(code, kind);
-    if let Some(retryable) = retryable {
-        error.retryable = retryable;
-    }
-    if let Some(hint) = hint {
-        error = error.with_hint(hint);
-    }
-    error.details = Some(details);
-    ToolExecutionError::Recoverable(error)
-}
+pub use qaqh_tool_core::mutation_error::{mutation_error, mutation_error_with_retryable};
 
 fn write_io_error(ctx: &ToolCallContext, path: &str, error: &std::io::Error) -> ToolExecutionError {
     mutation_error(

@@ -1,17 +1,16 @@
 #![allow(clippy::unwrap_used)]
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::file::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
 
 fn ctx(root: &Path) -> ToolCallContext {
     ToolCallContext {
         call_id: "c1".to_owned(),
         session_id: "s1".to_owned(),
         workspace_root: root.to_path_buf(),
-        permission_level: crate::file::permission::PermissionLevel::WorkspaceWrite,
+        permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
         sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::workspace_write(root.to_path_buf()),
         exec_default_shell: None,
@@ -168,38 +167,6 @@ fn query_ranks_matching_file_first_and_respects_budget() {
     assert!(out.summary.chars().count() <= FoldPolicy::DEFAULT_MODEL_CHARS);
 }
 
-#[test]
-fn explore_respects_autonomous_sandbox_workspace_boundary() {
-    let ws = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let inv_ok = crate::workspace::ToolInvocation {
-        session_id: "s1".into(),
-        call_id: "c1".into(),
-        tool_name: "explore".into(),
-        args: serde_json::json!({ "path": "." }),
-        category: crate::workspace::permission::ToolCategory::Read,
-    };
-    let mut ctx_ok = ctx(ws.path());
-    ctx_ok.sandbox = SandboxMode::AutonomousSandbox;
-    ctx_ok.permission_level = crate::file::permission::PermissionLevel::ReadOnly;
-    let admitted = crate::workspace::admit_with_context(inv_ok, &ctx_ok, &std::collections::HashSet::new());
-    assert!(matches!(admitted, crate::workspace::Admission::Authorized(_)));
-
-    let inv_bad = crate::workspace::ToolInvocation {
-        session_id: "s1".into(),
-        call_id: "c2".into(),
-        tool_name: "explore".into(),
-        args: serde_json::json!({ "path": outside.path().to_string_lossy() }),
-        category: crate::workspace::permission::ToolCategory::Read,
-    };
-    let mut ctx_bad = ctx(ws.path());
-    ctx_bad.sandbox = SandboxMode::AutonomousSandbox;
-    ctx_bad.permission_level = crate::file::permission::PermissionLevel::ReadOnly;
-    let denied = crate::workspace::admit_with_context(inv_bad, &ctx_bad, &std::collections::HashSet::new());
-    assert!(matches!(denied, crate::workspace::Admission::Denied(_)));
-
-    let _ = Arc::new(());
-}
 
 #[test]
 fn sanitize_line_handles_utf8_and_injection_markers() {

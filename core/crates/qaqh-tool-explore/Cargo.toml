@@ -1,0 +1,29 @@
+[package]
+name = "qaqh-tool-explore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness explore 2.0 AST repomap tool isolating 7 tree-sitter C grammars (ADR-0085)"
+
+[dependencies]
+qaqh-config-schema = { path = "../qaqh-config-schema" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+ignore = "0.4.33"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tree-sitter = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

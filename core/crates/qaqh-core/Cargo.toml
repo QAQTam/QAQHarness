@@ -89,7 +89,6 @@ desktop = [
     "qaqh-engine/mcp",
     "qaqh-engine/gitx",
     "qaqh-engine/ptc",
-    "qaqh-tools/explore",
 ]
 
 [target.'cfg(windows)'.build-dependencies]

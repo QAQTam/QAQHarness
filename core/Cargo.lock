@@ -4371,6 +4371,7 @@ dependencies = [
  "qaqh-skills",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tool-explore",
  "qaqh-tool-ptc",
  "qaqh-tool-pty",
  "qaqh-tools",
@@ -4553,6 +4554,7 @@ version = "27.6.0"
 dependencies = [
  "anyhow",
  "hex",
+ "path-clean",
  "postcard",
  "qaqh-config-schema",
  "qaqh-protocol",
@@ -4561,6 +4563,28 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "qaqh-tool-explore"
+version = "27.6.0"
+dependencies = [
+ "ignore",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-kotlin-ng",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -4610,7 +4634,6 @@ dependencies = [
  "image",
  "libc",
  "log",
- "path-clean",
  "qaqh-config",
  "qaqh-config-schema",
  "qaqh-protocol",
@@ -4626,14 +4649,6 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
- "tree-sitter",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-kotlin-ng",
- "tree-sitter-rust",
- "tree-sitter-typescript",
  "ulid",
  "windows-sys 0.61.2",
 ]
