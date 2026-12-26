@@ -766,7 +766,7 @@ mod tests {
         assert_eq!(tools.len(), expected_len);
         let mut names: Vec<&str> = tools.iter().map(|t| t.spec().name.as_str()).collect();
         names.sort();
-        let mut expected = vec![
+        let expected = vec![
             "apply_patch", "copy_range", "delete", "edit", "glob", "grep",
             "read", "read_image", "write",
         ];

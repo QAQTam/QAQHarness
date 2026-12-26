@@ -4374,6 +4374,7 @@ dependencies = [
  "qaqh-tool-explore",
  "qaqh-tool-ptc",
  "qaqh-tool-pty",
+ "qaqh-tool-web",
  "qaqh-tools",
  "rmcp",
  "rusqlite",
@@ -4620,6 +4621,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "qaqh-tool-web"
+version = "27.6.0"
+dependencies = [
+ "html2text",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "reqwest",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "qaqh-tools"
 version = "27.6.0"
 dependencies = [
@@ -4629,7 +4646,6 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "hex",
- "html2text",
  "ignore",
  "image",
  "libc",
@@ -4642,7 +4658,6 @@ dependencies = [
  "qaqh-tool-core",
  "qaqh-tool-pty",
  "regex",
- "reqwest",
  "schemars 1.2.3",
  "serde",
  "serde_json",

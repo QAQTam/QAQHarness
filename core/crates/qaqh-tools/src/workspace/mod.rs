@@ -31,7 +31,6 @@ pub mod skill;
 pub mod tool_api;
 
 pub use qaqh_tool_core::v2 as tool_core_v2;
-mod web;
 pub mod v2;
 
 pub mod ask_user;

@@ -3,13 +3,12 @@ use std::sync::{Arc, Mutex, Weak};
 
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
-use qaqh_tool_core::tool_api::ToolErrorCode;
-use qaqh_tool_core::v2::artifact::{ContentRef2, TodoItemView, ToolArtifact};
+use qaqh_tool_core::v2::artifact::{TodoItemView, ToolArtifact};
 use qaqh_tool_core::v2::{
-    AsyncTool, BoxToolFuture, ErasedAsyncTool, OpaqueBoundary, ResourceAccess, ResourceScope,
+    AsyncTool, BoxToolFuture, ErasedAsyncTool, OpaqueBoundary, ResourceScope,
     ToolDomain, ToolSpec,
 };
-use qaqh_tool_core::{ToolCallContext, ToolError, ToolErrorKind, ToolExecutionError, ToolRisk};
+use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 
 use crate::workspace::ask_user::AskTool;
 use crate::workspace::manager::{
@@ -18,7 +17,6 @@ use crate::workspace::manager::{
 use crate::workspace::skill::SkillListTool;
 use crate::workspace::todo::typed::{TodoUpdateTool, TodoWriteTool};
 use crate::workspace::a2ui::tool::A2uiTool;
-use crate::workspace::web::{SearchTool, WebFetchTool};
 
 const READ_ONLY: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Parallel,
@@ -28,11 +26,6 @@ const READ_ONLY: ToolCapabilities = ToolCapabilities {
     workspace_bound: true,
     interactive: false,
     image_output: false,
-};
-
-const READ_ONLY_UNBOUND: ToolCapabilities = ToolCapabilities {
-    workspace_bound: false,
-    ..READ_ONLY
 };
 
 const SESSION_MUTATING: ToolCapabilities = ToolCapabilities {
@@ -73,172 +66,6 @@ fn spec_of(
 
 fn bridge(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
     error.to_v2_failure()
-}
-
-fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit('@').next()?;
-    let host = authority.split(':').next()?;
-    (!host.is_empty()).then(|| host.to_string())
-}
-
-impl AsyncTool for WebFetchTool {
-    type Args = crate::workspace::web::WebFetchArgs;
-
-    fn spec(&self) -> ToolSpec {
-        spec_of(
-            "web_fetch",
-            ToolDomain::Web,
-            "Fetch a URL over HTTP.",
-            ToolCategory::Net,
-            ToolRisk::ReadOnly,
-            READ_ONLY_UNBOUND,
-            std::time::Duration::from_secs(30),
-        )
-    }
-
-    fn search_tags(&self) -> &'static [&'static str] {
-        &["web", "http", "url", "fetch", "browser", "download", "page"]
-    }
-
-    fn resources(&self, args: &Self::Args) -> ResourceScope {
-        let mut resources = Vec::new();
-        if let Some(host) = url_host(&args.url) {
-            resources.push(ResourceAccess::NetworkHost { host });
-        }
-        if let Some(output) = args.output.as_deref().filter(|path| !path.is_empty()) {
-            resources.push(ResourceAccess::WritePath {
-                path: output.to_owned(),
-            });
-        }
-        if resources.is_empty() {
-            ResourceScope::None
-        } else {
-            ResourceScope::Declared(resources)
-        }
-    }
-
-    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        Box::pin(async move {
-            let url = args.url.clone();
-            if !url.starts_with("http") {
-                let mut error = ToolError::new(
-                    ToolErrorKind::InvalidArguments,
-                    "web_fetch: 'url' (starting with http) is required; web search is handled by the model's built-in web_search tool",
-                );
-                error.code = ToolErrorCode::parse_or_builtin(
-                    "missing_url",
-                    ToolErrorKind::InvalidArguments,
-                );
-                error.hint =
-                    Some("Pass a URL to fetch, or rely on the model's server-side web_search.".into());
-                return Err(ToolExecutionError::Recoverable(error).to_v2_failure());
-            }
-            let content = match ctx.official_web.clone() {
-                Some(backend) => {
-                    let ctx_bg = Arc::clone(&ctx);
-                    let url_bg = url.clone();
-                    let output_bg = args.output.clone();
-                    tokio::task::spawn_blocking(move || {
-                        crate::workspace::web::fetch_official(
-                            &ctx_bg,
-                            &backend,
-                            &url_bg,
-                            output_bg.as_deref(),
-                        )
-                    })
-                    .await
-                    .map_err(|join_err| {
-                        qaqh_tool_core::v2::ToolFailure::new(
-                            qaqh_tool_core::v2::ErrorStage::Execution,
-                            qaqh_tool_core::v2::ToolErrorCode::io_fault(),
-                            qaqh_tool_core::v2::ErrorDetail::IoFault {
-                                reason: format!("official web fetch worker failed: {join_err}"),
-                            },
-                        )
-                    })?
-                    .map_err(bridge)?
-                }
-                None => {
-                    let client = crate::workspace::web::http_agent(ctx.timeout.as_secs().max(1));
-                    let readable = crate::workspace::web::fetch_readable(client, url.clone())
-                        .await
-                        .map_err(bridge)?;
-                    if let Some(output) = args.output.clone() {
-                        let ctx_bg = Arc::clone(&ctx);
-                        tokio::task::spawn_blocking(move || {
-                            crate::workspace::web::persist_output(&ctx_bg, Some(&output), readable)
-                        })
-                        .await
-                        .map_err(|join_err| {
-                            qaqh_tool_core::v2::ToolFailure::new(
-                                qaqh_tool_core::v2::ErrorStage::Execution,
-                                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
-                                qaqh_tool_core::v2::ErrorDetail::IoFault {
-                                    reason: format!("persist output worker failed: {join_err}"),
-                                },
-                            )
-                        })?
-                    } else {
-                        readable
-                    }
-                }
-            };
-            Ok(ToolArtifact::WebDocument {
-                url,
-                content: ContentRef2::Inline { text: content },
-            })
-        })
-    }
-}
-
-impl AsyncTool for SearchTool {
-    type Args = crate::workspace::web::WebSearchArgs;
-
-    fn spec(&self) -> ToolSpec {
-        spec_of(
-            "search",
-            ToolDomain::Web,
-            "Search the web via official Search API.",
-            ToolCategory::Net,
-            ToolRisk::ReadOnly,
-            READ_ONLY_UNBOUND,
-            std::time::Duration::from_secs(30),
-        )
-    }
-
-    fn search_tags(&self) -> &'static [&'static str] {
-        &["web", "internet", "online", "query", "lookup"]
-    }
-
-    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
-        qaqh_tool_core::v2::ToolDisplayMeta::new(
-            qaqh_protocol::ToolIcon::Globe,
-            "搜索网页",
-            "已搜索网页",
-        )
-    }
-
-    fn resources(&self, _args: &Self::Args) -> ResourceScope {
-        ResourceScope::None
-    }
-
-    fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
-        qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            let query = args.query.clone();
-            SearchTool
-                .execute(&ctx, args)
-                .map(|output| ToolArtifact::WebDocument {
-
-                    url: query,
-                    content: ContentRef2::Inline {
-                        text: output.text.clone(),
-                    },
-                })
-                .map_err(bridge)
-        })
-    }
 }
 
 impl AsyncTool for AskTool {
@@ -591,8 +418,6 @@ pub fn v2_tools(
     manager: Weak<Mutex<ToolManager>>,
 ) -> Vec<ErasedAsyncTool> {
     let mut tools = vec![
-        ErasedAsyncTool::erase(WebFetchTool),
-        ErasedAsyncTool::erase(SearchTool),
         ErasedAsyncTool::erase(AskTool),
         ErasedAsyncTool::erase(TodoWriteTool {
             host: todo_host.clone(),
@@ -649,7 +474,7 @@ mod tests {
             Arc::new(crate::workspace::todo::MemoryTodoHost::default()),
             Arc::downgrade(&manager),
         );
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 7);
         for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
             assert!(
@@ -661,8 +486,6 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "web_fetch",
-                "search",
                 "ask",
                 "todo_write",
                 "todo_update",
@@ -674,24 +497,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn web_fetch_declares_network_host_and_fails_closed_on_bad_args() {
-        let tool = ErasedAsyncTool::erase(WebFetchTool);
-        let declared = tool.resources(&serde_json::json!({ "url": "https://example.com/a" }));
-        let ResourceScope::Declared(resources) = declared else {
-            panic!("web_fetch must declare its network host");
-        };
-        assert_eq!(resources[0].key(), "example.com");
-
-        let failure = tool
-            .run(ctx(), &serde_json::json!({}))
-            .expect("decode ok")
-            .await
-            .expect_err("missing url must fail");
-        assert_eq!(failure.stage, ErrorStage::ArgsDecode);
-        assert_eq!(failure.code.as_str(), "field_violation");
-        assert!(matches!(failure.detail, ErrorDetail::FieldViolation { .. }));
-    }
 
     #[tokio::test]
     async fn strict_args_decode_fails_closed() {
@@ -756,15 +561,5 @@ mod tests {
                 .any(|d| d.function.name == "read_image"),
             "Route B keeps deferred tools out of direct defs"
         );
-    }
-
-    #[test]
-    fn url_host_extracts_authority() {
-        assert_eq!(
-            url_host("https://example.com:8443/a?b#c").as_deref(),
-            Some("example.com")
-        );
-        assert_eq!(url_host("not-a-url"), None);
-        assert_eq!(url_host("ftp://user@host.example/x").as_deref(), Some("host.example"));
     }
 }

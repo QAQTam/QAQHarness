@@ -83,13 +83,11 @@ mod tests {
             "grep",
             "read",
             "read_image",
-            "search",
             "skill_list",
             "todo_update",
             "todo_write",
             "tool_call",
             "tool_search",
-            "web_fetch",
             "write",
             "write_stdin",
         ];

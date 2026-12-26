@@ -23,6 +23,7 @@ qaqh-tool-core = { path = "../qaqh-tool-core" }
 qaqh-tool-pty = { path = "../qaqh-tool-pty" }
 qaqh-tool-ptc = { path = "../qaqh-tool-ptc", optional = true }
 qaqh-tool-explore = { path = "../qaqh-tool-explore", optional = true }
+qaqh-tool-web = { path = "../qaqh-tool-web" }
 qaqh-tools = { path = "../qaqh-tools", default-features = false }
 chrono = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }

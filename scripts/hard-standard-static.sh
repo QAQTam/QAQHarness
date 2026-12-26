@@ -105,6 +105,7 @@ tree_clean "config-schema 零重依赖" qaqh-config-schema 'qaqh-tools|tokio|req
 tree_clean "config 零 qaqh-tools" qaqh-config 'qaqh-tools'
 tree_clean "tools 零 ptc/oxc/rquickjs" qaqh-tools 'oxc_|rquickjs'
 tree_clean "tools 零 tree-sitter" qaqh-tools 'tree-sitter'
+tree_clean "tools 零 reqwest/html2text/aws-lc" qaqh-tools 'reqwest|html2text|aws-lc'
 if [ "$TREE_OK" -eq 1 ]; then
     pass "gate-2 cargo tree 依赖纯净度"
 else

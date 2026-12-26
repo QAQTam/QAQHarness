@@ -1,3 +1,192 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+
+
+use qaqh_config_schema::policy::ToolCategory;
+use qaqh_tool_core::ToolRisk;
+use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
+use qaqh_tool_core::v2::artifact::{ContentRef2, ToolArtifact};
+use qaqh_tool_core::v2::{
+    AsyncTool, BoxToolFuture, ResourceAccess, ResourceScope, ToolDomain, ToolSpec,
+};
+
+const READ_ONLY_UNBOUND: ToolCapabilities = ToolCapabilities {
+    concurrency: Concurrency::Parallel,
+    streaming: false,
+    cancel_grace: Duration::from_secs(1),
+    idempotent: true,
+    workspace_bound: false,
+    interactive: false,
+    image_output: false,
+};
+
+fn spec_of(name: &'static str, description: &'static str) -> ToolSpec {
+    ToolSpec {
+        name: ToolName::new(name).expect("static tool name must be valid"),
+        domain: ToolDomain::Web,
+        description: description.to_owned(),
+        category: ToolCategory::Net,
+        risk: ToolRisk::ReadOnly,
+        capabilities: READ_ONLY_UNBOUND,
+        output_budget: OutputBudget::default(),
+        default_timeout: Duration::from_secs(30),
+    }
+}
+
+fn bridge(error: ToolExecutionError) -> qaqh_tool_core::v2::ToolFailure {
+    error.to_v2_failure()
+}
+
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let host = authority.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+impl AsyncTool for WebFetchTool {
+    type Args = WebFetchArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of("web_fetch", "Fetch a URL over HTTP.")
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["web", "http", "url", "fetch", "browser", "download", "page"]
+    }
+
+    fn resources(&self, args: &Self::Args) -> ResourceScope {
+        let mut resources = Vec::new();
+        if let Some(host) = url_host(&args.url) {
+            resources.push(ResourceAccess::NetworkHost { host });
+        }
+        if let Some(output) = args.output.as_deref().filter(|path| !path.is_empty()) {
+            resources.push(ResourceAccess::WritePath {
+                path: output.to_owned(),
+            });
+        }
+        if resources.is_empty() {
+            ResourceScope::None
+        } else {
+            ResourceScope::Declared(resources)
+        }
+    }
+
+    fn run(&self, ctx: std::sync::Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        let sink = std::sync::Arc::clone(&self.sink);
+        Box::pin(async move {
+            let url = args.url.clone();
+            if !url.starts_with("http") {
+                let mut error = ToolError::new(
+                    ToolErrorKind::InvalidArguments,
+                    "web_fetch: 'url' (starting with http) is required; web search is handled by the model's built-in web_search tool",
+                );
+                error.code = ToolErrorCode::parse_or_builtin(
+                    "missing_url",
+                    ToolErrorKind::InvalidArguments,
+                );
+                error.hint =
+                    Some("Pass a URL to fetch, or rely on the model's server-side web_search.".into());
+                return Err(ToolExecutionError::Recoverable(error).to_v2_failure());
+            }
+            let content = match ctx.official_web.clone() {
+                Some(backend) => {
+                    let ctx_bg = std::sync::Arc::clone(&ctx);
+                    let url_bg = url.clone();
+                    let output_bg = args.output.clone();
+                    tokio::task::spawn_blocking(move || {
+                        fetch_official(
+                            &ctx_bg,
+                            sink.as_ref(),
+                            &backend,
+                            &url_bg,
+                            output_bg.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|join_err| {
+                        qaqh_tool_core::v2::ToolFailure::new(
+                            qaqh_tool_core::v2::ErrorStage::Execution,
+                            qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                            qaqh_tool_core::v2::ErrorDetail::IoFault {
+                                reason: format!("official web fetch worker failed: {join_err}"),
+                            },
+                        )
+                    })?
+                    .map_err(bridge)?
+                }
+                None => {
+                    let client = http_agent(ctx.timeout.as_secs().max(1));
+                    let readable = fetch_readable(client, url.clone())
+                        .await
+                        .map_err(bridge)?;
+                    if let Some(output) = args.output.clone() {
+                        let ctx_bg = std::sync::Arc::clone(&ctx);
+                        tokio::task::spawn_blocking(move || {
+                            persist_output(&ctx_bg, sink.as_ref(), Some(&output), readable)
+                        })
+                        .await
+                        .map_err(|join_err| {
+                            qaqh_tool_core::v2::ToolFailure::new(
+                                qaqh_tool_core::v2::ErrorStage::Execution,
+                                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
+                                qaqh_tool_core::v2::ErrorDetail::IoFault {
+                                    reason: format!("persist output worker failed: {join_err}"),
+                                },
+                            )
+                        })?
+                    } else {
+                        readable
+                    }
+                }
+            };
+            Ok(ToolArtifact::WebDocument {
+                url,
+                content: ContentRef2::Inline { text: content },
+            })
+        })
+    }
+}
+
+impl AsyncTool for SearchTool {
+    type Args = WebSearchArgs;
+
+    fn spec(&self) -> ToolSpec {
+        spec_of("search", "Search the web via official Search API.")
+    }
+
+    fn search_tags(&self) -> &'static [&'static str] {
+        &["web", "internet", "online", "query", "lookup"]
+    }
+
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Globe,
+            "搜索网页",
+            "已搜索网页",
+        )
+    }
+
+    fn resources(&self, _args: &Self::Args) -> ResourceScope {
+        ResourceScope::None
+    }
+
+    fn run(&self, ctx: std::sync::Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
+        qaqh_tool_core::v2::spawn_blocking_tool(move || {
+            let query = args.query.clone();
+            SearchTool
+                .execute(&ctx, args)
+                .map(|output| ToolArtifact::WebDocument {
+                    url: query,
+                    content: ContentRef2::Inline {
+                        text: output.text.clone(),
+                    },
+                })
+                .map_err(bridge)
+        })
+    }
+}
+
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -5,7 +194,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::workspace::tool_api::{
+use qaqh_tool_core::tool_api::{
     ToolCallContext, ToolError, ToolErrorCode, ToolErrorKind, ToolExecutionError,
 };
 
@@ -20,7 +209,26 @@ pub struct WebFetchArgs {
     pub output: Option<String>,
 }
 
-pub struct WebFetchTool;
+pub trait WebOutputSink: Send + Sync {
+    fn persist(
+        &self,
+        ctx: &ToolCallContext,
+        target: &Path,
+        output: &str,
+        readable: &str,
+    ) -> std::io::Result<()>;
+}
+
+#[derive(Clone)]
+pub struct WebFetchTool {
+    sink: std::sync::Arc<dyn WebOutputSink>,
+}
+
+impl WebFetchTool {
+    pub fn new(sink: std::sync::Arc<dyn WebOutputSink>) -> Self {
+        Self { sink }
+    }
+}
 
 pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
@@ -96,7 +304,8 @@ const MAX_SEARCH_HIT_CHARS: usize = 4_000;
 #[allow(clippy::result_large_err)]
 pub(crate) fn fetch_official(
     ctx: &ToolCallContext,
-    backend: &crate::workspace::tool_api::OfficialWebBackend,
+    sink: &dyn WebOutputSink,
+    backend: &qaqh_tool_core::tool_api::OfficialWebBackend,
     url: &str,
     output: Option<&str>,
 ) -> Result<String, ToolExecutionError> {
@@ -118,69 +327,38 @@ pub(crate) fn fetch_official(
         readable = readable.chars().take(MAX_OFFICIAL_BODY_CHARS).collect();
         readable.push_str("\n\n…[truncated by web_fetch]");
     }
-    Ok(persist_output(ctx, output, readable))
+    Ok(persist_output(ctx, sink, output, readable))
 }
 
-pub(crate) fn persist_output(ctx: &ToolCallContext, output: Option<&str>, readable: String) -> String {
+pub(crate) fn persist_output(
+    ctx: &ToolCallContext,
+    sink: &dyn WebOutputSink,
+    output: Option<&str>,
+    readable: String,
+) -> String {
     let Some(output) = output else {
         return readable;
     };
     let target = qaqh_config_schema::platform::strip_trailing_separators(&resolve_output_path(ctx, output));
-    let target_str = target.to_string_lossy();
     let guard_res = if std::fs::symlink_metadata(&target).is_ok() {
         qaqh_config_schema::platform::reject_link_or_reparse(&target)
     } else {
         Ok(())
     };
-    let before = if guard_res.is_ok() {
-        std::fs::read_to_string(&target).ok()
-    } else {
-        None
-    };
-    let write_res = guard_res.and_then(|()| {
-        if let Err(guard) = crate::file::file_shared::ensure_writable_regular_target(&target_str) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                guard.message(),
-            ));
-        }
-        crate::file::file_shared::atomic_write(&target_str, &readable)
-    });
+    let write_res = guard_res.and_then(|()| sink.persist(ctx, &target, output, &readable));
     match write_res {
-        Ok(()) => {
-            crate::workspace::journal::record_change(
-                &ctx.session_id,
-                "",
-                "web_fetch",
-                output,
-                "overwrite",
-                before.as_deref(),
-                Some(&readable),
-                "ok",
-            );
-            format!(
-                "[saved to {}]\n{}",
-                display_workspace_path(ctx, &target),
-                readable
-            )
-        }
-        Err(error) => {
-            crate::workspace::journal::record_change(
-                &ctx.session_id,
-                "",
-                "web_fetch",
-                output,
-                "overwrite",
-                before.as_deref(),
-                None,
-                "error",
-            );
-            format!(
-                "[ERROR] failed to save web_fetch output to {}: {error}\n{}",
-                display_workspace_path(ctx, &target),
-                readable
-            )
-        }
+        Ok(()) => format!(
+            "[saved to {}]
+{}",
+            display_workspace_path(ctx, &target),
+            readable
+        ),
+        Err(error) => format!(
+            "[ERROR] failed to save web_fetch output to {}: {error}
+{}",
+            display_workspace_path(ctx, &target),
+            readable
+        ),
     }
 }
 
@@ -241,7 +419,7 @@ impl SearchTool {
     }
 }
 
-fn render_hits(query: &str, hits: &[crate::workspace::tool_api::OfficialHit]) -> String {
+fn render_hits(query: &str, hits: &[qaqh_tool_core::tool_api::OfficialHit]) -> String {
     if hits.is_empty() {
         return format!("No results for {query:?}.");
     }
@@ -276,7 +454,7 @@ fn resolve_output_path(ctx: &ToolCallContext, raw_path: &str) -> PathBuf {
     } else {
         ctx.workspace_root.join(path)
     };
-    crate::workspace::permission::normalize_lexically(&joined)
+    qaqh_tool_core::path_util::normalize_lexically(&joined)
 }
 
 fn display_workspace_path(ctx: &ToolCallContext, target: &Path) -> String {
@@ -359,39 +537,60 @@ mod tests {
         (format!("http://{address}/"), server)
     }
 
+    struct TestWriteSink;
+
+    impl WebOutputSink for TestWriteSink {
+        fn persist(
+            &self,
+            _ctx: &ToolCallContext,
+            target: &Path,
+            _output: &str,
+            readable: &str,
+        ) -> std::io::Result<()> {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(target, readable)
+        }
+    }
+
+    fn test_web_fetch_tool() -> WebFetchTool {
+        WebFetchTool::new(std::sync::Arc::new(TestWriteSink))
+    }
+
     fn ctx(root: &Path) -> ToolCallContext {
         ToolCallContext {
             call_id: "web-fetch-test".to_string(),
             session_id: "web-fetch-test-session".to_string(),
             workspace_root: root.to_path_buf(),
-            permission_level: crate::workspace::permission::PermissionLevel::ReadOnly,
-            sandbox: crate::workspace::tool_api::SandboxMode::Main,
-            sandbox_spec: crate::workspace::tool_api::SandboxSpec::workspace_write(root.to_path_buf()),
+            permission_level: qaqh_config_schema::policy::PermissionLevel::ReadOnly,
+            sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
+            sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::workspace_write(root.to_path_buf()),
             exec_default_shell: None,
             exec_max_output_chars: None,
             timeout: Duration::from_secs(30),
-            cancellation: crate::workspace::tool_api::CancellationToken::new(),
+            cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
             exec_progress: None,
             exec_host: None,
             official_web: None,
-            source: crate::workspace::tool_api::ToolCallSource::Model,
+            source: qaqh_tool_core::tool_api::ToolCallSource::Model,
         }
     }
 
     #[derive(Default)]
     struct StubBackend {
-        page: Option<crate::workspace::tool_api::OfficialPage>,
-        hits: Vec<crate::workspace::tool_api::OfficialHit>,
+        page: Option<qaqh_tool_core::tool_api::OfficialPage>,
+        hits: Vec<qaqh_tool_core::tool_api::OfficialHit>,
         calls: std::sync::Mutex<Vec<(String, Option<u32>, bool)>>,
     }
 
-    impl crate::workspace::tool_api::OfficialWebTools for StubBackend {
+    impl qaqh_tool_core::tool_api::OfficialWebTools for StubBackend {
         fn fetch(
             &self,
             url: &str,
             _timeout: Duration,
-        ) -> Result<crate::workspace::tool_api::OfficialPage, String> {
-            Ok(self.page.clone().unwrap_or(crate::workspace::tool_api::OfficialPage {
+        ) -> Result<qaqh_tool_core::tool_api::OfficialPage, String> {
+            Ok(self.page.clone().unwrap_or(qaqh_tool_core::tool_api::OfficialPage {
                 title: "Stub Title".to_string(),
                 content: format!("body of {url}"),
             }))
@@ -402,7 +601,7 @@ mod tests {
             query: &str,
             count: Option<u32>,
             need_content: bool,
-        ) -> Result<Vec<crate::workspace::tool_api::OfficialHit>, String> {
+        ) -> Result<Vec<qaqh_tool_core::tool_api::OfficialHit>, String> {
             self.calls.lock().expect("stub calls lock").push((
                 query.to_string(),
                 count,
@@ -414,7 +613,7 @@ mod tests {
 
     fn ctx_with_official(root: &Path, backend: std::sync::Arc<StubBackend>) -> ToolCallContext {
         ToolCallContext {
-            official_web: Some(crate::workspace::tool_api::OfficialWebBackend::new(backend)),
+            official_web: Some(qaqh_tool_core::tool_api::OfficialWebBackend::new(backend)),
             ..ctx(root)
         }
     }
@@ -427,7 +626,7 @@ mod tests {
         let backend = std::sync::Arc::new(StubBackend::default());
         let ctx = std::sync::Arc::new(ctx_with_official(dir.path(), backend));
 
-        let artifact = WebFetchTool
+        let artifact = test_web_fetch_tool()
             .run(
                 ctx,
                 WebFetchArgs {
@@ -479,13 +678,13 @@ mod tests {
         let backend = std::sync::Arc::new(StubBackend {
             page: None,
             hits: vec![
-                crate::workspace::tool_api::OfficialHit {
+                qaqh_tool_core::tool_api::OfficialHit {
                     title: "First".to_string(),
                     url: "https://a.test".to_string(),
                     summary: "短摘要".to_string(),
                     content: None,
                 },
-                crate::workspace::tool_api::OfficialHit {
+                qaqh_tool_core::tool_api::OfficialHit {
                     title: "Second".to_string(),
                     url: "https://b.test".to_string(),
                     summary: String::new(),
@@ -544,7 +743,7 @@ mod tests {
         use qaqh_tool_core::v2::{AsyncTool, ErrorStage};
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let failure = WebFetchTool
+        let failure = test_web_fetch_tool()
             .run(
                 std::sync::Arc::new(ctx(dir.path())),
                 WebFetchArgs {
@@ -561,7 +760,7 @@ mod tests {
     #[test]
     fn web_fetch_schema_is_type_generated() {
 
-        let schema = crate::workspace::tool_api::schema::schema_of::<WebFetchArgs>();
+        let schema = qaqh_tool_core::tool_api::schema::schema_of::<WebFetchArgs>();
         assert!(
             schema["properties"]["url"].is_object(),
             "generated schema must expose url"
@@ -593,7 +792,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let (url, server) = spawn_web_server("text/plain", b"hello from web".to_vec(), true);
-        let artifact = WebFetchTool
+        let artifact = test_web_fetch_tool()
             .run(
                 std::sync::Arc::new(ctx(dir.path())),
                 WebFetchArgs {
@@ -633,7 +832,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target_dir = dir.path().join("existing_dir");
         std::fs::create_dir_all(&target_dir).unwrap();
-        let text = persist_output(&ctx(dir.path()), Some("existing_dir"), "body".to_string());
+        let text = persist_output(&ctx(dir.path()), &TestWriteSink, Some("existing_dir"), "body".to_string());
         assert!(
             text.contains("[ERROR]"),
             "persist_output must not swallow write failure and pretend saved: {text}"
@@ -643,4 +842,62 @@ mod tests {
             "failed persist must not emit [saved to]: {text}"
         );
     }
+}
+
+
+#[cfg(test)]
+#[tokio::test]
+async fn web_fetch_declares_network_host_and_fails_closed_on_bad_args() {
+    use qaqh_tool_core::v2::{ErasedAsyncTool, ErrorDetail, ErrorStage};
+
+    struct NoopSink;
+    impl WebOutputSink for NoopSink {
+        fn persist(&self, _: &ToolCallContext, _: &Path, _: &str, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = std::sync::Arc::new(ToolCallContext {
+        call_id: "web-args".to_string(),
+        session_id: "web-args-s".to_string(),
+        workspace_root: dir.path().to_path_buf(),
+        permission_level: qaqh_config_schema::policy::PermissionLevel::ReadOnly,
+        sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
+        sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::workspace_write(dir.path().to_path_buf()),
+        exec_default_shell: None,
+        exec_max_output_chars: None,
+        timeout: Duration::from_secs(30),
+        cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
+        exec_progress: None,
+        exec_host: None,
+        official_web: None,
+        source: qaqh_tool_core::tool_api::ToolCallSource::Model,
+    });
+    let tool = ErasedAsyncTool::erase(WebFetchTool::new(std::sync::Arc::new(NoopSink)));
+    let declared = tool.resources(&serde_json::json!({ "url": "https://example.com/a" }));
+    let ResourceScope::Declared(resources) = declared else {
+        panic!("web_fetch must declare its network host");
+    };
+    assert_eq!(resources[0].key(), "example.com");
+
+    let failure = tool
+        .run(ctx, &serde_json::json!({}))
+        .expect("decode ok")
+        .await
+        .expect_err("missing url must fail");
+    assert_eq!(failure.stage, ErrorStage::ArgsDecode);
+    assert_eq!(failure.code.as_str(), "field_violation");
+    assert!(matches!(failure.detail, ErrorDetail::FieldViolation { .. }));
+}
+
+#[cfg(test)]
+#[test]
+fn url_host_extracts_authority() {
+    assert_eq!(
+        url_host("https://example.com:8443/a?b#c").as_deref(),
+        Some("example.com")
+    );
+    assert_eq!(url_host("not-a-url"), None);
+    assert_eq!(url_host("ftp://user@host.example/x").as_deref(), Some("host.example"));
 }
