@@ -83,6 +83,12 @@ pub(crate) fn initial_steps() -> Vec<SandboxPreflightStep> {
             "等待真实 ProcessContainer 连接宿主自起的 127.0.0.1 一次性监听；无法建立负向测试时如实记为 NotVerified",
             true,
         ),
+        step(
+            "win_layered_iso_psec",
+            "双层隔离探针：Windows 11 26H2 智能体账户 × PSEC 原生 ConPTY（可选增强）",
+            "等待检测 IsolationSession 可用性并实测 Variant C ConPTY(100x30) + Low IL + .git/断网",
+            false,
+        ),
     ]
 }
 
@@ -308,13 +314,69 @@ pub(crate) fn run(run_id: &str) {
         remediation,
         elapsed_ms(t4),
     );
+
+    // ---- step 5 (optional): Windows 11 26H2+ layered IsolationSession × PSEC ----
+    mark_step_running(run_id, 5);
+    let t5 = Instant::now();
+    let (effective_backend, pty_verified) = match crate::helper_exe_path() {
+        Some(helper) if crate::win_iso::is_available() => {
+            match crate::win_iso::probe_layered_conpty_psec(&helper) {
+                Ok(summary) => {
+                    complete_step(
+                        run_id,
+                        5,
+                        SandboxPreflightStepStatus::Passed,
+                        summary,
+                        None,
+                        elapsed_ms(t5),
+                    );
+                    (SandboxBackend::WindowsLayeredIsolationPsec, true)
+                }
+                Err(err) => {
+                    complete_step(
+                        run_id,
+                        5,
+                        SandboxPreflightStepStatus::Warning,
+                        format!("双层隔离行为探针未通过（已安全回落至单层 MXC ProcessContainer，沙箱内真 PTY 保持关闭）: {err}"),
+                        Some("当前已自动回落单层 MXC 沙箱继续保护工作区；如需双层隔离与沙箱真 PTY，请检查 Windows 11 26H2 IsolationSession 服务状态后重试。".to_owned()),
+                        elapsed_ms(t5),
+                    );
+                    (SandboxBackend::WindowsProcessContainer, false)
+                }
+            }
+        }
+        None => {
+            complete_step(
+                run_id,
+                5,
+                SandboxPreflightStepStatus::Skipped,
+                "未注册沙箱 helper 路径，跳过双层 ConPTY 探针（保持单层 MXC ProcessContainer）".to_owned(),
+                None,
+                elapsed_ms(t5),
+            );
+            (SandboxBackend::WindowsProcessContainer, false)
+        }
+        Some(_) => {
+            complete_step(
+                run_id,
+                5,
+                SandboxPreflightStepStatus::Skipped,
+                "当前系统不支持 Windows 11 26H2 IsolationSession 或处于非交互会话（Session 0）；已安全保持单层 MXC ProcessContainer".to_owned(),
+                None,
+                elapsed_ms(t5),
+            );
+            (SandboxBackend::WindowsProcessContainer, false)
+        }
+    };
+
     finish_mxc_run(
         run_id,
-        SandboxBackend::WindowsProcessContainer,
+        effective_backend,
         ProbeVerdict {
             write_verified: true,
             read_verified: true,
             network_verified,
+            pty_verified,
         },
     );
 }

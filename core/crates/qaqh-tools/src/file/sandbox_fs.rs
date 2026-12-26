@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::file::file_shared::atomic_write;
 use crate::file::tool_api::ToolCallContext;
 
-#[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
 mod routed {
     use std::collections::HashMap;
     use std::io;
@@ -120,7 +120,7 @@ pub(crate) fn atomic_write_in(
     path: &str,
     content: &str,
 ) -> io::Result<()> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::WriteAtomic {
             path: routed::absolute_path(&ctx.workspace_root, path),
@@ -141,7 +141,7 @@ pub(crate) fn atomic_write_in(
 }
 
 pub(crate) fn read_to_string_in(ctx: &ToolCallContext, path: &str) -> io::Result<String> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Read {
             path: routed::absolute_path(&ctx.workspace_root, path),
@@ -162,7 +162,7 @@ pub(crate) fn read_to_string_in(ctx: &ToolCallContext, path: &str) -> io::Result
 
 #[allow(dead_code)]
 pub(crate) fn rename_in(ctx: &ToolCallContext, from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Rename {
             from: routed::absolute_path(&ctx.workspace_root, &from.to_string_lossy()),
@@ -176,11 +176,11 @@ pub(crate) fn rename_in(ctx: &ToolCallContext, from: &Path, to: &Path) -> io::Re
 }
 
 pub(crate) fn is_routed(ctx: &ToolCallContext) -> bool {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     {
         return routed::should_route(&ctx.sandbox_spec);
     }
-    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows))))]
     {
         let _ = ctx;
         false
@@ -190,9 +190,11 @@ pub(crate) fn is_routed(ctx: &ToolCallContext) -> bool {
 /// Immediately drop any cached sandboxed `fs-worker` for `session_id` (used
 /// after a single-call widened write so elevated handles never linger).
 pub fn evict_session(session_id: &str) {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     routed::evict_session(session_id);
-    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(all(feature = "local-exec", windows))]
+    crate::process::exec_session::iso_pty_session::evict_session(session_id);
+    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows))))]
     let _ = session_id;
 }
 
@@ -201,7 +203,7 @@ pub(crate) fn walk_files_in(
     root: &Path,
     max_entries: Option<usize>,
 ) -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Walk {
             root: routed::absolute_path(&ctx.workspace_root, &root.to_string_lossy()),
@@ -234,7 +236,7 @@ pub(crate) fn read_bytes_in(
     path: &Path,
     max_bytes: u64,
 ) -> io::Result<Vec<u8>> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Read {
             path: routed::absolute_path(&ctx.workspace_root, &path.to_string_lossy()),
@@ -253,7 +255,7 @@ pub(crate) fn read_bytes_in(
 
 #[allow(dead_code)]
 pub(crate) fn remove_file_in(ctx: &ToolCallContext, path: &str) -> io::Result<()> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::RemoveFile {
             path: routed::absolute_path(&ctx.workspace_root, path),

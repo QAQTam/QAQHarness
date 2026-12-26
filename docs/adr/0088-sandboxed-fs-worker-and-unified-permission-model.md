@@ -1,6 +1,6 @@
 # ADR-0088 会话级沙箱 `fs-worker` 与统一三档权限交互模型
 
-- **状态**: 已采纳（S1/S2/S3 核心已于 Linux 本机实测落地；S4/S5 与 macOS/Windows 未实施/未验）· 2026-12-24
+- **状态**: 已采纳（S1–S5 与 Linux/Windows `fs-worker` 已实测落地；macOS `fs-worker` 真机实测待补）· 2026-12-26
 - **决策日期**: 2026-12-24
 - **决策人**: 仓库所有者
 - **关联**: 承接 [ADR-0074](0074-session-authorization-granularity-and-explicit-network.md)（会话授权最小化）、[ADR-0075](0075-cross-platform-protected-paths-single-source.md)（跨平台受保护路径单一来源）、[ADR-0080](0080-windows-mxc-execution-layer-and-linux-freeze.md)（Windows MXC 执行层）、[ADR-0086](0086-linux-sandbox-package-c-and-macos-fail-closed.md)（Linux 沙箱包 C）；修正 macOS Seatbelt 落地（`c4f5eee2`）后实测暴露的内置工具绕过与授权模型割裂问题。
@@ -120,4 +120,4 @@
 - [x] **S3 接入 `qaqh-tools/src/file/` 与收口扩权链**：`sandbox_fs.rs` 会话级池已覆盖 `WriteTool` / `EditTool` / `ReadTool` / `DeleteTool` / `ApplyPatchTool` / `GlobTool` / `GrepTool`（含 `walk_files_in` / `read_bytes_in`）；`core/crates/qaqh-core/src/cli/mod.rs` 已接线 `FS_WORKER_SUBCOMMAND` 分发；`trust_roots.rs` 永久拒绝 `HOME` 及敏感点目录进入 `trusted_dirs`/`writable_roots`；`plan_approval_trust` 拒绝 `read` 审批扩大 `writable_roots`。
 - [x] **S4 权限档位与联网开关**：显式 `sandbox.allow_network`（默认 `false` = `NetworkPolicy::Deny`）已全链打通至桌面端设置页「允许沙箱联网」开关；`PermissionLevel` 已物理删除 `SandboxRun = 4` 并收敛为 3 档（`1=只读` / `2=工作区沙箱` / `3=跳过授权`，`4` Fail-Closed），桌面端与 TUI 文案同步更新，`qaqh-config`（71/71）与 `permission_level_fail_closed`（11/11）全绿。
 - [x] **S5 结构化审批卡片（桌面端渲染升级）**：复用既有 `qaqh-protocol::PermissionRequestView`（零 wire 破坏）；新增 `desktop/crates/qaqh-gpui-session/src/permission_card.rs`（`timeline.rs` 净减 19 行），优先展示能力标签（写入/读取/命令执行/网络访问）、风险着色、申请理由（`justification` 优先、回退 `reason`）、等宽目标路径、动作摘要与放行后果。原始命令默认折叠交互留待下一切片。
-- [ ] **S6 跨平台实测与反证**：补齐 macOS Seatbelt / Windows MXC 真机 `fs-worker` 实测，以及拆除 `write → exec` 隐式扩权后的红→绿反证。
+- [ ] **S6 跨平台实测与反证**：Linux 与 Windows 11 26H2 MXC `fs-worker` 均已通过真机正负对照实测（`windows_fs_worker` + `windows_fs_tool_sandbox` 全绿，2026-12-26）；剩余 macOS Seatbelt 真机 `fs-worker` 实测待补。

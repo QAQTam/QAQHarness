@@ -93,6 +93,7 @@ pub struct EnforcementProof {
     write_verified: bool,
     read_verified: bool,
     network_verified: bool,
+    pty_verified: bool,
     issued_at_ms: i64,
 }
 
@@ -121,9 +122,23 @@ impl EnforcementProof {
             .is_some_and(|current| current.generation == self.generation)
     }
 
-    /// 仅当证明仍有效且针对 `backend` 签发时为 `true`；其他一切情况为 `false`。
+    /// 仅当证明仍有效且覆盖 `backend` 时为 `true`；其他一切情况为 `false`。
+    ///
+    /// 分层规则（ADR-0090）：双层 `WindowsLayeredIsolationPsec` 证明是在单层 MXC
+    /// 探针全部通过后额外实测通过才签发的，因此向下覆盖 `WindowsProcessContainer`；
+    /// 反之单层证明**绝不**覆盖显式请求的 `WindowsLayeredIsolationPsec`（Fail-Closed）。
     pub fn holds_for(&self, backend: SandboxBackend) -> bool {
-        self.backend == backend && self.is_current()
+        if !self.is_current() {
+            return false;
+        }
+        self.backend == backend
+            || (self.backend == SandboxBackend::WindowsLayeredIsolationPsec
+                && backend == SandboxBackend::WindowsProcessContainer)
+    }
+
+    /// 沙箱内原生 PTY 隔离是否已实测通过且证明仍有效。
+    pub fn pty_enforced(&self) -> bool {
+        self.pty_verified && self.is_current()
     }
 
     /// 写维度是否实测通过且证明仍有效（越界写 / 受保护路径写被拒且宿主未变）。
@@ -229,6 +244,7 @@ pub(crate) struct ProbeVerdict {
     pub(crate) write_verified: bool,
     pub(crate) read_verified: bool,
     pub(crate) network_verified: bool,
+    pub(crate) pty_verified: bool,
 }
 
 /// 撤销当前证明并开启新一代；由 preflight 状态机在每轮运行真正开始时调用。
@@ -269,10 +285,16 @@ pub(crate) fn settle_mxc_run(
     let mut state = state_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let valid_backend = matches!(
+        backend,
+        SandboxBackend::WindowsProcessContainer | SandboxBackend::WindowsLayeredIsolationPsec
+    );
     let issue = outcome == SandboxPreflightState::Completed
-        && backend == SandboxBackend::WindowsProcessContainer
+        && valid_backend
         && verdict.write_verified
         && verdict.read_verified;
+    let pty_verified =
+        backend == SandboxBackend::WindowsLayeredIsolationPsec && verdict.pty_verified;
     state.current = if issue {
         Some(EnforcementProof {
             backend,
@@ -281,6 +303,7 @@ pub(crate) fn settle_mxc_run(
             write_verified: verdict.write_verified,
             read_verified: verdict.read_verified,
             network_verified: verdict.network_verified,
+            pty_verified,
             issued_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)
@@ -318,6 +341,7 @@ pub(crate) fn settle_linux_run(
             write_verified: verdict.write_verified,
             read_verified: verdict.read_verified,
             network_verified: verdict.network_verified,
+            pty_verified: true,
             issued_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)
@@ -352,6 +376,7 @@ pub(crate) fn settle_macos_run(
             write_verified: verdict.write_verified,
             read_verified: verdict.read_verified,
             network_verified: verdict.network_verified,
+            pty_verified: true,
             issued_at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_millis() as i64)

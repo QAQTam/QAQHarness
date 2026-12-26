@@ -146,9 +146,12 @@ pub enum SandboxBackend {
 
     ProcessHardening,
 
-    /// Windows MXC ProcessContainer (the only Windows sandbox backend, ADR-0080).
-    /// `Auto` resolves to this on Windows.
+    /// Windows MXC ProcessContainer (single-layer Windows kernel sandbox, ADR-0080).
     WindowsProcessContainer,
+
+    /// Windows 11 26H2+ layered sandbox: IsolationSession AgentUser (S-1-5-32-586)
+    /// Utility Session + inner PSEC ProcessContainer + native ConPTY (ADR-0090).
+    WindowsLayeredIsolationPsec,
 
     /// macOS Seatbelt (`/usr/bin/sandbox-exec`) backend.
     /// `Auto` resolves to this on macOS.

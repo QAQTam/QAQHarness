@@ -8,7 +8,8 @@ pub(crate) mod guard;
 mod tests;
 
 pub use guard::{
-    cached_write_isolation_verified, enforcement_proof, run_blocking, start, status,
+    cached_write_isolation_verified, enforcement_proof, is_interactive_session, run_blocking,
+    start, start_auto_if_interactive, status,
 };
 use guard::state_slot;
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -55,6 +56,7 @@ pub struct SandboxPreflightReport {
     pub effective_backend: SandboxBackend,
     pub filesystem_write_enforced: bool,
     pub network_isolation_enforced: bool,
+    pub pty_supported: bool,
     pub elevated: bool,
     pub progress_percent: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]

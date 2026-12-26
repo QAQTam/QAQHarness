@@ -129,6 +129,7 @@ pub(crate) fn run(run_id: &str) {
                 write_verified: false,
                 read_verified: false,
                 network_verified: false,
+                pty_verified: false,
             },
         );
         return;
@@ -195,6 +196,7 @@ pub(crate) fn run(run_id: &str) {
                 write_verified: false,
                 read_verified: false,
                 network_verified: false,
+                pty_verified: false,
             },
         );
         return;
@@ -360,6 +362,7 @@ pub(crate) fn run(run_id: &str) {
         write_verified,
         read_verified,
         network_verified,
+        pty_verified: write_verified && read_verified,
     };
     finish_macos_run(run_id, SandboxBackend::MacosSeatbelt, verdict);
 }

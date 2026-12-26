@@ -437,7 +437,7 @@ fn admission_order_and_unclassified_proof_end_to_end() {
         assert_sandbox_classified_auto(
             admit_exec(
                 ws,
-                PermissionLevel::SandboxRun,
+                PermissionLevel::WorkspaceWrite,
                 "Get-ChildItem src | Select-Object -First 3",
                 Some("pwsh"),
             ),

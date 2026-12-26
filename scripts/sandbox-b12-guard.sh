@@ -41,7 +41,7 @@ prod_files() {
 
 # 2. Old backend vocabulary must not survive in production Rust sources.
 if legacy="$(prod_files | xargs grep -nE \
-  'WindowsToken|WindowsRedirect|TokenPlane|RedirectPlane|sbx_bypass|sbx_map|qaqh_sandbox::win|SbxInteractiveSession|RedirectTurnGuard|ProjFS|projfs' \
+  'WindowsToken|WindowsRedirect|TokenPlane|RedirectPlane|sbx_bypass|sbx_map|qaqh_sandbox::win([^a-zA-Z0-9_]|$)|SbxInteractiveSession|RedirectTurnGuard|ProjFS|projfs' \
   || true)" && [ -n "$legacy" ]; then
   printf '%s\n' "$legacy" >&2
   fail "legacy Windows backend symbols remain in production sources"
@@ -95,4 +95,22 @@ if grep -nE 'std::env::set_var\(' core/crates/qaqh-sandbox/src/lib.rs >/dev/null
   fail "std::env::set_var must not be used in qaqh-sandbox/src/lib.rs (use OnceLock set_helper_path)"
 fi
 
-printf 'sandbox-b12-guard: OK (MXC pin, sealed SDK facade, no legacy Windows backend, Linux bwrap/env guards, no fail-open/banned toggles)\n'
+# 7. ADR-0090 M2-3 guards:
+#    - WinRT IsolationSession Preview & direct processmodel.dll FFI are sealed
+#      strictly inside core/crates/qaqh-sandbox/src/win_iso/.
+#    - Production Rust code must never shell out to icacls.exe (use Win32 SetSecurityInfo).
+iso_users="$(grep -RIlE --include='*.rs' 'Windows\.AI\.IsolationSession|processmodel\.dll' \
+  core/crates/qaqh-sandbox/src core/crates/qaqh-tools/src core/crates/qaqh-engine/src \
+  core/crates/qaqh-core/src desktop/crates/qaqh-gpui-shell/src \
+  | grep -vE '(/tests/|/tests\.rs$|_tests\.rs$)' \
+  | grep -v '^core/crates/qaqh-sandbox/src/win_iso/' | sort || true)"
+if [ -n "$iso_users" ]; then
+  printf '%s\n' "$iso_users" >&2
+  fail "Windows.AI.IsolationSession / processmodel.dll must remain sealed inside core/crates/qaqh-sandbox/src/win_iso/"
+fi
+if icacls_hits="$(prod_files | xargs grep -nE 'Command::new\("icacls(\.exe)?"\)|"icacls(\.exe)?"' || true)" && [ -n "$icacls_hits" ]; then
+  printf '%s\n' "$icacls_hits" >&2
+  fail "icacls.exe subprocess invocation is banned in production code (use Win32 SetSecurityInfo)"
+fi
+
+printf 'sandbox-b12-guard: OK (MXC pin, sealed SDK/win_iso facades, no legacy Windows backend, no icacls, Linux bwrap/env guards, no fail-open/banned toggles)\n'

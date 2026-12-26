@@ -25,7 +25,7 @@ use mxc_sdk::v1::{
     SpawnOptions, StreamCloser, UiPolicy, WaitResult,
 };
 
-use super::error::{MxcError, MxcErrorCode};
+use super::error::{MxcError, MxcErrorCode, is_enterprise_policy_blocked};
 use super::plan::{PreparedPlan, build_plan};
 use super::request::MxcRunRequest;
 
@@ -130,8 +130,11 @@ impl PreparedLaunch {
                 redactions: self.redactions,
             }),
             Err(error) => {
-                crate::enforcement::invalidate_runtime_proof();
-                Err(map_sdk_error(&error, &self.redactions))
+                let mapped = map_sdk_error(&error, &self.redactions);
+                if mapped.code().invalidates_proof() {
+                    crate::enforcement::invalidate_runtime_proof();
+                }
+                Err(mapped)
             }
         }
     }
@@ -265,8 +268,11 @@ impl BackendProcess {
             Ok(Some(WaitResult::Exited(code))) => Ok(Some(BackendExit::Exited(code))),
             Ok(Some(WaitResult::TimedOut)) => Ok(Some(BackendExit::TimedOut)),
             Err(error) => {
-                crate::enforcement::invalidate_runtime_proof();
-                Err(map_sdk_error(&error, &self.redactions))
+                let mapped = map_sdk_error(&error, &self.redactions);
+                if mapped.code().invalidates_proof() {
+                    crate::enforcement::invalidate_runtime_proof();
+                }
+                Err(mapped)
             }
         }
     }
@@ -276,8 +282,11 @@ impl BackendProcess {
             Ok(WaitResult::Exited(code)) => Ok(BackendExit::Exited(code)),
             Ok(WaitResult::TimedOut) => Ok(BackendExit::TimedOut),
             Err(error) => {
-                crate::enforcement::invalidate_runtime_proof();
-                Err(map_sdk_error(&error, &self.redactions))
+                let mapped = map_sdk_error(&error, &self.redactions);
+                if mapped.code().invalidates_proof() {
+                    crate::enforcement::invalidate_runtime_proof();
+                }
+                Err(mapped)
             }
         }
     }
@@ -319,9 +328,23 @@ fn map_code(code: SdkErrorCode) -> MxcErrorCode {
 }
 
 fn map_sdk_error(error: &mxc_sdk::v1::Error, redactions: &[String]) -> MxcError {
+    let redacted_msg = crate::redact_text(&error.message, redactions);
+    if is_enterprise_policy_blocked(error.native_code.as_deref(), &error.message) {
+        return MxcError::structured(
+            MxcErrorCode::EnterprisePolicyBlocked,
+            redacted_msg,
+            error.operation.clone(),
+            error.native_code.clone(),
+            Some(
+                "Blocked by Windows Enterprise Agent Governance policy (AgentGovernanceCSP / AgentPolicy ceiling). \
+                 The command was not run outside the sandbox; review organization AgentPolicy limits or request explicit approval."
+                    .into(),
+            ),
+        );
+    }
     MxcError::structured(
         map_code(error.code),
-        crate::redact_text(&error.message, redactions),
+        redacted_msg,
         error.operation.clone(),
         error.native_code.clone(),
         error

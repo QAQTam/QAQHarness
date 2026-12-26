@@ -92,6 +92,9 @@ pub fn resolve_backend(spec: &SandboxSpec) -> Result<SandboxBackend, MxcError> {
         SandboxBackend::Auto | SandboxBackend::WindowsProcessContainer => {
             Ok(SandboxBackend::WindowsProcessContainer)
         }
+        SandboxBackend::WindowsLayeredIsolationPsec => {
+            Ok(SandboxBackend::WindowsLayeredIsolationPsec)
+        }
         other => Err(MxcError::unsupported_containment(format!(
             "backend {other:?} is not available on Windows; only MXC ProcessContainer is supported"
         ))),

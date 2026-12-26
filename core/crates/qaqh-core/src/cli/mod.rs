@@ -11,13 +11,18 @@ mod tool;
 mod tui;
 
 pub fn run() {
-    if matches!(
-        std::env::args().nth(1).as_deref(),
+    let first_arg = std::env::args().nth(1);
+    let is_helper = matches!(
+        first_arg.as_deref(),
         Some(qaqh_sandbox::HELPER_SUBCOMMAND)
             | Some(qaqh_sandbox::HELPER_PTY_SUBCOMMAND)
             | Some(qaqh_sandbox::HELPER_PROBE_NETWORK_SUBCOMMAND)
             | Some(qaqh_sandbox::fs_worker::FS_WORKER_SUBCOMMAND)
-    ) {
+    );
+    #[cfg(windows)]
+    let is_helper = is_helper
+        || first_arg.as_deref() == Some(qaqh_sandbox::win_iso::ISO_PSEC_PTY_SUBCOMMAND);
+    if is_helper {
         std::process::exit(qaqh_sandbox::helper_main());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();

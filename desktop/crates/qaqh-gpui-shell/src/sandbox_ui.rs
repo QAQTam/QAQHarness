@@ -149,7 +149,8 @@ pub fn backend_label(backend: SandboxBackendView) -> &'static str {
         SandboxBackendView::LinuxBubblewrap => "Bubblewrap 命名空间",
         SandboxBackendView::LinuxLandlockSeccomp => "Landlock + Seccomp",
         SandboxBackendView::ProcessHardening => "基础进程加固",
-        SandboxBackendView::WindowsProcessContainer => "MXC ProcessContainer（Windows 内核隔离）",
+        SandboxBackendView::WindowsProcessContainer => "MXC ProcessContainer（Windows 单层隔离）",
+        SandboxBackendView::WindowsLayeredIsolationPsec => "双层隔离（IsolationSession × PSEC）",
         SandboxBackendView::MacosSeatbelt => "macOS Seatbelt（sandbox-exec）",
         SandboxBackendView::None => "无内核隔离",
     }
@@ -192,6 +193,14 @@ fn network_isolation_chip(report: &SandboxPreflightReportView) -> (&'static str,
         ("网络隔离：已实测", true)
     } else {
         ("网络隔离：未实测", false)
+    }
+}
+
+fn pty_isolation_chip(report: &SandboxPreflightReportView) -> (&'static str, bool) {
+    if report.state == SandboxPreflightStateView::Completed && report.pty_supported {
+        ("沙箱 PTY：已实测", true)
+    } else {
+        ("沙箱 PTY：未启用", false)
     }
 }
 
@@ -331,6 +340,7 @@ pub fn render_card(
         // 自检未完成或未取得证明时绝不显示“已实测”。
         let (write_label, write_proven) = write_isolation_chip(report);
         let (network_label, network_proven) = network_isolation_chip(report);
+        let (pty_label, pty_proven) = pty_isolation_chip(report);
         let mut caps_row = div()
             .px_4()
             .py_2p5()
@@ -348,6 +358,11 @@ pub fn render_card(
             .child(pill(
                 network_label,
                 if network_proven { t.ok } else { t.dim },
+                t,
+            ))
+            .child(pill(
+                pty_label,
+                if pty_proven { t.ok } else { t.dim },
                 t,
             ));
         if report.elevated {
@@ -601,6 +616,12 @@ mod tests {
             effective_backend,
             filesystem_write_enforced,
             network_isolation_enforced,
+            pty_supported: matches!(
+                effective_backend,
+                SandboxBackendView::WindowsLayeredIsolationPsec
+                    | SandboxBackendView::LinuxBubblewrap
+                    | SandboxBackendView::MacosSeatbelt
+            ),
             elevated: false,
             progress_percent: 100,
             current_step_id: None,
@@ -628,7 +649,11 @@ mod tests {
     fn backend_label_returns_readable_names() {
         assert_eq!(
             backend_label(SandboxBackendView::WindowsProcessContainer),
-            "MXC ProcessContainer（Windows 内核隔离）"
+            "MXC ProcessContainer（Windows 单层隔离）"
+        );
+        assert_eq!(
+            backend_label(SandboxBackendView::WindowsLayeredIsolationPsec),
+            "双层隔离（IsolationSession × PSEC）"
         );
         assert_eq!(backend_label(SandboxBackendView::None), "无内核隔离");
         assert_eq!(backend_label(SandboxBackendView::Auto), "自动选择");
@@ -648,8 +673,20 @@ mod tests {
         );
         assert_eq!(
             card_subtitle(Some(&completed)),
-            "MXC ProcessContainer（Windows 内核隔离） · Windows"
+            "MXC ProcessContainer（Windows 单层隔离） · Windows"
         );
+        let layered = report(
+            SandboxPreflightStateView::Completed,
+            SandboxBackendView::WindowsLayeredIsolationPsec,
+            true,
+            true,
+        );
+        assert_eq!(
+            card_subtitle(Some(&layered)),
+            "双层隔离（IsolationSession × PSEC） · Windows"
+        );
+        assert_eq!(pty_isolation_chip(&layered), ("沙箱 PTY：已实测", true));
+        assert_eq!(pty_isolation_chip(&completed), ("沙箱 PTY：未启用", false));
     }
 
     #[test]

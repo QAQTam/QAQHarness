@@ -118,6 +118,8 @@ enum ProcessControl {
     Pipe(crate::pty::SpawnedPipeSession),
     #[cfg(windows)]
     Mxc(crate::process::exec_session::mxc_session::MxcSession),
+    #[cfg(windows)]
+    IsoPty(crate::process::exec_session::iso_pty_session::IsoPtySession),
     Closed,
 }
 
@@ -133,7 +135,7 @@ impl ProcessControl {
             Self::Pty(process) => Some(process.pid),
             Self::Pipe(process) => Some(process.pid),
             #[cfg(windows)]
-            Self::Mxc(_) => None,
+            Self::Mxc(_) | Self::IsoPty(_) => None,
             Self::Closed => None,
         }
     }
@@ -147,17 +149,19 @@ impl ProcessControl {
             Self::Pty(_) => true,
             Self::Pipe(_) => false,
             #[cfg(windows)]
-            Self::Mxc(_) => true,
+            Self::Mxc(_) | Self::IsoPty(_) => true,
             Self::Closed => false,
         }
     }
 
-    /// `view.tty` must stay honest: an MXC session has no terminal even when
-    /// the caller requested `tty=true`.
+    /// `view.tty` must stay honest: an MXC piped session has no terminal even
+    /// when `tty=true`, whereas an `IsoPty` session is a real ConPTY × PSEC.
     fn reports_tty(&self, requested: bool) -> bool {
         match self {
             #[cfg(windows)]
             Self::Mxc(_) => false,
+            #[cfg(windows)]
+            Self::IsoPty(_) => true,
             _ => requested,
         }
     }
@@ -169,6 +173,8 @@ impl ProcessControl {
             Self::Pipe(process) => process.try_wait(),
             #[cfg(windows)]
             Self::Mxc(process) => process.try_wait(),
+            #[cfg(windows)]
+            Self::IsoPty(process) => process.try_wait(),
             Self::Closed => Ok(None),
         }
     }
@@ -180,6 +186,8 @@ impl ProcessControl {
             Self::Pipe(process) => process.interrupt(),
             #[cfg(windows)]
             Self::Mxc(process) => process.interrupt(),
+            #[cfg(windows)]
+            Self::IsoPty(process) => process.interrupt(),
             Self::Closed => Ok(()),
         }
     }
@@ -191,6 +199,8 @@ impl ProcessControl {
             Self::Pipe(process) => process.kill_group(),
             #[cfg(windows)]
             Self::Mxc(process) => process.kill_group(),
+            #[cfg(windows)]
+            Self::IsoPty(process) => process.kill_group(),
             Self::Closed => Ok(()),
         }
     }
@@ -202,6 +212,8 @@ impl ProcessControl {
             Self::Pipe(_) => {}
             #[cfg(windows)]
             Self::Mxc(_) => {}
+            #[cfg(windows)]
+            Self::IsoPty(process) => process.close_terminal(),
             Self::Closed => {}
         }
     }
@@ -291,28 +303,71 @@ impl ExecSessionManager {
                 .as_ref()
                 .filter(|spec| spec.enabled)
             {
-                crate::process::exec_session::mxc_session::spawn_piped_session(
-                    &request.argv,
-                    &request.env,
-                    request.cwd.as_deref(),
+                let layered_attempt = if crate::process::exec_session::iso_pty_session::should_use_layered_pty(
+                    request.tty,
                     sandbox_spec,
-                    &request.origin_call_id,
-                )
-                .map(|parts| {
-                    let writer: Box<dyn Write + Send> = parts.stdin;
-                    let readers: Vec<(Box<dyn Read + Send>, OutputSource)> = vec![
-                        (parts.stdout, OutputSource::Stdout),
-                        (parts.stderr, OutputSource::Stderr),
-                    ];
-                    (ProcessControl::Mxc(parts.session), writer, readers, 2, false)
-                })
-                .map_err(|error| {
-                    manager_error(
-                        ExecManagerErrorKind::Spawn,
-                        format!("spawn sandboxed command (MXC): {}", error.summary()),
-                        0,
+                ) {
+                    match crate::process::exec_session::iso_pty_session::spawn_layered_pty_session(
+                        &request.owner_session_id,
+                        &request.argv,
+                        &request.env,
+                        request.cwd.as_deref(),
+                        sandbox_spec,
+                        spec_cols,
+                        24,
+                    ) {
+                        Ok(parts) => Some(Ok((
+                            ProcessControl::IsoPty(parts.session),
+                            parts.stdin,
+                            vec![(parts.stdout, OutputSource::Stdout)],
+                            1usize,
+                            true,
+                        ))),
+                        Err(err)
+                            if sandbox_spec.backend
+                                == qaqh_config::policy::SandboxBackend::WindowsLayeredIsolationPsec =>
+                        {
+                            Some(Err(manager_error(
+                                ExecManagerErrorKind::Spawn,
+                                format!("spawn layered sandboxed PTY (IsolationSession×PSEC): {err}"),
+                                0,
+                            )))
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "[exec_session] layered ConPTY×PSEC spawn failed ({err}); falling back fail-closed to single-layer MXC pipes"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                match layered_attempt {
+                    Some(result) => result,
+                    None => crate::process::exec_session::mxc_session::spawn_piped_session(
+                        &request.argv,
+                        &request.env,
+                        request.cwd.as_deref(),
+                        sandbox_spec,
+                        &request.origin_call_id,
                     )
-                })
+                    .map(|parts| {
+                        let writer: Box<dyn Write + Send> = parts.stdin;
+                        let readers: Vec<(Box<dyn Read + Send>, OutputSource)> = vec![
+                            (parts.stdout, OutputSource::Stdout),
+                            (parts.stderr, OutputSource::Stderr),
+                        ];
+                        (ProcessControl::Mxc(parts.session), writer, readers, 2, false)
+                    })
+                    .map_err(|error| {
+                        manager_error(
+                            ExecManagerErrorKind::Spawn,
+                            format!("spawn sandboxed command (MXC): {}", error.summary()),
+                            0,
+                        )
+                    }),
+                }
             } else {
                 spawn_pty_or_pipe(request.tty, &spec)
             }

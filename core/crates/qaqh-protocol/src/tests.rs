@@ -73,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 22, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 23, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -874,6 +874,7 @@ fn shell_marketplace_config_domains_round_trip() {
         effective_backend: SandboxBackendView::WindowsProcessContainer,
         filesystem_write_enforced: true,
         network_isolation_enforced: false,
+        pty_supported: false,
         elevated: false,
         progress_percent: 100,
         current_step_id: None,
@@ -1011,6 +1012,12 @@ fn sandbox_backend_view_uses_pascal_case_mxc_vocabulary() {
     ))
     .expect("PascalCase MXC variant must deserialize");
     assert_eq!(backend, SandboxBackendView::WindowsProcessContainer);
+
+    let layered = SandboxBackendView::deserialize(StrDeserializer::<ValueError>::new(
+        "WindowsLayeredIsolationPsec",
+    ))
+    .expect("PascalCase WindowsLayeredIsolationPsec variant must deserialize");
+    assert_eq!(layered, SandboxBackendView::WindowsLayeredIsolationPsec);
 
     for removed in ["WindowsToken", "WindowsRedirect"] {
         assert!(

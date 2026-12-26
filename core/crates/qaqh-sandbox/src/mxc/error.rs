@@ -26,6 +26,7 @@ pub enum MxcErrorCode {
     AlreadyStopped,
     PolicyValidation,
     BackendError,
+    EnterprisePolicyBlocked,
     InvalidRequest,
     EnvironmentInvalid,
     PathRejected,
@@ -49,6 +50,7 @@ impl MxcErrorCode {
             Self::AlreadyStopped => "already_stopped",
             Self::PolicyValidation => "policy_validation",
             Self::BackendError => "backend_error",
+            Self::EnterprisePolicyBlocked => "enterprise_policy_blocked",
             Self::InvalidRequest => "invalid_request",
             Self::EnvironmentInvalid => "environment_invalid",
             Self::PathRejected => "path_rejected",
@@ -60,6 +62,12 @@ impl MxcErrorCode {
 
     /// True for failures that mean a real launch/wait/kill against the backend
     /// failed and therefore invalidates any live enforcement proof.
+    ///
+    /// Note: `EnterprisePolicyBlocked` indicates Windows `AgentGovernanceCSP` /
+    /// `AgentPolicy` intentionally rejected a specific container configuration
+    /// (e.g. an allowed-network request exceeding the org ceiling) rather than
+    /// sandbox corruption; preflight itself will still fail if the baseline
+    /// probe is blocked.
     pub fn invalidates_proof(self) -> bool {
         matches!(
             self,
@@ -224,6 +232,30 @@ impl fmt::Display for MxcError {
 
 impl std::error::Error for MxcError {}
 
+/// HRESULT for Win32 `ERROR_ACCESS_DISABLED_BY_POLICY` (1260 = 0x04EC), emitted
+/// when Windows `AgentGovernanceCSP` / `AgentPolicy` rejects a PSEC container
+/// configuration that exceeds the enterprise `SandboxCeiling` (ADR-0090 M1-3).
+pub const ERROR_ACCESS_DISABLED_BY_POLICY_HRESULT: &str = "0x800704EC";
+const ERROR_ACCESS_DISABLED_BY_POLICY_WIN32_HEX: &str = "0x000004EC";
+
+pub(crate) fn is_enterprise_policy_blocked(native_code: Option<&str>, message: &str) -> bool {
+    if let Some(code) = native_code {
+        let trimmed = code.trim();
+        if trimmed.eq_ignore_ascii_case(ERROR_ACCESS_DISABLED_BY_POLICY_HRESULT)
+            || trimmed.eq_ignore_ascii_case(ERROR_ACCESS_DISABLED_BY_POLICY_WIN32_HEX)
+            || trimmed == "1260"
+        {
+            return true;
+        }
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("error_access_disabled_by_policy")
+        || lower.contains("agentgovernancecsp")
+        || lower.contains("sandboxceiling")
+        || lower.contains("agent-policy.bin")
+        || lower.contains("0x800704ec")
+}
+
 /// Warnings that indicate the policy was relaxed or learning/audit/capture
 /// modes were active. Our generated policy never enables those, so any match is
 /// treated as a hard failure and revokes the proof.
@@ -284,5 +316,30 @@ mod tests {
         assert_eq!(error.native_code(), Some("0x80070003"));
         assert!(error.summary().contains("backend_error"));
         assert!(error.summary().contains("0x80070003"));
+    }
+
+    #[test]
+    fn detects_enterprise_agent_governance_policy_blocks() {
+        assert!(is_enterprise_policy_blocked(
+            Some("0x800704EC"),
+            "CreateProcessSecurityEnvironment failed"
+        ));
+        assert!(is_enterprise_policy_blocked(
+            Some("0x000004ec"),
+            "denied"
+        ));
+        assert!(is_enterprise_policy_blocked(
+            Some("1260"),
+            "denied"
+        ));
+        assert!(is_enterprise_policy_blocked(
+            None,
+            "blocked by ERROR_ACCESS_DISABLED_BY_POLICY (SandboxCeiling)"
+        ));
+        assert!(!is_enterprise_policy_blocked(
+            Some("0x80070005"),
+            "Access is denied"
+        ));
+        assert!(!MxcErrorCode::EnterprisePolicyBlocked.invalidates_proof());
     }
 }

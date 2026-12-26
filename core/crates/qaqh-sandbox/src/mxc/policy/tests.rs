@@ -359,3 +359,23 @@ fn sdk_errors_are_structured_redacted_and_never_leak_details() {
     assert!(!rendered.contains("hunter2"));
     assert!(!rendered.contains("details-must-not-escape"));
 }
+
+#[test]
+fn enterprise_governance_policy_block_maps_to_dedicated_code_without_revoking_proof() {
+    let mut sdk_error = mxc_sdk::v1::Error::new(
+        mxc_sdk::v1::ErrorCode::BackendError,
+        "CreateProcessSecurityEnvironment failed: ERROR_ACCESS_DISABLED_BY_POLICY",
+    );
+    sdk_error.operation = Some("CreateProcessSecurityEnvironment".into());
+    sdk_error.native_code = Some("0x800704EC".into());
+    let mapped = super::map_sdk_error(&sdk_error, &[]);
+    assert_eq!(mapped.code(), MxcErrorCode::EnterprisePolicyBlocked);
+    assert!(!mapped.code().invalidates_proof());
+    assert_eq!(mapped.native_code(), Some("0x800704EC"));
+    assert!(
+        mapped
+            .remediation()
+            .expect("remediation present")
+            .contains("AgentGovernanceCSP")
+    );
+}

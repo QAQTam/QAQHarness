@@ -76,15 +76,25 @@ where
     // Only unpackaged installs are usable: MXC refuses to launch MSIX packaged
     // apps inside the container, and the host PATH often resolves `pwsh` to
     // the packaged WindowsApps alias. `sandbox_argv` maps such argv[0] to this
-    // reviewed unpackaged program.
+    // reviewed unpackaged program. Supports both machine-wide Program Files
+    // and per-user `%LOCALAPPDATA%\Programs\PowerShell\7` (standard unpackaged
+    // zip location for PowerShell 7.7+ which no longer ships an MSI).
+    let mut pwsh_candidates: Vec<PathBuf> = Vec::new();
     if let Some(pf) = program_files.as_deref() {
         for sub in [r"PowerShell\7", r"PowerShell\7-preview"] {
-            let dir = Path::new(pf).join(sub);
-            if dir.join("pwsh.exe").is_file() && builder.grant_dir(&dir) {
-                builder.path_dir(&dir);
-                if builder.pwsh_program.is_none() {
-                    builder.pwsh_program = Some(dir.join("pwsh.exe"));
-                }
+            pwsh_candidates.push(Path::new(pf).join(sub));
+        }
+    }
+    if let Some(local) = local.as_deref() {
+        for sub in [r"Programs\PowerShell\7", r"Programs\PowerShell\7-preview"] {
+            pwsh_candidates.push(Path::new(local).join(sub));
+        }
+    }
+    for dir in pwsh_candidates {
+        if dir.join("pwsh.exe").is_file() && builder.grant_dir(&dir) {
+            builder.path_dir(&dir);
+            if builder.pwsh_program.is_none() {
+                builder.pwsh_program = Some(dir.join("pwsh.exe"));
             }
         }
     }
@@ -181,6 +191,41 @@ where
                 }
             }
             builder.path_dir(&root);
+        }
+    }
+
+    // ---- Python (standard unpackaged installations only) ------------------
+    let mut python_bases: Vec<PathBuf> = Vec::new();
+    for pf in [program_files.as_deref(), program_files_x86.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        python_bases.push(PathBuf::from(pf));
+    }
+    if let Some(local) = local.as_deref() {
+        python_bases.push(Path::new(local).join(r"Programs\Python"));
+    }
+    for base in python_bases {
+        if let Ok(entries) = std::fs::read_dir(&base) {
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.to_ascii_lowercase().starts_with("python"))
+                })
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                if dir.join("python.exe").is_file() && builder.grant_dir(&dir) {
+                    builder.path_dir(&dir);
+                    let scripts = dir.join("Scripts");
+                    if scripts.is_dir() {
+                        builder.path_dir(&scripts);
+                    }
+                }
+            }
         }
     }
 

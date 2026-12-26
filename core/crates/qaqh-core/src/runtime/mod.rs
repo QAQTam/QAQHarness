@@ -18,6 +18,7 @@ pub(crate) mod probe;
 pub struct BootOptions {
     pub channel: String,
     pub session_idle_sweep: bool,
+    pub auto_sandbox_preflight: bool,
     pub own_data_root: bool,
     pub data_root: Option<std::path::PathBuf>,
     pub os_user: Option<String>,
@@ -28,6 +29,7 @@ impl BootOptions {
         Self {
             channel: daemon_channel(),
             session_idle_sweep: true,
+            auto_sandbox_preflight: true,
             own_data_root: true,
             data_root: None,
             os_user: None,
@@ -38,6 +40,7 @@ impl BootOptions {
         Self {
             channel: daemon_channel(),
             session_idle_sweep: false,
+            auto_sandbox_preflight: false,
             own_data_root: true,
             data_root: None,
             os_user: None,
@@ -117,6 +120,35 @@ impl CoreRuntime {
         if options.session_idle_sweep {
             runtime.spawn_maintenance();
         }
+        if options.auto_sandbox_preflight {
+            tokio::task::spawn_blocking(|| {
+                #[cfg(windows)]
+                match qaqh_sandbox::win_iso::recover_orphans_on_startup() {
+                    Ok(report) if !report.recovered_users.is_empty() || report.revoked_acls > 0 => {
+                        log::info!(
+                            "[core] recovered {} orphan AgentUser(s), revoked {} ACL(s), warnings={:?}",
+                            report.recovered_users.len(),
+                            report.revoked_acls,
+                            report.warnings
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => log::warn!(
+                        "[core] startup IsolationSession orphan recovery skipped/failed: {err}"
+                    ),
+                }
+                match qaqh_sandbox::preflight::start_auto_if_interactive() {
+                    Some(report) => log::info!(
+                        "[core] cold-start sandbox preflight triggered (run_id={}, state={:?})",
+                        report.run_id,
+                        report.state
+                    ),
+                    None => log::info!(
+                        "[core] cold-start sandbox preflight skipped (non-interactive session)"
+                    ),
+                }
+            });
+        }
         Ok(runtime)
     }
 
@@ -166,6 +198,13 @@ impl CoreRuntime {
     pub async fn shutdown(&self) {
         let _ = self.shutdown.send_replace(true);
         self.service.shutdown().await;
+        #[cfg(all(windows, feature = "local-exec"))]
+        {
+            let _ = tokio::task::spawn_blocking(
+                qaqh_tools::process::exec_session::iso_pty_session::evict_all,
+            )
+            .await;
+        }
     }
 
     pub fn retire_endpoint(&self) {
@@ -273,6 +312,17 @@ pub(crate) fn local_os_user() -> Result<String, String> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "local OS user identity is required for RingingV3".to_string())
+}
+
+#[cfg(test)]
+mod boot_options_tests {
+    use super::BootOptions;
+
+    #[test]
+    fn serve_enables_cold_start_sandbox_preflight_and_embedded_keeps_it_off() {
+        assert!(BootOptions::serve().auto_sandbox_preflight);
+        assert!(!BootOptions::embedded().auto_sandbox_preflight);
+    }
 }
 
 fn stringify(error: impl std::fmt::Display) -> String {

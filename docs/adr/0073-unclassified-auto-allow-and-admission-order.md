@@ -1,6 +1,6 @@
 # ADR-0073 `Unclassified` 自动放行条件与固定准入顺序
 
-- **状态**: 已采纳（未实施）
+- **状态**: 已实施（2026-12-26 核验补记：`exec_admission.rs` 五级固定准入顺序 + `EnforcementProof` 单一权威 + `qaqhd` 冷启动自动 preflight 已落地并通过 Windows 11 26H2 `sandbox_pkg_a_admission` 与 `qaqh-sandbox` 实测）
 - **决策日期**: 2026-12-20
 - **决策人**: 仓库所有者（审计 r2 §9 决策①；修复路线于 2026-12-20 会话确认）
 - **来源**: [sandbox-security-audit.md](../../sandbox-security-audit.md) r2 §6-1、§9、§10 B1/B2；`sandbox-test-handoff.md` A-1/A-2
@@ -36,4 +36,4 @@
 
 - 包 A 必须先落 B1 `EnforcementProof` 与 `capability.rs` fail-closed，再改分类与放行顺序；Windows 未通过 preflight 时 `Unclassified` 命令全部进审批，这是预期代价。
 - `authorization.rs` 当前 1186 行、`command_class.rs` 933 行、`permission.rs` 953 行，受 B11 净行数管制；新逻辑进新子模块，仅允许 ≤10 行接线，避免突破 1000 行。
-- 本 ADR 状态为`已采纳（未实施）`，在包 A 合入并通过反证前不得引用为"已生效"。
+- 本 ADR 已在 `qaqh-tools::permission::exec_admission` 与 `qaqh-sandbox::{enforcement,preflight}` 落地，并随 ADR-0090 M1-A 补齐 `qaqhd` 冷启动自动 preflight；Windows 11 26H2 实测通过 `cargo test -p qaqh-tools --test sandbox_pkg_a_admission`（1/1）与 `cargo test -p qaqh-sandbox --lib`（46/46）。

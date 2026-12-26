@@ -2,6 +2,8 @@
 pub mod capture;
 #[cfg(not(windows))]
 mod input;
+#[cfg(windows)]
+pub mod iso_pty_session;
 pub mod manager;
 #[cfg(windows)]
 pub(crate) mod mxc_session;

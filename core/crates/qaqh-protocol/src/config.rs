@@ -310,8 +310,10 @@ pub enum SandboxBackendView {
     LinuxLandlockSeccomp,
     /// 仅基础进程加固。
     ProcessHardening,
-    /// Windows MXC ProcessContainer（Windows 唯一沙箱后端，ADR-0080）。
+    /// Windows MXC ProcessContainer（单层 Windows 内核沙箱，ADR-0080）。
     WindowsProcessContainer,
+    /// Windows 11 26H2+ 双层隔离（IsolationSession 智能体账户 × 内层 PSEC + 原生 ConPTY，ADR-0090）。
+    WindowsLayeredIsolationPsec,
     /// macOS Seatbelt（`/usr/bin/sandbox-exec`）隔离。
     MacosSeatbelt,
     /// 无内核沙箱隔离。
@@ -382,6 +384,8 @@ pub struct SandboxPreflightReportView {
     pub filesystem_write_enforced: bool,
     /// 是否强制网络隔离。
     pub network_isolation_enforced: bool,
+    /// 沙箱内是否支持原生交互式 PTY（如 Linux bwrap / macOS Seatbelt / Windows 26H2+ 双层 ConPTY×PSEC）。
+    pub pty_supported: bool,
     /// daemon 当前是否处于提权（管理员）状态。
     pub elevated: bool,
     /// 总体进度百分比（0–100）。

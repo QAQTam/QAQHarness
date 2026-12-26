@@ -97,19 +97,20 @@ fn preflight_runs_all_steps_and_updates_cached_report() {
     assert!(report.finished_at_ms.is_some());
     #[cfg(windows)]
     {
-        assert_eq!(report.steps.len(), 5);
+        assert_eq!(report.steps.len(), 6);
         assert_eq!(report.steps[0].id, "mxc_platform");
         assert_eq!(report.steps[1].id, "mxc_policy_shape");
         assert_eq!(report.steps[2].id, "mxc_write_isolation");
         assert_eq!(report.steps[3].id, "mxc_read_isolation");
         assert_eq!(report.steps[4].id, "mxc_network_isolation");
+        assert_eq!(report.steps[5].id, "win_layered_iso_psec");
         assert_eq!(
             report.state,
             SandboxPreflightState::Completed,
             "MXC behavioral preflight must pass on the supported host; steps: {:?}",
             report.steps
         );
-        for step in &report.steps {
+        for step in &report.steps[..5] {
             assert_eq!(
                 step.status,
                 SandboxPreflightStepStatus::Passed,
@@ -119,6 +120,14 @@ fn preflight_runs_all_steps_and_updates_cached_report() {
                 step.remediation
             );
         }
+        assert!(
+            matches!(
+                report.steps[5].status,
+                SandboxPreflightStepStatus::Passed | SandboxPreflightStepStatus::Skipped
+            ),
+            "optional layered step unexpected status: {:?}",
+            report.steps[5]
+        );
         assert!(report.filesystem_write_enforced);
         assert!(report.network_isolation_enforced);
         assert_eq!(report.effective_backend, SandboxBackend::WindowsProcessContainer);
@@ -240,6 +249,7 @@ fn proof_lifecycle_is_bound_to_mxc_probe_verdicts() {
                 write_verified: true,
                 read_verified: true,
                 network_verified: false,
+                pty_verified: false,
             },
         );
         Ok(())
@@ -280,6 +290,7 @@ fn proof_lifecycle_is_bound_to_mxc_probe_verdicts() {
                 write_verified: false,
                 read_verified: false,
                 network_verified: false,
+                pty_verified: false,
             },
         );
         Ok(())
@@ -298,6 +309,7 @@ fn proof_lifecycle_is_bound_to_mxc_probe_verdicts() {
                 write_verified: false,
                 read_verified: true,
                 network_verified: true,
+                pty_verified: false,
             },
         );
         Ok(())
@@ -314,6 +326,7 @@ fn proof_lifecycle_is_bound_to_mxc_probe_verdicts() {
                 write_verified: true,
                 read_verified: false,
                 network_verified: true,
+                pty_verified: false,
             },
         );
         Ok(())
@@ -330,6 +343,7 @@ fn proof_lifecycle_is_bound_to_mxc_probe_verdicts() {
                 write_verified: true,
                 read_verified: true,
                 network_verified: true,
+                pty_verified: false,
             },
         );
         Ok(())
@@ -401,6 +415,7 @@ fn proof_covers_only_the_effective_exec_backend() {
                     write_verified: true,
                     read_verified: true,
                     network_verified: true,
+                    pty_verified: false,
                 },
             );
             Ok(())
@@ -466,4 +481,38 @@ fn proof_covers_only_the_effective_exec_backend() {
     {
         let _ = &mut spec;
     }
+}
+
+#[test]
+fn auto_preflight_skips_non_interactive_and_runs_idempotently_when_interactive() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Non-interactive (e.g. Session 0) must not start preflight or spawn a worker.
+    let mut spawned = 0usize;
+    let skipped = super::guard::start_auto_if_interactive_with(false, |_run_id| {
+        spawned += 1;
+        Ok(())
+    });
+    assert!(skipped.is_none(), "non-interactive session must skip auto preflight");
+    assert_eq!(spawned, 0);
+
+    // Interactive cold start launches once when Idle (or resets after forced failure).
+    let _ = super::guard::start_with(true, |run_id| {
+        super::guard::finish_run(
+            run_id,
+            SandboxPreflightState::Failed,
+            SandboxBackend::None,
+            false,
+            false,
+        );
+        Ok(())
+    });
+    // Non-forced auto preflight after a terminal state must not restart (idempotent).
+    let reused = super::guard::start_auto_if_interactive_with(true, |_run_id| {
+        spawned += 1;
+        Ok(())
+    })
+    .expect("interactive session returns report");
+    assert_eq!(reused.state, SandboxPreflightState::Failed);
+    assert_eq!(spawned, 0, "non-forced auto preflight must reuse terminal snapshot");
 }

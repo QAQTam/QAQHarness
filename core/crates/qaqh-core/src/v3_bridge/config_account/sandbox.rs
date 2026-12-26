@@ -60,6 +60,9 @@ fn map_report(report: qaqh_sandbox::preflight::SandboxPreflightReport) -> Sandbo
         SandboxBackend::LinuxLandlockSeccomp => SandboxBackendView::LinuxLandlockSeccomp,
         SandboxBackend::ProcessHardening => SandboxBackendView::ProcessHardening,
         SandboxBackend::WindowsProcessContainer => SandboxBackendView::WindowsProcessContainer,
+        SandboxBackend::WindowsLayeredIsolationPsec => {
+            SandboxBackendView::WindowsLayeredIsolationPsec
+        }
         SandboxBackend::MacosSeatbelt => SandboxBackendView::MacosSeatbelt,
         SandboxBackend::None => SandboxBackendView::None,
     };
@@ -99,6 +102,7 @@ fn map_report(report: qaqh_sandbox::preflight::SandboxPreflightReport) -> Sandbo
         effective_backend,
         filesystem_write_enforced: report.filesystem_write_enforced,
         network_isolation_enforced: report.network_isolation_enforced,
+        pty_supported: report.pty_supported,
         elevated: report.elevated,
         progress_percent: report.progress_percent,
         current_step_id: report.current_step_id,
@@ -129,6 +133,7 @@ mod tests {
             effective_backend: qaqh_sandbox::SandboxBackend::WindowsProcessContainer,
             filesystem_write_enforced: true,
             network_isolation_enforced: false,
+            pty_supported: false,
             elevated: false,
             progress_percent: 100,
             current_step_id: None,

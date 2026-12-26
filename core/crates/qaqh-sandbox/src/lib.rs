@@ -17,6 +17,8 @@ pub mod protected_paths;
 
 #[cfg(all(feature = "host", windows))]
 pub mod mxc;
+#[cfg(all(feature = "host", windows))]
+pub mod win_iso;
 
 #[cfg(feature = "host")]
 pub mod capability;
@@ -102,14 +104,22 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
             capabilities.platform_str()
         );
     }
-    if capabilities.bubblewrap || (capabilities.landlock && capabilities.seccomp) {
+    let register_helper = capabilities.bubblewrap
+        || (capabilities.landlock && capabilities.seccomp)
+        || matches!(
+            capabilities.backend,
+            SandboxBackend::WindowsProcessContainer
+                | SandboxBackend::WindowsLayeredIsolationPsec
+                | SandboxBackend::MacosSeatbelt
+        );
+    if register_helper {
         match std::env::current_exe() {
             Ok(current) => {
                 set_helper_path(current);
             }
             Err(error) => {
                 log::warn!(
-                    "sandbox: current executable unavailable; Linux sandbox helper disabled: {error}"
+                    "sandbox: current executable unavailable; sandbox helper disabled: {error}"
                 );
             }
         }
@@ -131,8 +141,11 @@ pub fn exec_backend_enforces_write_isolation(spec: &SandboxSpec) -> bool {
     #[cfg(windows)]
     {
         let resolved = crate::mxc::resolve_backend(spec);
-        return resolved == Ok(SandboxBackend::WindowsProcessContainer)
-            && SandboxCapabilities::detect().filesystem_write_isolation;
+        return matches!(
+            resolved,
+            Ok(SandboxBackend::WindowsProcessContainer
+                | SandboxBackend::WindowsLayeredIsolationPsec)
+        ) && SandboxCapabilities::detect().filesystem_write_isolation;
     }
     #[cfg(not(windows))]
     {
@@ -298,7 +311,8 @@ pub fn wrap_command(
                 "no enforcing Linux sandbox backend available (fail-closed): {}",
                 capabilities.detail
             )),
-            SandboxBackend::WindowsProcessContainer => {
+            SandboxBackend::WindowsProcessContainer
+            | SandboxBackend::WindowsLayeredIsolationPsec => {
                 Err("Windows ProcessContainer backend is only available on Windows".into())
             }
             SandboxBackend::MacosSeatbelt => {
@@ -474,7 +488,8 @@ pub fn prepare_pty_launch(
                 "no enforcing Linux sandbox backend available (fail-closed): {}",
                 capabilities.detail
             )),
-            SandboxBackend::WindowsProcessContainer => {
+            SandboxBackend::WindowsProcessContainer
+            | SandboxBackend::WindowsLayeredIsolationPsec => {
                 Err("Windows ProcessContainer backend is only available on Windows".into())
             }
             SandboxBackend::MacosSeatbelt => {
@@ -754,6 +769,10 @@ pub fn probe_network_main(unix_sock_path: Option<&str>) -> i32 {
 pub fn helper_main() -> i32 {
     if std::env::args().nth(1).as_deref() == Some(fs_worker::FS_WORKER_SUBCOMMAND) {
         return fs_worker::fs_worker_main();
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(win_iso::ISO_PSEC_PTY_SUBCOMMAND) {
+        return win_iso::iso_psec_pty_main();
     }
     #[cfg(target_os = "linux")]
     {

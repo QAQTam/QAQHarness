@@ -21,6 +21,7 @@ use super::mxc_toolchain::ReviewedToolchain;
 /// Stable typed error codes surfaced by the Windows MXC execution layer.
 pub(crate) const CODE_SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable";
 pub(crate) const CODE_SANDBOX_POLICY_REJECTED: &str = "sandbox_policy_rejected";
+pub(crate) const CODE_SANDBOX_ENTERPRISE_POLICY_BLOCKED: &str = "sandbox_enterprise_policy_blocked";
 pub(crate) const CODE_SANDBOX_SECURITY_WARNING: &str = "sandbox_security_warning";
 pub(crate) const CODE_SANDBOX_EXECUTION_FAILED: &str = "sandbox_execution_failed";
 pub(crate) const CODE_SANDBOX_TTY_UNSUPPORTED: &str = "sandbox_tty_unsupported";
@@ -263,6 +264,7 @@ pub(crate) fn tool_error(
 ) -> ToolExecutionError {
     let code = match error.code() {
         MxcErrorCode::BackendUnavailable => CODE_SANDBOX_UNAVAILABLE,
+        MxcErrorCode::EnterprisePolicyBlocked => CODE_SANDBOX_ENTERPRISE_POLICY_BLOCKED,
         MxcErrorCode::SecurityWarning => CODE_SANDBOX_SECURITY_WARNING,
         MxcErrorCode::PolicyValidation
         | MxcErrorCode::PolicyShapeViolation
@@ -274,10 +276,16 @@ pub(crate) fn tool_error(
         _ => CODE_SANDBOX_EXECUTION_FAILED,
     };
     let message = redact_text(&error.summary(), redactions);
-    let hint = if code == CODE_SANDBOX_UNAVAILABLE {
-        "The command was not run outside the sandbox. MXC ProcessContainer is unavailable on this host; fix the sandbox backend or request explicit escalated execution."
-    } else {
-        "The command was not run outside the sandbox. Fix the sandbox policy/environment problem, or request explicit escalated execution."
+    let hint = match code {
+        CODE_SANDBOX_UNAVAILABLE => {
+            "The command was not run outside the sandbox. MXC ProcessContainer is unavailable on this host; fix the sandbox backend or request explicit escalated execution."
+        }
+        CODE_SANDBOX_ENTERPRISE_POLICY_BLOCKED => {
+            "The command was not run outside the sandbox. Windows Enterprise Agent Governance (AgentGovernanceCSP / AgentPolicy ceiling) blocked this sandbox policy; it is not a broken sandbox and was not retried bare."
+        }
+        _ => {
+            "The command was not run outside the sandbox. Fix the sandbox policy/environment problem, or request explicit escalated execution."
+        }
     };
     let details = serde_json::json!({
         "sandbox": {

@@ -63,6 +63,7 @@ fn new_idle_report() -> SandboxPreflightReport {
         effective_backend: caps.backend,
         filesystem_write_enforced: caps.filesystem_write_isolation,
         network_isolation_enforced: caps.network_isolation,
+        pty_supported: false,
         elevated: is_process_elevated(),
         progress_percent: 0,
         current_step_id: None,
@@ -169,6 +170,34 @@ fn fail_run(run_id: &str, detail: &str, remediation: &str) {
     );
 }
 
+/// 当前进程是否处于交互式用户会话（Windows 下非 Session 0；其他平台默认 `true`）。
+pub fn is_interactive_session() -> bool {
+    #[cfg(windows)]
+    {
+        return crate::mxc::is_interactive_session();
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// daemon 冷启动自动预检入口（ADR-0090 M1-1）：仅在交互会话内以非强制、幂等方式
+/// 异步触发首轮行为探针，不阻塞主链路；若处于 Session 0 则直接跳过返回 `None`。
+pub fn start_auto_if_interactive() -> Option<SandboxPreflightReport> {
+    start_auto_if_interactive_with(is_interactive_session(), spawn_worker)
+}
+
+pub(super) fn start_auto_if_interactive_with(
+    interactive: bool,
+    spawn: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Option<SandboxPreflightReport> {
+    if !interactive {
+        return None;
+    }
+    Some(start_with(false, spawn))
+}
+
 pub fn start(force: bool) -> SandboxPreflightReport {
     start_with(force, spawn_worker)
 }
@@ -205,6 +234,7 @@ pub(super) fn start_with(
             effective_backend: caps.backend,
             filesystem_write_enforced: caps.filesystem_write_isolation,
             network_isolation_enforced: caps.network_isolation,
+            pty_supported: false,
             elevated: is_process_elevated(),
             progress_percent: 0,
             current_step_id: first_step,
@@ -255,6 +285,7 @@ pub fn run_blocking() -> SandboxPreflightReport {
             effective_backend: caps.backend,
             filesystem_write_enforced: caps.filesystem_write_isolation,
             network_isolation_enforced: caps.network_isolation,
+            pty_supported: false,
             elevated: is_process_elevated(),
             progress_percent: 0,
             current_step_id: first_step,
@@ -289,6 +320,7 @@ pub(crate) fn finish_run(
     guard.effective_backend = effective_backend;
     guard.filesystem_write_enforced = filesystem_write_enforced;
     guard.network_isolation_enforced = network_isolation_enforced;
+    guard.pty_supported = false;
     guard.progress_percent = 100;
     guard.current_step_id = None;
     guard.finished_at_ms = Some(now_ms());
@@ -311,9 +343,11 @@ pub(crate) fn finish_mxc_run(
     backend: SandboxBackend,
     verdict: crate::enforcement::ProbeVerdict,
 ) {
-    let verified = verdict.write_verified
-        && verdict.read_verified
-        && backend == SandboxBackend::WindowsProcessContainer;
+    let valid_backend = matches!(
+        backend,
+        SandboxBackend::WindowsProcessContainer | SandboxBackend::WindowsLayeredIsolationPsec
+    );
+    let verified = verdict.write_verified && verdict.read_verified && valid_backend;
     let mut guard = state_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -332,6 +366,9 @@ pub(crate) fn finish_mxc_run(
     };
     guard.filesystem_write_enforced = verified;
     guard.network_isolation_enforced = verified && verdict.network_verified;
+    guard.pty_supported = verified
+        && backend == SandboxBackend::WindowsLayeredIsolationPsec
+        && verdict.pty_verified;
     guard.progress_percent = 100;
     guard.current_step_id = None;
     guard.finished_at_ms = Some(now_ms());
@@ -370,6 +407,7 @@ pub(crate) fn finish_linux_run(
     };
     guard.filesystem_write_enforced = verified;
     guard.network_isolation_enforced = verified && verdict.network_verified;
+    guard.pty_supported = verified;
     guard.progress_percent = 100;
     guard.current_step_id = None;
     guard.finished_at_ms = Some(now_ms());
@@ -405,6 +443,7 @@ pub(crate) fn finish_macos_run(
     };
     guard.filesystem_write_enforced = verified;
     guard.network_isolation_enforced = verified && verdict.network_verified;
+    guard.pty_supported = verified;
     guard.progress_percent = 100;
     guard.current_step_id = None;
     guard.finished_at_ms = Some(now_ms());

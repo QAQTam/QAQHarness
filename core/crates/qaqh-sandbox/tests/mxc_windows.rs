@@ -436,11 +436,12 @@ fn real_mxc_preflight_issues_behavioral_proof_with_dimensions() {
             "mxc_write_isolation",
             "mxc_read_isolation",
             "mxc_network_isolation",
+            "win_layered_iso_psec",
         ],
         "unexpected preflight steps: {:?}",
         report.steps
     );
-    for step in &report.steps {
+    for step in &report.steps[..5] {
         assert_eq!(
             step.status,
             qaqh_sandbox::preflight::SandboxPreflightStepStatus::Passed,
@@ -450,6 +451,15 @@ fn real_mxc_preflight_issues_behavioral_proof_with_dimensions() {
             step.remediation
         );
     }
+    assert!(
+        matches!(
+            report.steps[5].status,
+            qaqh_sandbox::preflight::SandboxPreflightStepStatus::Passed
+                | qaqh_sandbox::preflight::SandboxPreflightStepStatus::Skipped
+        ),
+        "optional layered step unexpected status: {:?}",
+        report.steps[5]
+    );
     assert_eq!(
         report.state,
         qaqh_sandbox::preflight::SandboxPreflightState::Completed
