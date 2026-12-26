@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
-use qaqh_tools::process::exec_session::{
+use qaqh_tool_exec::exec_session::capture::ExecOutputWatermark;
+use qaqh_tool_exec::exec_session::{
     ExecManagerError, ExecManagerErrorKind, ExecSessionManager, ExecSessionPoll,
     ExecSessionPublisher, ExecSessionResult, ExecSessionStart,
 };
@@ -21,7 +21,7 @@ impl std::fmt::Debug for OwnerExecPublisher {
 }
 
 impl ExecSessionPublisher for OwnerExecPublisher {
-    fn upsert(&self, view: qaqh_tools::process::exec_session::manager::ExecSessionView) {
+    fn upsert(&self, view: qaqh_tool_exec::exec_session::manager::ExecSessionView) {
 
         self.lifecycle
             .exec_session_upsert(qaqh_session::owner::ExecSessionUpsert {
@@ -71,7 +71,7 @@ impl ExecSessionPublisher for OwnerExecPublisher {
 
     fn finish(
         &self,
-        view: qaqh_tools::process::exec_session::manager::ExecSessionView,
+        view: qaqh_tool_exec::exec_session::manager::ExecSessionView,
         transcript: String,
         truncated: bool,
     ) {

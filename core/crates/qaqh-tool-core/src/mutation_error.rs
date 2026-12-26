@@ -36,3 +36,27 @@ pub fn mutation_error_with_retryable(
     error.details = Some(details);
     ToolExecutionError::Recoverable(error)
 }
+
+pub fn json_err_string(
+    code: impl Into<String>,
+    message: impl Into<String>,
+    hint: impl Into<String>,
+) -> String {
+    serde_json::json!({
+        "timeis": qaqh_config_schema::platform::now_utc8(),
+        "status": "error",
+        "code": code.into(),
+        "message": message.into(),
+        "hint": hint.into(),
+    })
+    .to_string()
+}
+
+pub fn json_err(
+    code: impl Into<String>,
+    message: impl Into<String>,
+    hint: impl Into<String>,
+) -> crate::ToolOutputPayload {
+    let hint = hint.into();
+    crate::ToolOutputPayload::error_with(code, message, false, Some(hint).filter(|h| !h.is_empty()))
+}

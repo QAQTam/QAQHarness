@@ -4335,6 +4335,7 @@ dependencies = [
  "qaqh-session",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tool-exec",
  "qaqh-tools",
  "qaqh-transport",
  "rand 0.10.3",
@@ -4371,7 +4372,9 @@ dependencies = [
  "qaqh-skills",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tool-exec",
  "qaqh-tool-explore",
+ "qaqh-tool-fs",
  "qaqh-tool-ptc",
  "qaqh-tool-pty",
  "qaqh-tool-web",
@@ -4567,6 +4570,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "qaqh-tool-exec"
+version = "27.6.0"
+dependencies = [
+ "base64 0.23.1",
+ "libc",
+ "log",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-sandbox",
+ "qaqh-tool-core",
+ "qaqh-tool-pty",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ulid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "qaqh-tool-explore"
 version = "27.6.0"
 dependencies = [
@@ -4586,6 +4611,30 @@ dependencies = [
  "tree-sitter-kotlin-ng",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "qaqh-tool-fs"
+version = "27.6.0"
+dependencies = [
+ "base64 0.23.1",
+ "globset",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "image",
+ "log",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-sandbox",
+ "qaqh-tool-core",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4640,15 +4689,8 @@ dependencies = [
 name = "qaqh-tools"
 version = "27.6.0"
 dependencies = [
- "base64 0.23.1",
  "chrono",
- "globset",
- "grep-regex",
- "grep-searcher",
  "hex",
- "ignore",
- "image",
- "libc",
  "log",
  "qaqh-config",
  "qaqh-config-schema",
@@ -4656,16 +4698,11 @@ dependencies = [
  "qaqh-sandbox",
  "qaqh-skills",
  "qaqh-tool-core",
- "qaqh-tool-pty",
- "regex",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "similar",
  "tempfile",
  "tokio",
- "ulid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

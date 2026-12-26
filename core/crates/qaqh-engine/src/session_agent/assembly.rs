@@ -335,7 +335,7 @@ pub fn session_tool_allowlist(
         #[cfg(not(feature = "ptc"))]
         return Err("PTC tool mode is not enabled in this build".into());
     }
-    if let Some(tools) = qaqh_tools::workspace::registration::preset_tools_for_mode(tool_mode) {
+    if let Some(tools) = crate::tool_registration::preset_tools_for_mode(tool_mode) {
         return Ok(tools);
     }
     if tool_mode == qaqh_tool_core::tool_mode::CUSTOM {
@@ -365,7 +365,7 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         trusted_store,
     } = input;
 
-    let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+    let surface = crate::tool_registration::build_session_tool_surface(
         todo_host,
         extra_v2_tools,
     );
@@ -557,7 +557,7 @@ mod tests {
                 &[],
                 PathBuf::from("/w"),
                 owner,
-                Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+                Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
                 Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             )
             .unwrap()
@@ -579,7 +579,7 @@ mod tests {
                 &[],
                 PathBuf::from("/w"),
                 owner,
-                Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+                Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
                 Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             )
             .unwrap()
@@ -592,7 +592,7 @@ mod tests {
     fn session_tool_modes_resolve_to_their_runtime_tool_sets() {
         assert_eq!(
             session_tool_allowlist("minimal:b", &[]).unwrap(),
-            qaqh_tools::workspace::registration::preset_tools_for_mode("minimal:b").unwrap()
+            crate::tool_registration::preset_tools_for_mode("minimal:b").unwrap()
         );
         assert_eq!(
             session_tool_allowlist("custom", &["exec_command".into()]).unwrap(),

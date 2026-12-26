@@ -23,18 +23,18 @@ impl qaqh_tool_web::WebOutputSink for LocalWebOutputSink {
         let target_str = target.to_string_lossy();
         let before = std::fs::read_to_string(target).ok();
         let write_res = if let Err(guard) =
-            qaqh_tools::file::file_shared::ensure_writable_regular_target(&target_str)
+            qaqh_tool_fs::file_shared::ensure_writable_regular_target(&target_str)
         {
             Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 guard.message(),
             ))
         } else {
-            qaqh_tools::file::file_shared::atomic_write(&target_str, readable)
+            qaqh_tool_fs::file_shared::atomic_write(&target_str, readable)
         };
         match write_res {
             Ok(()) => {
-                qaqh_tools::workspace::journal::record_change(
+                qaqh_tool_fs::journal::record_change(
                     &ctx.session_id,
                     "",
                     "web_fetch",
@@ -47,7 +47,7 @@ impl qaqh_tool_web::WebOutputSink for LocalWebOutputSink {
                 Ok(())
             }
             Err(err) => {
-                qaqh_tools::workspace::journal::record_change(
+                qaqh_tool_fs::journal::record_change(
                     &ctx.session_id,
                     "",
                     "web_fetch",

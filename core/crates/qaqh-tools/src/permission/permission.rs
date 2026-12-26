@@ -281,6 +281,16 @@ pub fn patch_target_paths(patch: &str) -> Vec<String> {
     paths
 }
 
+pub fn patch_delete_paths(patch: &str) -> Vec<String> {
+    patch
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("*** Delete File: "))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn resolve_target_path(path: PathBuf) -> PathBuf {
     resolve_target_path_in(path, Path::new(""))
 }
@@ -328,49 +338,7 @@ pub fn resolve_target_path_in(path: PathBuf, base: &Path) -> PathBuf {
 
 pub use qaqh_tool_core::path_util::normalize_lexically;
 
-fn path_comparison_key(path: &Path) -> Vec<u8> {
-    let raw = path.as_os_str().as_encoded_bytes();
-    let stripped = match raw.strip_prefix(br"\\?\") {
-        Some(rest) if rest.len() >= 2 && rest[0].is_ascii_alphabetic() && rest[1] == b':' => rest,
-        _ => raw,
-    };
-    let mut bytes = stripped.to_vec();
-    if cfg!(windows) {
-        for b in &mut bytes {
-            if *b == b'/' {
-                *b = b'\\';
-            } else {
-                *b = b.to_ascii_lowercase();
-            }
-        }
-    }
-    bytes
-}
-
-fn trimmed_key(path: &Path) -> Option<Vec<u8>> {
-    let mut key = path_comparison_key(path);
-    while key.len() > 1 && matches!(key.last(), Some(b'/' | b'\\')) {
-        key.pop();
-    }
-    if key.is_empty() || key == b"/" || key == b"\\" {
-        return None;
-    }
-    Some(key)
-}
-
-pub fn path_within_dir(path: &Path, dir: &Path) -> bool {
-    let Some(dir_key) = trimmed_key(dir) else {
-        return false;
-    };
-    let Some(key) = trimmed_key(path) else {
-        return false;
-    };
-    if key == dir_key {
-        return true;
-    }
-    key.strip_prefix(dir_key.as_slice())
-        .is_some_and(|rest| rest.first().is_some_and(|b| matches!(b, b'/' | b'\\')))
-}
+pub use qaqh_tool_core::path_util::path_within_dir;
 
 pub fn all_within_workspace(paths: &[PathBuf], workspace: &Path) -> bool {
     !paths.is_empty() && paths.iter().all(|p| path_within_dir(p, workspace))
@@ -1184,4 +1152,19 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+#[test]
+fn glob_is_read_only_under_permission_engine() {
+    let ws = std::env::temp_dir().join("qaqh-glob-perm");
+    let decision = needs_permission(
+        PermissionLevel::ReadOnly,
+        "glob",
+        &serde_json::json!({ "pattern": "**/*.rs" }),
+        &ws,
+        &Default::default(),
+        ToolCategory::Read,
+    );
+    assert!(matches!(decision, PermissionDecision::AutoApprove));
 }

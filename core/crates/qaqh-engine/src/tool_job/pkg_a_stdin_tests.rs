@@ -9,8 +9,8 @@ use std::sync::atomic::AtomicBool;
 use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_protocol::ExecOutputSource;
 use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};
-use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
-use qaqh_tools::process::exec_session::{
+use qaqh_tool_exec::exec_session::capture::ExecOutputWatermark;
+use qaqh_tool_exec::exec_session::{
     ExecSessionManager, ExecSessionPublisher, ExecSessionStart, ExecSessionView,
 };
 
@@ -91,7 +91,7 @@ async fn write_stdin_to_escalated_session_requires_escalated_approval() {
 
     let port = WorkspaceToolPort::new(
         SESSION_ID,
-        qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+        crate::tool_registration::build_tool_manager(Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         )),
         ToolPolicySnapshot::workspace_write(ws.clone()),
@@ -143,7 +143,7 @@ async fn write_stdin_to_unknown_session_does_not_claim_escalation() {
     let owner = owners.get_or_create(SESSION_ID);
     let port = WorkspaceToolPort::new(
         SESSION_ID,
-        qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+        crate::tool_registration::build_tool_manager(Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         )),
         ToolPolicySnapshot::workspace_write(ws),

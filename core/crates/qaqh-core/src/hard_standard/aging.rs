@@ -10,8 +10,8 @@ use qaqh_protocol::{
 };
 use qaqh_tool_core::ExecSessionId as CoreExecSessionId;
 use qaqh_tool_core::v2::ArtifactBlobStore as _;
-use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
-use qaqh_tools::process::exec_session::{
+use qaqh_tool_exec::exec_session::capture::ExecOutputWatermark;
+use qaqh_tool_exec::exec_session::{
     ExecSessionPublisher, ExecSessionResult, ExecSessionStart, ExecSessionView,
 };
 
@@ -307,11 +307,11 @@ fn exec_round(
             let exec_session_id = started.exec_session_id.clone().expect("exec id");
             let stopped = manager.stop(owner, &exec_session_id, qaqh_protocol::ExecStopReason::UserStop);
             assert!(
-                matches!(stopped, qaqh_tools::process::exec_session::StopResult::StopRequested),
+                matches!(stopped, qaqh_tool_exec::exec_session::StopResult::StopRequested),
                 "第 {round} 轮取消必须真正请求停摆，实际 {stopped:?}"
             );
             manager
-                .poll(qaqh_tools::process::exec_session::ExecSessionPoll {
+                .poll(qaqh_tool_exec::exec_session::ExecSessionPoll {
                     exec_session_id,
                     owner_session_id: owner.to_string(),
                     chars: String::new(),

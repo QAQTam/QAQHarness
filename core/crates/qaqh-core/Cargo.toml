@@ -33,6 +33,7 @@ qaqh-subagent = { path = "../qaqh-subagent" }
 qaqh-gitx = { path = "../qaqh-gitx", optional = true }
 qaqh-session = { path = "../qaqh-session" }
 qaqh-tools = { path = "../qaqh-tools", default-features = false }
+qaqh-tool-exec = { path = "../qaqh-tool-exec", default-features = false, optional = true }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 # v4.8 P3-6:CLI(status/stop/todo)改走 `V3Client::connect_local` 本地 IPC,
@@ -75,6 +76,8 @@ local-exec = [
     "dep:qaqh-sandbox",
     "qaqh-engine/local-exec",
     "qaqh-tools/local-exec",
+    "dep:qaqh-tool-exec",
+    "qaqh-tool-exec/local-exec",
 ]
 desktop = [
     "local-fs",

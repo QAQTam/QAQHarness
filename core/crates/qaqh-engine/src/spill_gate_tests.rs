@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use qaqh_protocol::ExecOutputSource;
-use qaqh_tools::process::exec_session::capture::ExecOutputWatermark;
-use qaqh_tools::process::exec_session::{
+use qaqh_tool_exec::exec_session::capture::ExecOutputWatermark;
+use qaqh_tool_exec::exec_session::{
     ExecSessionManager, ExecSessionPoll, ExecSessionPublisher, ExecSessionStart, ExecSessionView,
 };
 use qaqh_tool_core::{ExecSessionId, ToolCallOutcome};

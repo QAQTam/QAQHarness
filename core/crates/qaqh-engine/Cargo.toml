@@ -24,6 +24,8 @@ qaqh-tool-pty = { path = "../qaqh-tool-pty" }
 qaqh-tool-ptc = { path = "../qaqh-tool-ptc", optional = true }
 qaqh-tool-explore = { path = "../qaqh-tool-explore", optional = true }
 qaqh-tool-web = { path = "../qaqh-tool-web" }
+qaqh-tool-fs = { path = "../qaqh-tool-fs", default-features = false }
+qaqh-tool-exec = { path = "../qaqh-tool-exec", default-features = false, optional = true }
 qaqh-tools = { path = "../qaqh-tools", default-features = false }
 chrono = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
@@ -36,10 +38,15 @@ thiserror = "2"
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 ulid = { workspace = true }
 
+[[bin]]
+name = "qaqh-engine-sandbox-exec"
+path = "../qaqh-sandbox/src/bin/qaqh-sandbox-exec.rs"
+required-features = ["local-exec"]
+
 [features]
 default = ["local-fs", "local-exec", "explore", "mcp", "gitx"]
-local-fs = ["qaqh-tools/local-fs"]
-local-exec = ["qaqh-tools/local-exec", "dep:qaqh-sandbox"]
+local-fs = ["qaqh-tools/local-fs", "qaqh-tool-fs/local-fs"]
+local-exec = ["qaqh-tools/local-exec", "qaqh-tool-fs/local-exec", "dep:qaqh-tool-exec", "qaqh-tool-exec/local-exec", "dep:qaqh-sandbox"]
 explore = ["dep:qaqh-tool-explore"]
 mcp = ["dep:qaqh-mcp"]
 gitx = ["dep:qaqh-gitx"]
@@ -47,12 +54,14 @@ ptc = ["dep:qaqh-tool-ptc"]
 schema = ["dep:schemars"]
 
 [dev-dependencies]
+qaqh-tool-exec = { path = "../qaqh-tool-exec", features = ["local-exec"] }
 qaqh-subagent = { path = "../qaqh-subagent" }
 rmcp = { workspace = true, features = ["transport-io", "server"] }
 tempfile = "3"
 tiny_http = "0.12"
 rusqlite = { version = "0.41", features = ["bundled"] }
 qaqh-tools = { path = "../qaqh-tools", features = ["test-harness"] }
+qaqh-tool-fs = { path = "../qaqh-tool-fs", features = ["local-fs", "local-exec"] }
 
 [lints]
 workspace = true

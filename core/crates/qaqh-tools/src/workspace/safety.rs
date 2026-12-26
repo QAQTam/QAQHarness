@@ -41,22 +41,20 @@ impl SafetyPolicy {
                 .get("input")
                 .or_else(|| args.get("patch"))
                 .and_then(|v| v.as_str())
-            && let Ok(parsed) = crate::workspace::apply_patch_engine::parse_patch(patch)
         {
             let ws_norm = crate::workspace::permission::normalize_lexically(workspace_root);
-            for hunk in &parsed.hunks {
-                if let crate::workspace::apply_patch_engine::Hunk::DeleteFile { path } = hunk {
-                    let abs_path = if path.is_absolute() {
-                        PathBuf::from(path)
-                    } else {
-                        workspace_root.join(path)
-                    };
-                    let path_norm = crate::workspace::permission::normalize_lexically(&abs_path);
-                    if !path_norm.starts_with(&ws_norm) {
-                        return SafetyVerdict::Block(
-                            "Destructive operation outside workspace is blocked".into(),
-                        );
-                    }
+            for raw_path in crate::workspace::permission::patch_delete_paths(patch) {
+                let path = Path::new(&raw_path);
+                let abs_path = if path.is_absolute() {
+                    PathBuf::from(path)
+                } else {
+                    workspace_root.join(path)
+                };
+                let path_norm = crate::workspace::permission::normalize_lexically(&abs_path);
+                if !path_norm.starts_with(&ws_norm) {
+                    return SafetyVerdict::Block(
+                        "Destructive operation outside workspace is blocked".into(),
+                    );
                 }
             }
         }

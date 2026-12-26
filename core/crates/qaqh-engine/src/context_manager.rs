@@ -145,7 +145,7 @@ pub(crate) fn assemble_messages_with_resources(
     attachment_texts: &HashMap<String, String>,
 ) -> Vec<Message> {
 
-    qaqh_tools::workspace::read_image::reset_images(session_id);
+    qaqh_tool_fs::read_image::reset_images(session_id);
     let tools_by_id: HashMap<String, &qaqh_protocol::ToolCallView> = snapshot
         .tool_calls
         .iter()
@@ -175,7 +175,7 @@ pub(crate) fn assemble_messages_with_resources(
                         &image.mime_type,
                     ) {
                         Ok(data) => {
-                            qaqh_tools::workspace::read_image::register_image_ref(
+                            qaqh_tool_fs::read_image::register_image_ref(
                                 session_id,
                                 &image.mime_type,
                                 &image.hash.to_hex(),

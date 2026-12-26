@@ -365,7 +365,7 @@ mod tests {
             manager,
             crate::tool_job::ToolPolicySnapshot::workspace_write(dir.path()),
             owner.lifecycle(),
-            std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            std::sync::Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         );
         let registry = qaqh_tool_core::v2::NativeToolRegistry::build(Vec::new()).expect("registry");
         port.install_native_registry(registry);

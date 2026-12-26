@@ -87,7 +87,7 @@ fn eight_threads_concurrent_tool_ports_never_cross_contaminate() {
                 let owner = owners.get_or_create(&session_id);
                 let port = WorkspaceToolPort::new(
                     &session_id,
-                    qaqh_tools::workspace::registration::build_tool_manager(todo_host.clone()),
+                    crate::tool_registration::build_tool_manager(todo_host.clone()),
                     ToolPolicySnapshot::workspace_write(&ws),
                     owner.lifecycle(),
                     exec_sessions,

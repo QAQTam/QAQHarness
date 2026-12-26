@@ -14,6 +14,8 @@ members = [
     "crates/qaqh-tool-ptc",
     "crates/qaqh-tool-explore",
     "crates/qaqh-tool-web",
+    "crates/qaqh-tool-fs",
+    "crates/qaqh-tool-exec",
     "crates/qaqh-tools",
     "crates/qaqh-sandbox",
     "crates/qaqh-tool-core",

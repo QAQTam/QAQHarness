@@ -236,7 +236,7 @@ impl QaqhService {
 
     fn release_session_process_state(&self, session_id: &str) {
 
-        qaqh_tools::workspace::read_image::reset_images(session_id);
+        qaqh_tool_fs::read_image::reset_images(session_id);
     }
 
     pub fn unload_idle_sessions(&self, idle_secs: u64) -> Vec<String> {
@@ -288,7 +288,7 @@ impl QaqhService {
             });
             component_count += 1;
         }
-        let images = qaqh_tools::workspace::read_image::memory_stats();
+        let images = qaqh_tool_fs::read_image::memory_stats();
         monitor.update_component(crate::memwatch::ComponentMemory {
             name: "workspace.image_registry".into(),
             item_count: images.entry_count as u64,
@@ -767,15 +767,15 @@ fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
             }
         }
     }
-    qaqh_tools::process::exec::env_overlay::apply(&resolved);
+    qaqh_tool_exec::exec::env_overlay::apply(&resolved);
     true
 }
 
 #[cfg(feature = "local-exec")]
 fn apply_exec_resource_guard(config: &qaqh_config::Config) {
     let guard = config.exec.resource_guard.clone().sanitized();
-    qaqh_tools::process::exec_session::resource_guard::set_process_config(
-        qaqh_tools::process::exec_session::resource_guard::ResourceGuardConfig {
+    qaqh_tool_exec::exec_session::resource_guard::set_process_config(
+        qaqh_tool_exec::exec_session::resource_guard::ResourceGuardConfig {
             enabled: guard.enabled,
             memory_high_bytes: guard.memory_high_bytes,
             memory_max_bytes: guard.memory_max_bytes,
@@ -1034,7 +1034,7 @@ mod exec_env_overlay_tests {
             .insert("TOKEN".to_string(), "Bearer ${secret:demo_key}".to_string());
         assert!(apply_exec_env_overlay(&config), "apply must succeed");
         assert_eq!(
-            qaqh_tools::process::exec::env_overlay::snapshot(),
+            qaqh_tool_exec::exec::env_overlay::snapshot(),
             vec![("TOKEN".to_string(), "Bearer s3cret-value".to_string())]
         );
 
@@ -1045,11 +1045,11 @@ mod exec_env_overlay_tests {
             .insert("TOKEN".to_string(), "${secret:missing_key}".to_string());
         assert!(!apply_exec_env_overlay(&broken), "missing secret must fail");
         assert_eq!(
-            qaqh_tools::process::exec::env_overlay::snapshot(),
+            qaqh_tool_exec::exec::env_overlay::snapshot(),
             vec![("TOKEN".to_string(), "Bearer s3cret-value".to_string())]
         );
 
-        qaqh_tools::process::exec::env_overlay::apply(&std::collections::BTreeMap::new());
+        qaqh_tool_exec::exec::env_overlay::apply(&std::collections::BTreeMap::new());
         match previous {
             Some(value) => unsafe {
 

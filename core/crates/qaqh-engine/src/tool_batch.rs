@@ -840,7 +840,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(mgr)),
             ToolPolicySnapshot::workspace_write(dir.path()),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         port.install_native_registry(reg);
         let provider = qaqh_llm::ProviderConfig::chat(

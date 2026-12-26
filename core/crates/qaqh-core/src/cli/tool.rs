@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_tools::workspace::execution::AuditCausalSeed;
-use qaqh_tools::workspace::registration::build_tool_manager;
+use qaqh_engine::tool_registration::build_tool_manager;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_api::{
     CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,

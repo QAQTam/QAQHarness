@@ -291,7 +291,7 @@ async fn idle_unload_on_idle_lead_keeps_teammate_resident() {
         session_id: &str,
     ) -> std::sync::Arc<SessionLoop> {
         let owner = owners.get_or_create(session_id);
-        let manager = qaqh_tools::workspace::registration::build_tool_manager(
+        let manager = crate::tool_registration::build_tool_manager(
             std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
         );
         let port = std::sync::Arc::new(WorkspaceToolPort::new(
@@ -299,7 +299,7 @@ async fn idle_unload_on_idle_lead_keeps_teammate_resident() {
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            std::sync::Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         let provider = qaqh_llm::ProviderConfig::chat(
             "http://127.0.0.1:1",
@@ -443,7 +443,7 @@ fn assemble_loop_for_test(
     use crate::tool_job::{ToolPolicySnapshot, WorkspaceToolPort};
 
     let owner = owners.get_or_create(session_id);
-    let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+    let manager = crate::tool_registration::build_tool_manager(std::sync::Arc::new(
         qaqh_tools::workspace::todo::MemoryTodoHost::default(),
     ));
     let port = std::sync::Arc::new(WorkspaceToolPort::new(
@@ -451,7 +451,7 @@ fn assemble_loop_for_test(
         manager,
         ToolPolicySnapshot::workspace_write(dir.join("ws")),
         owner.lifecycle(),
-        std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     ));
     let provider = qaqh_llm::ProviderConfig::chat(
         base_url,
@@ -1345,7 +1345,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         .expect("tree registry");
 
     let owner_p = service.owners.get_or_create(&parent);
-    let manager_p = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+    let manager_p = crate::tool_registration::build_tool_manager(std::sync::Arc::new(
         qaqh_tools::workspace::todo::MemoryTodoHost::default(),
     ));
     let port_p = std::sync::Arc::new(crate::tool_job::WorkspaceToolPort::new(
@@ -1353,7 +1353,7 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         manager_p,
         crate::tool_job::ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
         owner_p.lifecycle(),
-        std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        std::sync::Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     ));
     let mut provider_p = qaqh_llm::ProviderConfig::chat(
         "http://127.0.0.1:1",

@@ -7,7 +7,7 @@ use qaqh_protocol::{PermissionGrantScope, TurnId};
 use qaqh_session::db as db_store;
 use qaqh_session::owner::OwnerDirectory;
 use qaqh_tool_core::PTC_TOOL_NAME;
-use qaqh_tools::workspace::registration::build_session_tool_surface;
+use crate::tool_registration::build_session_tool_surface;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool;
 use tokio::sync::watch;
@@ -195,7 +195,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         Arc::clone(&surface.manager),
         policy,
         owner.lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     ));
     port.install_native_registry(surface.registry);
 
@@ -344,7 +344,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         Arc::clone(&surface.manager),
         policy,
         owner.lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     ));
     port.install_native_registry(surface.registry);
 

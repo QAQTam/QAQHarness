@@ -155,7 +155,7 @@ mod live {
 
             let (argv, shell_label) = match request.shell.as_deref() {
                 None => default_shell_argv(),
-                Some(name) => qaqh_tools::process::exec::user_shell_argv(name)
+                Some(name) => qaqh_tool_exec::exec::user_shell_argv(name)
                     .ok_or_else(|| format!("qaqh-shell: unknown shell name: {name}"))?,
             };
             let cwd = resolve_cwd(request.cwd.as_deref())?;

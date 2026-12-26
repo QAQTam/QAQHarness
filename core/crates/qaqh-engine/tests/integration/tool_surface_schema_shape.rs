@@ -1,5 +1,5 @@
 
-use qaqh_tools::workspace::registration::build_tool_manager;
+use crate::tool_registration::build_tool_manager;
 
 struct NullSubagentHost;
 impl qaqh_subagent::SubagentHost for NullSubagentHost {
@@ -120,7 +120,7 @@ fn full_session_surface() -> Vec<qaqh_tool_core::ToolDef> {
             std::sync::Arc::new(qaqh_tool_core::v2::InMemoryBlobStore::default()),
         ),
     ));
-    let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+    let surface = crate::tool_registration::build_session_tool_surface(
         std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
         extras,
     );

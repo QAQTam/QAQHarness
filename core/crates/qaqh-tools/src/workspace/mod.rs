@@ -1,35 +1,21 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
-pub use crate::file::copy_range;
 pub use crate::permission::conflict;
-pub use crate::file::grep_tool;
-#[cfg(feature = "local-exec")]
-pub use crate::process::exec;
 
-pub use crate::file::apply_patch;
-pub use crate::file::apply_patch_engine;
 
-pub use crate::file::arg_estimate;
 pub mod authorization;
 pub mod compact_anchors;
-pub use crate::file::edit;
 pub mod execution;
 mod execution_audit;
-pub use crate::file::file_glob;
-pub use crate::file::file_mutate;
-pub use crate::file::file_query;
 
-pub use crate::file::file_shared;
-pub use crate::file::file_state;
 
-pub use crate::file::read_image;
-pub use crate::file::support::{json_err, json_err_string, json_ok};
 pub mod runtime;
 mod safety;
 pub mod skill;
 
 pub mod tool_api;
 
+pub use qaqh_tool_core::mutation_error::json_err_string;
 pub use qaqh_tool_core::v2 as tool_core_v2;
 pub mod v2;
 
@@ -40,8 +26,6 @@ pub mod todo;
 pub mod a2ui;
 
 pub use crate::permission::workspace;
-#[cfg(feature = "local-exec")]
-pub use crate::process::process_registry;
 
 pub mod registration;
 
@@ -51,11 +35,7 @@ pub use crate::permission::permission;
 
 pub mod audit;
 
-pub use crate::file::journal;
 
-#[cfg(feature = "local-exec")]
-#[cfg(feature = "local-exec")]
-pub use exec::{bootstrap as bootstrap_exec_shell, register_shell as register_exec_shell};
 pub use manager::ToolManager;
 
 pub use manager::catalog::project_tool_catalog;
@@ -253,6 +233,3 @@ pub fn parse_arg_or(args: &str, key: &str, default: &str) -> String {
 pub fn parse_opt(args: &str, key: &str) -> Option<String> {
     crate::arg::parse_arg(args, key)
 }
-
-#[cfg(test)]
-mod schema_spot_check;

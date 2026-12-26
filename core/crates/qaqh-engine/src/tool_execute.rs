@@ -168,7 +168,9 @@ impl WorkspaceToolPort {
         )
         .await;
         if widened_fs_worker {
-            qaqh_tools::file::sandbox_fs::evict_session(&session_id_for_evict);
+            qaqh_tool_fs::sandbox_fs::evict_session(&session_id_for_evict);
+            #[cfg(all(feature = "local-exec", windows))]
+            qaqh_tool_exec::exec_session::iso_pty_session::evict_session(&session_id_for_evict);
         }
         let exec_result = match exec_result {
             Some(result) => result,

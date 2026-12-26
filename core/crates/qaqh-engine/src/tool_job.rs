@@ -526,12 +526,12 @@ mod swap_workspace_root_tests {
         let owner = owners.get_or_create("SES-SWAP");
         WorkspaceToolPort::new(
             "SES-SWAP",
-            qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            crate::tool_registration::build_tool_manager(Arc::new(
                 qaqh_tools::workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(root),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         )
     }
 
@@ -593,7 +593,7 @@ mod frozen_surface_tests {
                 .expect("open owners db"),
         );
         let owner = owners.get_or_create("SES-FREEZE");
-        let manager = qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+        let manager = crate::tool_registration::build_tool_manager(Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = WorkspaceToolPort::new(
@@ -601,9 +601,9 @@ mod frozen_surface_tests {
             Arc::clone(&manager),
             ToolPolicySnapshot::workspace_write(dir.path().join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         );
-        let registry = qaqh_tools::workspace::registration::build_session_tool_surface(
+        let registry = crate::tool_registration::build_session_tool_surface(
             Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             Vec::new(),
         )
@@ -686,12 +686,12 @@ mod settlement_failure_tests {
 
         let port = WorkspaceToolPort::new(
             session_id,
-            qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            crate::tool_registration::build_tool_manager(Arc::new(
                 qaqh_tools::workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(&ws_root),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         );
         let cancel = qaqh_tools::workspace::tool_api::CancellationToken::new();
         let req = ToolRequest {

@@ -574,7 +574,7 @@ mod reload_runtime_tests {
             })
             .await
             .expect("create session");
-        let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+        let surface = crate::tool_registration::build_session_tool_surface(
             Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             Vec::new(),
         );
@@ -584,7 +584,7 @@ mod reload_runtime_tests {
             surface.manager,
             policy.clone(),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         port.install_native_registry(surface.registry);
         let mut spec = test_spec();

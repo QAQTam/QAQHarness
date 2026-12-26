@@ -1,6 +1,6 @@
 # ADR-0091 面向编译并行度的 Workspace 定向拆分（修正 ADR-0058 crate 数量上限）
 
-- **状态**: `已采纳（实施中：Phase 0 起）`
+- **状态**: `已采纳（Phase 0–2d 已落地于 refactor/workspace-build-split，待跨平台 CI 与合并 main）`
 - **决策日期**: 2026-12-26
 - **决策人**: 仓库所有者（2026-12-26 会话批准路线：先提交 clean → 写 ADR → 按 Phase 0 → Phase 1 → Phase 2 推进）
 - **关联**: 修订 [ADR-0058](0058-v4-14-crate-consolidation-qaqh-llm-and-types-demolition.md) 的 `<= 18` 活跃 crate 教条；遵守 [ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)（不动 `qaqh-protocol` 整包指纹）与 [ADR-0061](0061-locked-nightly-2026-12-02-and-selective-cranelift.md)
@@ -45,4 +45,17 @@
 
 ## 四、实施记录
 
-- _待各 Phase 完成后回填实测 `--timings` 与提交哈希。_
+- **Phase 0（`b1d09543`）**：删除 `qaqh-engine` 零引用的 `windows = "0.62"`；`qaqh-config/src/secrets.rs` DPAPI 切至 `windows-sys = "0.61"`（`secrets` 4/4 通过）；`official_web.rs` 迁入 `qaqh-engine` 斩断 `qaqh-tools -> qaqh-auth`；移除 `qaqh-gitx`（33+1 通过）与 `qaqh-subagent`（28/28 通过）对 `qaqh-tools` 的冗余 `[dev-dependencies]`。
+- **Phase 1（`91ce5607`）**：物理拆出 `qaqh-config-schema`（4,176L，零 `tokio`/`reqwest`/`regex`/`base64`/`windows`/`aws-lc`），`qaqh-config` 保留运行时（4,136L，无兼容 re-export）；跨 `core/`、`desktop/`、`tui/` 全量同步；`qaqh-config-schema` 38+9、`qaqh-config` 34+49、`tui --bins` 与 `HS-01` 全绿。
+- **Phase 2a（`ff981ceb`）**：拆出 `qaqh-tool-pty`（949L，0 内部依赖）与 `qaqh-tool-ptc`（2,537L，独占 `rquickjs` + 8 个 `oxc_*`，13/13 单测全绿）；`HS-01 gate-1` 上限按本 ADR 调至 `<= 24`。
+- **Phase 2b（`904e237b`）**：将 `normalize_lexically` / `resolve_workspace_path` / `mutation_error(_with_retryable)` / `WalkLimit` 沉入 `qaqh-tool-core`（移除 `qaqh-tools` 的 `path-clean`）；拆出 `qaqh-tool-explore`（1,620L，独占 7 个 `tree-sitter-*`，4/4 单测全绿），边界单测迁至 `qaqh-tools/tests/explore_boundary.rs`。
+- **Phase 2c（`7174a119`）**：拆出 `qaqh-tool-web`（903L，独占 `reqwest` + `html2text`，12/12 单测全绿），通过 `WebOutputSink` 交由 `qaqh-engine::tool_hosts` 注入原子写与 journal 记账；`qaqh-tools` 生产图零 `reqwest`/`html2text`/`aws-lc`。
+- **Phase 2d（本提交）**：将 `FileHashLookup`、`path_within_dir`、`resolve_mutation_path`、`json_err(_string)` 沉入 `qaqh-tool-core`；拆出 `qaqh-tool-fs`（12,589L，独占 `globset`/`grep-*`/`image`/`similar`，`v2` 7/7 全绿）与 `qaqh-tool-exec`（13,676L，依 `qaqh-tool-pty`，独占 `ulid`/Job Object，`v2` 7/7 全绿）；移除 `qaqh-tools` 零使用的 `ignore` 依赖（`qaqh-tools` 外部依赖 41 → 8，行数 48,160 → 14,911）；装配函数收敛至 `qaqh-engine::tool_registration`；14 个纯域/跨工具集成测试与 `schema_spot_check.rs`/`catalog_projection.rs` 按域归位。验证：`qaqh-tool-fs --lib` 2.36s、`qaqh-tool-exec --lib` 4.19s、`qaqh-tools --lib` 零警告、`qaqh-core --lib --bins` 27.92s、`qaqh-tool-pty`/`fs`/`exec`/`tools` 测试目标 `--no-run` 全绿，`HS-01`（`gate-1 = 24 <= 24`）全绿。
+- **未验范围（宪法第 13 条）**：
+  - `desktop/` 未在本机编译（`desktop/target` 为冷目录且本机 8 GiB RAM）；
+  - `qaqh-ffi` 未在本机编译（离线缺 `askama v0.16.1`）；
+  - `qaqh-engine` 集成测试（`catalog_projection`、`schema_spot_check` 等）未在本机跑通（离线缺 dev-dep `ascii v1.1.0`）；
+  - `qaqh-tool-fs`/`qaqh-tool-exec`/`qaqh-tool-pty` 迁入的集成测试已完成 `--no-run` 编译校验，未全量实跑；
+  - Linux / macOS 条件编译路径未验；
+  - `gh` 未登录 GitHub 且本机无 Git 凭据，故未 push 触发 GitHub Actions CI。
+  - 冷/增量全链路 `cargo build --timings` 对比待用户登录 GitHub 后由 CI 或本机空闲窗口补跑。

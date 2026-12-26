@@ -61,7 +61,7 @@ pub struct SessionApprovalStore {
 fn shell_key(hint: Option<&str>) -> &'static str {
     // 未指定 shell 时以执行层实际采用的缺省 shell 为准，而不是平台缺省值：
     // 否则同一条命令在“带 / 不带 shell 字段”时会落进两个授权桶。
-    let hint = hint.unwrap_or_else(|| qaqh_tools::process::exec::shell::default_shell_name());
+    let hint = hint.unwrap_or_else(|| qaqh_tool_exec::exec::shell::default_shell_name());
     match exec_shell_kind(Some(hint)) {
         qaqh_tools::workspace::permission::ExecShellKind::Posix => "posix",
         qaqh_tools::workspace::permission::ExecShellKind::PowerShell => "powershell",
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn grant_key_defaults_to_the_shell_the_exec_layer_actually_uses() {
-        let detected = qaqh_tools::process::exec::shell::default_shell_name();
+        let detected = qaqh_tool_exec::exec::shell::default_shell_name();
         let mut store = SessionApprovalStore::default();
         store.grant(
             "exec_command",

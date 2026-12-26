@@ -167,12 +167,12 @@ fn port_for(base: &Path, workspace_root: &Path) -> WorkspaceToolPort {
     let owner = owners.get_or_create(SESSION_ID);
     WorkspaceToolPort::new(
         SESSION_ID,
-        qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+        crate::tool_registration::build_tool_manager(Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         )),
         ToolPolicySnapshot::workspace_write(workspace_root.to_path_buf()),
         owner.lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     )
 }
 
@@ -570,12 +570,12 @@ impl ApprovalHarness {
         let owner = owners.get_or_create(SESSION_ID);
         let port = Arc::new(WorkspaceToolPort::new(
             SESSION_ID,
-            qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            crate::tool_registration::build_tool_manager(Arc::new(
                 qaqh_tools::workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(ws.clone()),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         port.set_trusted_store(Some(Arc::clone(&store)));
         let provider = qaqh_llm::ProviderConfig::chat(
@@ -1011,7 +1011,7 @@ fn recording_port(
         Arc::new(Mutex::new(mgr)),
         ToolPolicySnapshot::workspace_write(workspace_root.to_path_buf()),
         owners.get_or_create(SESSION_ID).lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     )
 }
 

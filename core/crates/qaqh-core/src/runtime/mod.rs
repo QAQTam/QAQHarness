@@ -201,7 +201,7 @@ impl CoreRuntime {
         #[cfg(all(windows, feature = "local-exec"))]
         {
             let _ = tokio::task::spawn_blocking(
-                qaqh_tools::process::exec_session::iso_pty_session::evict_all,
+                qaqh_tool_exec::exec_session::iso_pty_session::evict_all,
             )
             .await;
         }
