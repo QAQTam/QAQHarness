@@ -1,5 +1,5 @@
 
-use crate::tool_registration::build_tool_manager;
+use qaqh_engine::tool_registration::build_tool_manager;
 
 struct NullSubagentHost;
 impl qaqh_subagent::SubagentHost for NullSubagentHost {
@@ -120,7 +120,7 @@ fn full_session_surface() -> Vec<qaqh_tool_core::ToolDef> {
             std::sync::Arc::new(qaqh_tool_core::v2::InMemoryBlobStore::default()),
         ),
     ));
-    let surface = crate::tool_registration::build_session_tool_surface(
+    let surface = qaqh_engine::tool_registration::build_session_tool_surface(
         std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
         extras,
     );
@@ -343,5 +343,60 @@ fn schema_descriptions_are_clean_and_telegraphic() {
         "schema cleanliness violations ({}):\n  - {}",
         violations.len(),
         violations.join("\n  - ")
+    );
+}
+
+#[tokio::test]
+async fn tool_search_returns_schema_without_promoting_surface() {
+    use std::sync::Arc;
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+    use qaqh_tool_core::v2::{ErasedAsyncTool, ToolArtifact, ToolCallContext};
+    use qaqh_tools::workspace::todo::MemoryTodoHost;
+    use qaqh_tools::workspace::v2::ToolSearchToolV2;
+
+    let manager = build_tool_manager(Arc::new(MemoryTodoHost::default()));
+    manager
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .apply_standard_direct();
+    let ctx = Arc::new(ToolCallContext {
+        call_id: "c1".to_owned(),
+        session_id: "s1".to_owned(),
+        workspace_root: std::env::temp_dir(),
+        permission_level: qaqh_tool_core::permission::PermissionLevel::WorkspaceWrite,
+        sandbox: SandboxMode::Main,
+        sandbox_spec: SandboxSpec::workspace_write(std::env::temp_dir()),
+        exec_default_shell: None,
+        exec_max_output_chars: None,
+        timeout: std::time::Duration::from_secs(5),
+        cancellation: CancellationToken::new(),
+        exec_progress: None,
+        exec_host: None,
+        official_web: None,
+        source: ToolCallSource::Model,
+    });
+    let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
+        manager: Arc::downgrade(&manager),
+    });
+    let artifact = tool
+        .run(ctx, &serde_json::json!({ "query": "image" }))
+        .expect("decode ok")
+        .await
+        .expect("run ok");
+    let ToolArtifact::ControlAck { tool: name, message } = artifact else {
+        panic!("tool_search must produce ControlAck");
+    };
+    assert_eq!(name, "tool_search");
+    assert!(message.contains("read_image"));
+    assert!(message.contains("parameters"));
+    assert!(message.contains("tool_call"));
+    assert!(
+        !manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .filtered_defs()
+            .iter()
+            .any(|d| d.function.name == "read_image"),
+        "Route B keeps deferred tools out of direct defs"
     );
 }

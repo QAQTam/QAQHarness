@@ -530,36 +530,4 @@ mod tests {
         assert_eq!(items[1].status, qaqh_protocol::TodoStatus::InProgress);
         assert_eq!(items[0].title, "alpha");
     }
-
-    #[tokio::test]
-    async fn tool_search_returns_schema_without_promoting_surface() {
-        let manager = crate::workspace::registration::build_tool_manager(Arc::new(
-            crate::workspace::todo::MemoryTodoHost::default(),
-        ));
-        manager.lock().unwrap().apply_standard_direct();
-        let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
-            manager: Arc::downgrade(&manager),
-        });
-        let artifact = tool
-            .run(ctx(), &serde_json::json!({ "query": "image" }))
-            .expect("decode ok")
-            .await
-            .expect("run ok");
-        let ToolArtifact::ControlAck { tool: name, message } = artifact else {
-            panic!("tool_search must produce ControlAck");
-        };
-        assert_eq!(name, "tool_search");
-        assert!(message.contains("read_image"));
-        assert!(message.contains("parameters"));
-        assert!(message.contains("tool_call"));
-        assert!(
-            !manager
-                .lock()
-                .unwrap()
-                .filtered_defs()
-                .iter()
-                .any(|d| d.function.name == "read_image"),
-            "Route B keeps deferred tools out of direct defs"
-        );
-    }
 }
