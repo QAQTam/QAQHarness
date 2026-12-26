@@ -7,7 +7,6 @@ description = "QAQ-Harness tool domain: permission engine + workspace facade + f
 
 [dependencies]
 # 契约面（tool-core / types / protocol）与域内既有单源 crate。
-qaqh-auth = { path = "../qaqh-auth" }
 qaqh-protocol = { path = "../qaqh-protocol" }
 qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
 qaqh-skills = { path = "../qaqh-skills" }

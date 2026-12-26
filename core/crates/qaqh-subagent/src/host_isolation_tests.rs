@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use qaqh_config::policy::PermissionLevel;
 use qaqh_protocol::GoalStatus;
-use qaqh_tool_core::tool_api::{SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource};
-use qaqh_tools::workspace::tool_api::CancellationToken;
-use qaqh_tools::workspace::PermissionLevel;
+use qaqh_tool_core::tool_api::{
+    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+};
 
 use crate::goal::{CreateGoalArgs, CreateGoalTool, GoalHost, GoalView};
 use crate::host::{

@@ -47,7 +47,6 @@ pub use crate::process::process_registry;
 pub mod registration;
 
 pub mod manager;
-pub mod official_web;
 
 pub use crate::permission::permission;
 

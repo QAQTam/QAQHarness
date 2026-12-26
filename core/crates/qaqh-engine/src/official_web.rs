@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::workspace::tool_api::{OfficialHit, OfficialPage, OfficialWebBackend, OfficialWebTools};
+use qaqh_tool_core::tool_api::{OfficialHit, OfficialPage, OfficialWebBackend, OfficialWebTools};
 use qaqh_config::provider::{CredentialSource, EndpointCompat};
 
 pub fn official_web_enabled(credential: CredentialSource, compat: &EndpointCompat) -> bool {

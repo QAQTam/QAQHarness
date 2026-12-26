@@ -12,7 +12,6 @@ runtime = [
     "dep:reqwest",
     "dep:regex",
     "dep:base64",
-    "dep:windows",
     "dep:log",
 ]
 
@@ -37,8 +36,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json"], opt
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Foundation"], optional = true }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading"] }
 
 [dev-dependencies]
 serde_json = "1"

@@ -4288,7 +4288,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
- "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -4365,7 +4364,6 @@ dependencies = [
  "tiny_http",
  "tokio",
  "ulid",
- "windows",
 ]
 
 [[package]]
@@ -4393,9 +4391,9 @@ name = "qaqh-gitx"
 version = "27.6.0"
 dependencies = [
  "log",
+ "qaqh-config",
  "qaqh-protocol",
  "qaqh-tool-core",
- "qaqh-tools",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4522,7 +4520,6 @@ dependencies = [
  "qaqh-config",
  "qaqh-protocol",
  "qaqh-tool-core",
- "qaqh-tools",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4571,7 +4568,6 @@ dependencies = [
  "oxc_transformer",
  "path-clean",
  "portable-pty",
- "qaqh-auth",
  "qaqh-config",
  "qaqh-protocol",
  "qaqh-sandbox",
