@@ -350,7 +350,8 @@ fn schema_descriptions_are_clean_and_telegraphic() {
 async fn tool_search_returns_schema_without_promoting_surface() {
     use std::sync::Arc;
     use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
-    use qaqh_tool_core::v2::{ErasedAsyncTool, ToolArtifact, ToolCallContext};
+    use qaqh_tool_core::v2::{ErasedAsyncTool, ToolArtifact};
+    use qaqh_tool_core::ToolCallContext;
     use qaqh_tools::workspace::todo::MemoryTodoHost;
     use qaqh_tools::workspace::v2::ToolSearchToolV2;
 
