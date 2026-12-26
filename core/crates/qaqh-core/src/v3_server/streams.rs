@@ -466,7 +466,7 @@ async fn receive_upload<S: AsyncRead + Unpin>(
         return false;
     }
     let Ok((bytes, actual)) = tokio::task::spawn_blocking(move || {
-        let digest: [u8; 32] = qaqh_config::sha256_bytes(&bytes);
+        let digest: [u8; 32] = qaqh_config_schema::sha256_bytes(&bytes);
         (bytes, digest)
     })
     .await

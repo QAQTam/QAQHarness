@@ -362,8 +362,8 @@ struct DiffRow {
 }
 
 fn path_within_root_strict(path: &Path, root: &Path) -> bool {
-    let p = qaqh_config::platform::normalized_path_text(path);
-    let r = qaqh_config::platform::normalized_path_text(root);
+    let p = qaqh_config_schema::platform::normalized_path_text(path);
+    let r = qaqh_config_schema::platform::normalized_path_text(root);
     if p == r {
         return true;
     }

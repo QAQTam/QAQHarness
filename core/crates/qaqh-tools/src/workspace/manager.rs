@@ -38,7 +38,7 @@ pub struct ToolManager {
     allowed: Option<Vec<String>>,
     global_allowed: Option<Vec<String>>,
 
-    file_runtime: std::sync::Arc<crate::file::FileRuntime>,
+    file_hash_lookup: std::sync::Arc<dyn qaqh_tool_core::path_util::FileHashLookup>,
 
     native_registry: Option<qaqh_tool_core::v2::NativeToolRegistry>,
 }
@@ -62,17 +62,22 @@ impl ToolManager {
             builtins: BTreeMap::new(),
             allowed: None,
             global_allowed: None,
-            file_runtime: std::sync::Arc::new(crate::file::FileRuntime::default()),
+            file_hash_lookup: std::sync::Arc::new(qaqh_tool_core::path_util::NoopFileHashLookup),
             native_registry: None,
         }
     }
 
-    pub fn set_file_runtime(&mut self, files: std::sync::Arc<crate::file::FileRuntime>) {
-        self.file_runtime = files;
+    pub fn set_file_hash_lookup(
+        &mut self,
+        lookup: std::sync::Arc<dyn qaqh_tool_core::path_util::FileHashLookup>,
+    ) {
+        self.file_hash_lookup = lookup;
     }
 
-    pub fn file_runtime(&self) -> &std::sync::Arc<crate::file::FileRuntime> {
-        &self.file_runtime
+    pub fn file_hash_lookup(
+        &self,
+    ) -> &std::sync::Arc<dyn qaqh_tool_core::path_util::FileHashLookup> {
+        &self.file_hash_lookup
     }
 
     pub fn set_allowed(&mut self, allowed_tools: Vec<String>) {
@@ -191,6 +196,10 @@ impl ToolManager {
 
     pub fn lookup(&self, name: &str) -> Option<&ToolDescriptor> {
         self.builtins.get(name).map(|tool| &tool.descriptor)
+    }
+
+    pub fn descriptors(&self) -> impl Iterator<Item = &ToolDescriptor> {
+        self.builtins.values().map(|tool| &tool.descriptor)
     }
 
     pub fn category_of(&self, name: &str) -> Option<crate::workspace::permission::ToolCategory> {

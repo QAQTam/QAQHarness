@@ -11,7 +11,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Client, on_receive_notification, on_receive_request};
-use qaqh_config::ConfigStore;
+use qaqh_config_schema::ConfigStore;
 use qaqh_protocol::{
     AcpAgentDraft, AcpAgentView, AcpProbeResultView, AcpSessionOptionsView, AssistantBlockKind,
     BlockId, InteractionId, MemberBackend, SessionId, SessionEvent, SessionSnapshot, TurnId,
@@ -78,7 +78,7 @@ struct AgentConnection {
 
 impl AgentConnection {
     async fn start(
-        spec: qaqh_config::AcpAgentConfig,
+        spec: qaqh_config_schema::AcpAgentConfig,
         resolved: std::path::PathBuf,
         manager: Arc<AcpClientManager>,
         agent_id: String,
@@ -137,7 +137,7 @@ impl AgentConnection {
 #[derive(Default)]
 pub(crate) struct AcpClientManager {
     store: Option<ConfigStore>,
-    config: Mutex<qaqh_config::AcpConfig>,
+    config: Mutex<qaqh_config_schema::AcpConfig>,
     probes: Mutex<BTreeMap<String, Result<AcpProbeResultView, String>>>,
     connections: Mutex<HashMap<String, AgentConnection>>,
     pending_permissions: PendingPermissions,
@@ -195,13 +195,13 @@ impl AcpClientManager {
     pub(crate) fn reload_from_config(&mut self) -> Result<(), String> {
         let config = match &self.store {
             Some(store) => registry::load_from_store(store)?,
-            None => qaqh_config::AcpConfig::default(),
+            None => qaqh_config_schema::AcpConfig::default(),
         };
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         Ok(())
     }
 
-    fn config_snapshot(&self) -> qaqh_config::AcpConfig {
+    fn config_snapshot(&self) -> qaqh_config_schema::AcpConfig {
         self.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -223,7 +223,7 @@ impl AcpClientManager {
                     self.config_snapshot()
                 }
             },
-            None => qaqh_config::AcpConfig::default(),
+            None => qaqh_config_schema::AcpConfig::default(),
         };
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         let known: Vec<String> = self
@@ -244,7 +244,7 @@ impl AcpClientManager {
         };
         let env: BTreeMap<String, String> = draft.env.into_iter().collect();
         let preset = draft.id == "agy";
-        let agent = qaqh_config::AcpAgentConfig {
+        let agent = qaqh_config_schema::AcpAgentConfig {
             id: draft.id.clone(),
             display_name: draft.display_name,
             command: draft.command,
@@ -253,7 +253,7 @@ impl AcpClientManager {
             enabled: draft.enabled,
             preset,
         };
-        let config = qaqh_config::acp::upsert_acp_agent(store, agent, None)?;
+        let config = qaqh_config_schema::acp::upsert_acp_agent(store, agent, None)?;
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         self.close_agent_connection(&draft.id);
         self.probes
@@ -267,7 +267,7 @@ impl AcpClientManager {
         let Some(store) = &self.store else {
             return Err("ACP 配置存储不可用".to_string());
         };
-        let config = qaqh_config::acp::delete_acp_agent(store, agent_id)?;
+        let config = qaqh_config_schema::acp::delete_acp_agent(store, agent_id)?;
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
         self.close_agent_connection(agent_id);
         self.probes
@@ -290,12 +290,12 @@ impl AcpClientManager {
         }
     }
 
-    fn agent_config(&self, agent_id: &str) -> Result<qaqh_config::AcpAgentConfig, String> {
+    fn agent_config(&self, agent_id: &str) -> Result<qaqh_config_schema::AcpAgentConfig, String> {
         let config = self.config_snapshot();
         if agent_id == "agy" {
             return Ok(config
                 .preset_override
-                .unwrap_or_else(qaqh_config::AcpAgentConfig::preset_agy));
+                .unwrap_or_else(qaqh_config_schema::AcpAgentConfig::preset_agy));
         }
         config
             .agents
@@ -338,7 +338,7 @@ impl AcpClientManager {
     async fn run_initialize_probe(
         &self,
         agent_id: &str,
-        agent: &qaqh_config::AcpAgentConfig,
+        agent: &qaqh_config_schema::AcpAgentConfig,
         resolved: std::path::PathBuf,
     ) -> Result<AcpProbeResultView, String> {
         let config = AcpAgentConfig::new(resolved).args(agent.args.clone());

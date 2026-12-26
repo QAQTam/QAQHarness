@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use qaqh_config::config::{Config, interpolate_secret_placeholders, secret_placeholder_names};
 use qaqh_config::secrets::SecretStore;
-use qaqh_config::persistent::ConfigStore;
+use qaqh_config_schema::persistent::ConfigStore;
 
 fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("qaqh-mcp-secrets-{tag}-{}", std::process::id()));
@@ -17,7 +17,7 @@ fn store_at(dir: &Path) -> SecretStore {
     SecretStore::new(dir.join("secrets.toml"))
 }
 
-fn load_config(dir: &Path) -> qaqh_config::ConfigResult<Config> {
+fn load_config(dir: &Path) -> qaqh_config_schema::ConfigResult<Config> {
     let store = ConfigStore::new(dir.join("config.toml"));
     let secrets = store_at(dir);
     Config::load_from_paths_with(store, secrets)

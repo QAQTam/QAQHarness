@@ -105,8 +105,8 @@ impl SessionLoop {
         spawn_task(async move {
             hooks
                 .observe(
-                    qaqh_config::hooks::HookEventName::SessionStart,
-                    qaqh_config::hooks::HookPayload::Sparse {
+                    qaqh_config_schema::hooks::HookEventName::SessionStart,
+                    qaqh_config_schema::hooks::HookPayload::Sparse {
                         source: Some("startup".to_string()),
                         reason: None,
                         trigger: None,
@@ -163,7 +163,7 @@ impl SessionLoop {
     pub fn tool_catalog(
         &self,
         mode: ToolMode,
-        capabilities: &qaqh_config::provider::ModelCapabilities,
+        capabilities: &qaqh_config_schema::provider::ModelCapabilities,
     ) -> qaqh_protocol::ToolCatalog {
         self.port.tool_catalog(mode, capabilities)
     }
@@ -455,8 +455,8 @@ impl SessionLoop {
             let cwd = self.current_cwd().to_string_lossy().to_string();
             hooks
                 .observe(
-                    qaqh_config::hooks::HookEventName::SessionEnd,
-                    qaqh_config::hooks::HookPayload::Sparse {
+                    qaqh_config_schema::hooks::HookEventName::SessionEnd,
+                    qaqh_config_schema::hooks::HookPayload::Sparse {
                         source: None,
                         reason: Some("shutdown".to_string()),
                         trigger: None,
@@ -519,8 +519,8 @@ mod reload_runtime_tests {
                 "m",
                 None,
                 None,
-                qaqh_config::provider::ThinkingParamMode::OpenAi,
-                qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+                qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+                qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
                 false,
                 None,
             ),
@@ -574,7 +574,7 @@ mod reload_runtime_tests {
             })
             .await
             .expect("create session");
-        let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+        let surface = crate::tool_registration::build_session_tool_surface(
             Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             Vec::new(),
         );
@@ -584,7 +584,7 @@ mod reload_runtime_tests {
             surface.manager,
             policy.clone(),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         port.install_native_registry(surface.registry);
         let mut spec = test_spec();

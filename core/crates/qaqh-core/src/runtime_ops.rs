@@ -60,7 +60,7 @@ pub(crate) fn init_file_logging() {
         }
     }
 
-    let data_dir = match qaqh_config::platform::ensure_data_root() {
+    let data_dir = match qaqh_config_schema::platform::ensure_data_root() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("qaqh: failed to prepare data directory for logging: {error}");

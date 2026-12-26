@@ -56,7 +56,7 @@ pub struct SecretStore {
 impl SecretStore {
 
     pub fn default_location() -> Self {
-        Self::new(crate::platform::config_path().with_file_name("secrets.toml"))
+        Self::new(qaqh_config_schema::platform::config_path().with_file_name("secrets.toml"))
     }
 
     pub fn new(path: PathBuf) -> Self {
@@ -411,31 +411,41 @@ pub fn unprotect(cipher: &str) -> Result<Vec<u8>, String> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn encrypt(plain: &[u8]) -> Result<String, String> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-
-    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
 
     let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: plain.len() as u32,
+        cbData: u32::try_from(plain.len()).map_err(|_| "secret exceeds u32::MAX bytes".to_string())?,
         pbData: plain.as_ptr() as *mut u8,
     };
-    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
 
+    // SAFETY: `in_blob` points to `plain` for the duration of the call; `out_blob` is
+    // allocated by DPAPI on success and released immediately via `LocalFree`.
     unsafe {
-        CryptProtectData(
+        let ok = CryptProtectData(
             &in_blob,
-            windows::core::PCWSTR::null(),
-            None,
-            None,
-            None,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut out_blob,
-        )
-        .map_err(|e| format!("CryptProtectData failed: {e}"))?;
+        );
+        if ok == 0 {
+            return Err(format!(
+                "CryptProtectData failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
         let bytes = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
-        let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut _)));
+        let _ = LocalFree(out_blob.pbData as *mut core::ffi::c_void);
         Ok(format!("dpapi:{}", STANDARD.encode(&bytes)))
     }
 }
@@ -443,9 +453,9 @@ fn encrypt(plain: &[u8]) -> Result<String, String> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn decrypt(raw: &str) -> Result<String, String> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
 
     let b64 = raw
         .strip_prefix("dpapi:")
@@ -454,16 +464,34 @@ fn decrypt(raw: &str) -> Result<String, String> {
         .decode(b64)
         .map_err(|e| format!("secret base64 解码失败: {e}"))?;
     let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: blob.len() as u32,
+        cbData: u32::try_from(blob.len()).map_err(|_| "secret exceeds u32::MAX bytes".to_string())?,
         pbData: blob.as_ptr() as *mut u8,
     };
-    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
 
+    // SAFETY: `in_blob` points to `blob` for the duration of the call; `out_blob` is
+    // allocated by DPAPI on success and released immediately via `LocalFree`.
     unsafe {
-        CryptUnprotectData(&in_blob, None, None, None, None, 0, &mut out_blob)
-            .map_err(|e| format!("CryptUnprotectData failed: {e}"))?;
+        let ok = CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            0,
+            &mut out_blob,
+        );
+        if ok == 0 {
+            return Err(format!(
+                "CryptUnprotectData failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
         let bytes = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
-        let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut _)));
+        let _ = LocalFree(out_blob.pbData as *mut core::ffi::c_void);
         String::from_utf8(bytes).map_err(|_| "decrypted secret is not utf-8".to_string())
     }
 }

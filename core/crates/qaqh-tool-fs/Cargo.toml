@@ -1,0 +1,43 @@
+[package]
+name = "qaqh-tool-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness filesystem/search/patch/image tools isolating grep-*, globset, image, and similar"
+
+[dependencies]
+qaqh-config-schema = { path = "../qaqh-config-schema" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+base64 = { workspace = true }
+globset = "0.4.20"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4.33"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+log = "0.4"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = { version = "3.1", features = ["text"] }
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["rt"] }
+
+[[bin]]
+name = "qaqh-fs-sandbox-exec"
+path = "../qaqh-sandbox/src/bin/qaqh-sandbox-exec.rs"
+required-features = ["local-exec"]
+
+[features]
+default = ["local-fs", "local-exec"]
+local-fs = []
+local-exec = ["dep:qaqh-sandbox"]
+
+[dev-dependencies]
+qaqh-sandbox = { path = "../qaqh-sandbox" }
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

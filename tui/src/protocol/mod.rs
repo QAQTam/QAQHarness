@@ -20,7 +20,7 @@ pub use qaqh_protocol::*;
 // `profile::dto` 是 `qaqh-config` 里唯一不被 `runtime` feature 门控的 DTO 模块：
 // `default-features = false` 仍能拿到读模型（`ConfigDto`）与写模型
 // （`ConfigPatch`/`ExecPatch`），而 tokio/reqwest/磁盘加载一概不进来。
-pub use qaqh_config::profile::{ConfigDto, ConfigPatch, ExecPatch};
+pub use qaqh_config_schema::profile::{ConfigDto, ConfigPatch, ExecPatch};
 
 #[cfg(test)]
 mod tests {

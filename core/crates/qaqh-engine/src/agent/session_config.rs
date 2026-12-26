@@ -14,15 +14,15 @@ pub fn session_effective_config(
         .ok_or_else(|| format!("session {session_id} not found"))?;
     let selection = row
         .model_selection
-        .map(|selection| qaqh_config::provider::ModelSelection {
+        .map(|selection| qaqh_config_schema::provider::ModelSelection {
             provider_id: selection.provider_id,
             model_id: selection.model_id,
-            options: qaqh_config::provider::ModelSelectionOptions {
+            options: qaqh_config_schema::provider::ModelSelectionOptions {
                 max_output_tokens: selection.options.max_output_tokens,
                 reasoning_effort: selection.options.reasoning_effort,
                 native_web_search: selection.options.native_web_search,
                 provider_routing: selection.options.provider_routing.map(|r| {
-                    qaqh_config::provider::OpenRouterProviderRouting {
+                    qaqh_config_schema::provider::OpenRouterProviderRouting {
                         only: r.only,
                         allow_fallbacks: r.allow_fallbacks,
                         order: r.order,
@@ -34,7 +34,7 @@ pub fn session_effective_config(
         })
         .or_else(|| config.default_model_selection.clone())
         .ok_or_else(|| format!("session {session_id} requires a provider and model selection"))?;
-    let effective = qaqh_config::profile::resolve_model_selection(&config.profiles_catalog, &selection)
+    let effective = qaqh_config_schema::profile::resolve_model_selection(&config.profiles_catalog, &selection)
         .map_err(|error| format!("session {session_id} model selection: {error}"))?;
     config.provider_id = effective.provider_id.clone();
     config.provider_name = effective.provider_id.clone();
@@ -51,7 +51,7 @@ pub fn session_effective_config(
     config.model_reasoning_levels = effective.reasoning_levels;
     config.model_native_web_search = effective.native_web_search;
     config.openrouter_routing = effective.provider_routing;
-    config.api_key = if effective.credential == qaqh_config::provider::CredentialSource::ApiKey {
+    config.api_key = if effective.credential == qaqh_config_schema::provider::CredentialSource::ApiKey {
         qaqh_config::secrets::SecretStore::default_location()
             .load_provider_key(&effective.provider_id)
             .ok_or_else(|| format!("provider {} credential unavailable", effective.provider_id))?

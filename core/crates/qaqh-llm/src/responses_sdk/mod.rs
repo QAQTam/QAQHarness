@@ -31,7 +31,7 @@ use crate::model::Message;
 use crate::stream::StreamEvent as SdkEvent;
 
 use crate::usage;
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 use qaqh_tool_core::ToolDef;
 
 use super::sdk_common::{
@@ -268,7 +268,7 @@ fn build_adapter(
     );
     spec.profile = ProfileSelector::Custom(responses_profile());
     let mut transport = TransportConfig::default();
-    transport.user_agent = HeaderValue::from_static(qaqh_config::platform::QAQH_USER_AGENT);
+    transport.user_agent = HeaderValue::from_static(qaqh_config_schema::platform::QAQH_USER_AGENT);
     let hub = Arc::new(RetryHub::new(policy.max_retries));
     transport.audit_sink = Some(hub.clone());
     transport.audit_config = crate::AuditConfig {

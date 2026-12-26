@@ -1,7 +1,7 @@
 //! 设置开关同帧乐观投影：补丁先落到 `DaemonStore::config`，权威 `FullDocument` 到达覆盖，
 //! 写失败时按需重取权威配置回滚（仅在确有乐观投影时触发，避免 LoadFull 自身失败造成重取环）。
 
-use qaqh_config::profile::{ConfigDto, ConfigPatch};
+use qaqh_config_schema::profile::{ConfigDto, ConfigPatch};
 
 use crate::daemon::DaemonStore;
 
@@ -72,7 +72,7 @@ pub(crate) fn apply(config: &mut ConfigDto, patch: &ConfigPatch) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qaqh_config::profile::{GoalsPatch, McpPatch, SandboxPatch};
+    use qaqh_config_schema::profile::{GoalsPatch, McpPatch, SandboxPatch};
 
     #[test]
     fn apply_projects_scalar_and_nested_switch_patches() {

@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use qaqh_config::profile::ProfilesDocument;
+use qaqh_config_schema::profile::ProfilesDocument;
 use qaqh_protocol::{
     BlockKind, BlockView, SessionSummary, TurnId, TurnSummary, UsageInfo,
 };

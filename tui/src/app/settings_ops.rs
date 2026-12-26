@@ -438,7 +438,7 @@ impl App {
         context_window: u32,
         max_output_tokens: u32,
     ) {
-        let model = qaqh_config::profile::ModelDef {
+        let model = qaqh_config_schema::profile::ModelDef {
             enabled: true,
             display_name: Some(model_id.clone()),
             context_window,

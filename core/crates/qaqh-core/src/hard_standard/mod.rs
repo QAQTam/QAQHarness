@@ -37,7 +37,7 @@ pub(crate) type Events = SessionEventsStream<BiStream>;
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) struct EnvGuard {
-    _pin: qaqh_config::platform::DataRootOverride,
+    _pin: qaqh_config_schema::platform::DataRootOverride,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -52,7 +52,7 @@ impl EnvGuard {
 
     fn install(data_dir: &Path) -> Self {
         let lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let pin = qaqh_config::platform::push_data_root(data_dir).expect("pin data root");
+        let pin = qaqh_config_schema::platform::push_data_root(data_dir).expect("pin data root");
         Self { _pin: pin, _lock: lock }
     }
 }
@@ -254,8 +254,8 @@ pub(crate) async fn seed_chat_provider(service: &QaqhService, base_url: &str) {
                 &ProviderUpsertDto {
                     name: "Hard Standard Provider".to_string(),
                     base_url: base_url.to_string(),
-                    wire: qaqh_config::provider::Wire::Chat,
-                    credential: qaqh_config::provider::CredentialSource::ApiKey,
+                    wire: qaqh_config_schema::provider::Wire::Chat,
+                    credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                     api_key: SecretWrite::Set("sk-hard-standard".to_string()),
                     headers: Default::default(),
                     compat: None,
@@ -275,7 +275,7 @@ pub(crate) async fn seed_chat_provider(service: &QaqhService, base_url: &str) {
                 "hs-provider",
                 "hs-model",
                 Some(revision),
-                qaqh_config::profile::ModelDef::default(),
+                qaqh_config_schema::profile::ModelDef::default(),
             )
             .await
             .expect("provider_model_upsert");
@@ -288,7 +288,7 @@ pub(crate) async fn seed_chat_provider(service: &QaqhService, base_url: &str) {
         service
             .set_default_model_selection(
                 Some(revision),
-                qaqh_config::profile::ModelSelection {
+                qaqh_config_schema::profile::ModelSelection {
                     provider_id: "hs-provider".into(),
                     model_id: "hs-model".into(),
                     options: Default::default(),

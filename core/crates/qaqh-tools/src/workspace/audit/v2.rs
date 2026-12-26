@@ -403,7 +403,7 @@ fn record_hash(record: &Record) -> Result<String, AuditError> {
     let mut canonical = record.clone();
     canonical.hash.clear();
     let json = serde_json::to_string(&canonical)?;
-    let digest = qaqh_config::sha256_parts(&[
+    let digest = qaqh_config_schema::sha256_parts(&[
         record.prev_hash.as_bytes(),
         b"\n",
         json.as_bytes(),
@@ -1265,7 +1265,7 @@ fn raw_args_plaintext_never_reach_the_ledger() {
     let root = dir.path();
     let secret_args = serde_json::json!({ "cmd": "echo sk-secret-token-42" });
     let canonical = serde_json::to_string(&secret_args).expect("serialize args");
-    let hash = format!("sha256:{}", qaqh_config::sha256_hex(canonical.as_bytes()));
+    let hash = format!("sha256:{}", qaqh_config_schema::sha256_hex(canonical.as_bytes()));
     append_event(
         root,
         Event {

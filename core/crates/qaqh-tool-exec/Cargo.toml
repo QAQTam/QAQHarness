@@ -1,0 +1,51 @@
+[package]
+name = "qaqh-tool-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness command/exec-session/process-registry tools isolating qaqh-tool-pty, ulid, and Job Object guards"
+
+[dependencies]
+qaqh-config-schema = { path = "../qaqh-config-schema" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-sandbox = { path = "../qaqh-sandbox", optional = true }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-tool-pty = { path = "../qaqh-tool-pty", optional = true }
+base64 = { workspace = true }
+log = "0.4"
+regex = "1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["rt"] }
+ulid = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "qaqh-tools-sandbox-exec"
+path = "../qaqh-sandbox/src/bin/qaqh-sandbox-exec.rs"
+required-features = ["local-exec"]
+
+[features]
+default = ["local-exec"]
+local-exec = ["dep:qaqh-sandbox", "dep:qaqh-tool-pty", "dep:ulid"]
+
+[dev-dependencies]
+qaqh-sandbox = { path = "../qaqh-sandbox" }
+qaqh-tool-pty = { path = "../qaqh-tool-pty" }
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

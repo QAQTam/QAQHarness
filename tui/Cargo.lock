@@ -1541,7 +1541,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-config"
+name = "qaqh-config-schema"
 version = "27.6.0"
 dependencies = [
  "chrono",
@@ -1596,7 +1596,7 @@ dependencies = [
  "log",
  "pulldown-cmark",
  "qaqh-client",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-protocol",
  "qrcode",
  "ratatui",

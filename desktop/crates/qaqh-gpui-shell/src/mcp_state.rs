@@ -9,7 +9,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::input::InputState;
 use gpui_kit::AppContext as _;
 use gpui_kit::{Entity, Window};
-use qaqh_config::profile::{ConfigPatch, McpPatch};
+use qaqh_config_schema::profile::{ConfigPatch, McpPatch};
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
     InstalledPluginView, MarketplaceRequest, MarketplaceResponse, MarketplaceSourceView,

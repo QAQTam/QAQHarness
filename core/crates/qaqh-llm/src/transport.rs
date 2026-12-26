@@ -58,7 +58,7 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
 
-    pub fn from_spec(spec: Option<&qaqh_config::provider::RetrySpec>) -> Self {
+    pub fn from_spec(spec: Option<&qaqh_config_schema::provider::RetrySpec>) -> Self {
         let mut policy = Self::default();
         if let Some(spec) = spec {
             if spec.max_retries > 0 {
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn from_spec_caps_max_retries() {
-        let spec = qaqh_config::provider::RetrySpec {
+        let spec = qaqh_config_schema::provider::RetrySpec {
             max_retries: 9999,
             ..Default::default()
         };

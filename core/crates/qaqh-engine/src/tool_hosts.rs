@@ -6,8 +6,61 @@ use crate::service::QaqhService;
 #[cfg(feature = "mcp")]
 fn artifact_blob_store() -> Arc<qaqh_tool_core::v2::DiskArtifactBlobStore> {
     Arc::new(qaqh_tool_core::v2::DiskArtifactBlobStore::new(
-        qaqh_config::platform::data_dir().join("artifacts"),
+        qaqh_config_schema::platform::data_dir().join("artifacts"),
     ))
+}
+
+struct LocalWebOutputSink;
+
+impl qaqh_tool_web::WebOutputSink for LocalWebOutputSink {
+    fn persist(
+        &self,
+        ctx: &qaqh_tool_core::ToolCallContext,
+        target: &std::path::Path,
+        output: &str,
+        readable: &str,
+    ) -> std::io::Result<()> {
+        let target_str = target.to_string_lossy();
+        let before = std::fs::read_to_string(target).ok();
+        let write_res = if let Err(guard) =
+            qaqh_tool_fs::file_shared::ensure_writable_regular_target(&target_str)
+        {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                guard.message(),
+            ))
+        } else {
+            qaqh_tool_fs::file_shared::atomic_write(&target_str, readable)
+        };
+        match write_res {
+            Ok(()) => {
+                qaqh_tool_fs::journal::record_change(
+                    &ctx.session_id,
+                    "",
+                    "web_fetch",
+                    output,
+                    "overwrite",
+                    before.as_deref(),
+                    Some(readable),
+                    "ok",
+                );
+                Ok(())
+            }
+            Err(err) => {
+                qaqh_tool_fs::journal::record_change(
+                    &ctx.session_id,
+                    "",
+                    "web_fetch",
+                    output,
+                    "overwrite",
+                    before.as_deref(),
+                    None,
+                    "error",
+                );
+                Err(err)
+            }
+        }
+    }
 }
 
 pub(crate) struct SessionToolHosts {
@@ -94,9 +147,19 @@ impl SessionToolHosts {
         {
             let _ = (is_child, team_mode);
         }
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_tool_web::WebFetchTool::new(Arc::new(LocalWebOutputSink)),
+        ));
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_tool_web::SearchTool,
+        ));
+        #[cfg(feature = "explore")]
+        tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
+            qaqh_tool_explore::ExploreTool,
+        ));
         #[cfg(feature = "ptc")]
         tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-            qaqh_tools::ptc::RunCodeTool,
+            qaqh_tool_ptc::RunCodeTool,
         ));
         tools
     }

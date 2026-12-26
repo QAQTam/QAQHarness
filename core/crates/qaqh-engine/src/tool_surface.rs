@@ -365,7 +365,7 @@ mod tests {
             manager,
             crate::tool_job::ToolPolicySnapshot::workspace_write(dir.path()),
             owner.lifecycle(),
-            std::sync::Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            std::sync::Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         );
         let registry = qaqh_tool_core::v2::NativeToolRegistry::build(Vec::new()).expect("registry");
         port.install_native_registry(registry);
@@ -373,8 +373,8 @@ mod tests {
 
         let expected_surface = hex::encode(surface.frozen_surface_hash());
         let expected_policy = hex::encode(surface.policy_hash());
-        let double_surface = qaqh_config::sha256_hex(&surface.frozen_surface_hash());
-        let double_policy = qaqh_config::sha256_hex(&surface.policy_hash());
+        let double_surface = qaqh_config_schema::sha256_hex(&surface.frozen_surface_hash());
+        let double_policy = qaqh_config_schema::sha256_hex(&surface.policy_hash());
 
         let seed = port.causal_seed_for_turn("turn-1");
         assert_eq!(seed.frozen_surface_hash.as_deref(), Some(expected_surface.as_str()));

@@ -57,23 +57,23 @@ pub struct CoreRuntime {
     shutdown: watch::Sender<bool>,
     data_root: std::path::PathBuf,
     _lock: Option<File>,
-    _pin: Option<qaqh_config::platform::DataRootOverride>,
+    _pin: Option<qaqh_config_schema::platform::DataRootOverride>,
 }
 
 impl CoreRuntime {
     pub async fn boot(options: BootOptions) -> Result<Arc<Self>, String> {
         let pin = match options.data_root.as_ref() {
-            Some(root) => Some(qaqh_config::platform::push_data_root(root)?),
+            Some(root) => Some(qaqh_config_schema::platform::push_data_root(root)?),
             None => None,
         };
-        let data_root = qaqh_config::platform::ensure_data_root().map_err(stringify)?;
+        let data_root = qaqh_config_schema::platform::ensure_data_root().map_err(stringify)?;
         let lock = if options.own_data_root {
             Some(acquire_single_instance()?)
         } else {
             None
         };
         let epoch = crate::server::random_hex();
-        let service = QaqhService::init(qaqh_config::platform::data_dir());
+        let service = QaqhService::init(qaqh_config_schema::platform::data_dir());
         let pending_commands = Arc::new(Mutex::new(PendingCommandStore::new(
             service.owners().db().clone(),
         )));
@@ -201,7 +201,7 @@ impl CoreRuntime {
         #[cfg(all(windows, feature = "local-exec"))]
         {
             let _ = tokio::task::spawn_blocking(
-                qaqh_tools::process::exec_session::iso_pty_session::evict_all,
+                qaqh_tool_exec::exec_session::iso_pty_session::evict_all,
             )
             .await;
         }
@@ -211,7 +211,7 @@ impl CoreRuntime {
         let _ = crate::v3_server::endpoint::retire(&self.data_root);
         let socket = crate::v3_bridge::local_ipc_path(&self.data_root);
         let _ = std::fs::remove_file(&socket);
-        let _ = std::fs::remove_file(qaqh_config::platform::daemon_lock_path());
+        let _ = std::fs::remove_file(qaqh_config_schema::platform::daemon_lock_path());
     }
 
     fn spawn_maintenance(self: &Arc<Self>) {
@@ -330,7 +330,7 @@ fn stringify(error: impl std::fmt::Display) -> String {
 }
 
 fn acquire_single_instance() -> Result<File, String> {
-    let path = qaqh_config::platform::daemon_lock_path();
+    let path = qaqh_config_schema::platform::daemon_lock_path();
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

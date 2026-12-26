@@ -136,8 +136,8 @@ async fn seed_provider(service: &QaqhService, url: &str) {
             &qaqh_engine::service::providers::types::ProviderUpsertDto {
                 name: "Team Invariant Provider".to_string(),
                 base_url: url.to_string(),
-                wire: qaqh_config::provider::Wire::Chat,
-                credential: qaqh_config::provider::CredentialSource::ApiKey,
+                wire: qaqh_config_schema::provider::Wire::Chat,
+                credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                 headers: Default::default(),
                 compat: None,
                 api_key: qaqh_engine::service::providers::types::SecretWrite::Set(
@@ -153,14 +153,14 @@ async fn seed_provider(service: &QaqhService, url: &str) {
             "team-invariant-provider",
             "team-invariant-model",
             Some(revision(service)),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .expect("model upsert");
     service
         .set_default_model_selection(
             Some(revision(service)),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "team-invariant-provider".into(),
                 model_id: "team-invariant-model".into(),
                 options: Default::default(),

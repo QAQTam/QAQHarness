@@ -208,7 +208,7 @@ impl SessionSink for SessionLoop {
                 session_persist::persist_interrupted(&owner, &turn, reason, interaction_err).await;
             if let Some(hooks) = this.hooks_ref() {
                 let cwd = this.current_cwd().to_string_lossy().to_string();
-                let payload = qaqh_config::hooks::HookPayload::Sparse {
+                let payload = qaqh_config_schema::hooks::HookPayload::Sparse {
                     source: None,
                     reason: Some(format!("{reason:?}")),
                     trigger: None,
@@ -216,7 +216,7 @@ impl SessionSink for SessionLoop {
                 };
                 hooks
                     .observe(
-                        qaqh_config::hooks::HookEventName::Interrupt,
+                        qaqh_config_schema::hooks::HookEventName::Interrupt,
                         payload,
                         &cwd,
                         Some(turn.as_str()),
@@ -259,7 +259,7 @@ impl SessionSink for SessionLoop {
 
 async fn observe_stop_hook(
     this: &SessionLoop,
-    event: qaqh_config::hooks::HookEventName,
+    event: qaqh_config_schema::hooks::HookEventName,
     reason: String,
 ) {
     if let Some(hooks) = this.hooks_ref() {
@@ -267,7 +267,7 @@ async fn observe_stop_hook(
         hooks
             .observe(
                 event,
-                qaqh_config::hooks::HookPayload::Sparse {
+                qaqh_config_schema::hooks::HookPayload::Sparse {
                     source: None,
                     reason: Some(reason),
                     trigger: None,

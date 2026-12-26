@@ -5,10 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use qaqh_config::hooks::dispatcher::HookRunNotice;
-use qaqh_config::hooks::{
-    Dispatch, Discovery, HookEventName, HookPayload, HookRegistry, RunStatus, HookTrustStore,
-    RunContext,
-};
+use qaqh_config::hooks::{Discovery, Dispatch, HookRegistry, HookTrustStore, RunContext};
+use qaqh_config_schema::hooks::{HookEventName, HookPayload, RunStatus};
 use tokio::sync::mpsc;
 
 pub struct SessionHooks {
@@ -32,7 +30,7 @@ impl SessionHooks {
         permission_level: u8,
     ) -> Option<Self> {
         let _ = owner;
-        let data_dir = qaqh_config::platform::data_dir();
+        let data_dir = qaqh_config_schema::platform::data_dir();
         let trust_path = data_dir.join("security").join("workspace-hook-trust-v1.json");
         let trust = Arc::new(Mutex::new(HookTrustStore::load(trust_path)));
         let discovery: Discovery = qaqh_config::hooks::discovery::load(
@@ -110,7 +108,7 @@ impl SessionHooks {
             .trust
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_trust(root, true, digest, &qaqh_config::hooks::event::rfc3339_utc_now());
+            .set_trust(root, true, digest, &qaqh_config_schema::hooks::event::rfc3339_utc_now());
         match outcome {
             Ok(()) => {
                 self.project_trusted.store(true, Ordering::Release);
@@ -124,10 +122,10 @@ impl SessionHooks {
         self.project_trusted.load(Ordering::Acquire)
     }
 
-    pub async fn prompt_gate(&self, prompt: &str, typed: bool, cwd: &str) -> qaqh_config::hooks::PromptOutcome {
+    pub async fn prompt_gate(&self, prompt: &str, typed: bool, cwd: &str) -> qaqh_config_schema::hooks::PromptOutcome {
         let dispatch = self.dispatch(cwd);
         if !typed || !dispatch.has_hooks(HookEventName::UserPromptSubmit) {
-            return qaqh_config::hooks::PromptOutcome::default();
+            return qaqh_config_schema::hooks::PromptOutcome::default();
         }
         dispatch.prompt(prompt).await
     }
@@ -137,7 +135,7 @@ impl SessionHooks {
         tool_name: &str,
         tool_input: serde_json::Value,
         cwd: &str,
-    ) -> Option<qaqh_config::hooks::PreToolUseOutcome> {
+    ) -> Option<qaqh_config_schema::hooks::PreToolUseOutcome> {
         let dispatch = self.dispatch(cwd);
         if !dispatch.has_hooks(HookEventName::PreToolUse) {
             return None;
@@ -150,7 +148,7 @@ impl SessionHooks {
         tool_name: &str,
         tool_input: serde_json::Value,
         cwd: &str,
-    ) -> Option<qaqh_config::hooks::PermissionOutcome> {
+    ) -> Option<qaqh_config_schema::hooks::PermissionOutcome> {
         let dispatch = self.dispatch(cwd);
         if !dispatch.has_hooks(HookEventName::PermissionRequest) {
             return None;
@@ -164,7 +162,7 @@ impl SessionHooks {
         tool_input: serde_json::Value,
         tool_output: &str,
         cwd: &str,
-    ) -> Option<qaqh_config::hooks::PostToolUseOutcome> {
+    ) -> Option<qaqh_config_schema::hooks::PostToolUseOutcome> {
         let dispatch = self.dispatch(cwd);
         if !dispatch.has_hooks(HookEventName::PostToolUse) {
             return None;
@@ -177,7 +175,7 @@ impl SessionHooks {
         last_assistant_message: Option<&str>,
         stop_hook_active: bool,
         cwd: &str,
-    ) -> Option<qaqh_config::hooks::StopOutcome> {
+    ) -> Option<qaqh_config_schema::hooks::StopOutcome> {
         let dispatch = self.dispatch(cwd);
         if !dispatch.has_hooks(HookEventName::Stop) || stop_hook_active {
             return None;

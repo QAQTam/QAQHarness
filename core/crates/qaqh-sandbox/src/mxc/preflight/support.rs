@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use qaqh_config::policy::{NetworkPolicy, SandboxSpec};
+use qaqh_config_schema::policy::{NetworkPolicy, SandboxSpec};
 
 use crate::SandboxBackend;
 use crate::preflight::guard::{finish_run, now_ms};

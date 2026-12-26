@@ -23,13 +23,13 @@
 
 use crate::protocol::{ConfigDto, ConfigPatch, ExecPatch};
 
-/// provider 编辑表单的 wire 词表（`qaqh_config::provider::Wire` 的 serde 拼写）。
+/// provider 编辑表单的 wire 词表（`qaqh_config_schema::provider::Wire` 的 serde 拼写）。
 ///
 /// 这是**目录字段**（`ConfigRequest::UpsertProvider` 的 `wire`），不再是
 /// ConfigPatch 的旧拼写值域——规范名直发，无需任何读写侧拼写映射。
 pub const WIRE_PROTOCOLS: [&str; 4] = ["chat", "responses", "messages", "gemini"];
 
-/// provider 编辑表单的凭据来源（`qaqh_config::provider::CredentialSource` 的 serde 拼写）。
+/// provider 编辑表单的凭据来源（`qaqh_config_schema::provider::CredentialSource` 的 serde 拼写）。
 pub const CREDENTIALS: [&str; 3] = ["api_key", "chatgpt_plan", "deepseek_account"];
 
 /// 可聚焦字段的稳定标识（行序即 UI 顺序）。

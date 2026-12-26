@@ -7,7 +7,7 @@ description = "QAQ-Harness 统一模型网关：四端点（Responses / Messages
 
 [dependencies]
 # 轻量常驻层：provider 域 DTO（ModelSelection/CredentialSource/ProviderUsage…）。
-qaqh-config = { path = "../qaqh-config", default-features = false }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 # 工具契约面：ToolDef / ToolOutputPayload（工具结果块与工具声明的单一事实源）。
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 anyhow = "1"

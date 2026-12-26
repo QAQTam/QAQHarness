@@ -59,7 +59,7 @@ pub fn cache_system_path() {
 pub fn detect_shell() {
     #[cfg(feature = "local-exec")]
     {
-        let shell = qaqh_tools::workspace::bootstrap_exec_shell();
+        let shell = qaqh_tool_exec::exec::bootstrap();
         log::info!("[runtime] exec shell bootstrap: {shell}");
     }
     #[cfg(not(feature = "local-exec"))]
@@ -227,7 +227,7 @@ pub struct SpawnedSubagentInfo {
 pub(crate) struct SubagentSpawnOptions<'a> {
     pub(crate) tools: &'a [String],
 
-    pub(crate) selection: Option<&'a qaqh_config::provider::ModelSelection>,
+    pub(crate) selection: Option<&'a qaqh_config_schema::provider::ModelSelection>,
 
     pub(crate) workspace: Option<&'a str>,
     pub(crate) ephemeral: bool,

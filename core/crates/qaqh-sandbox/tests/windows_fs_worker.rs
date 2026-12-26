@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 use qaqh_sandbox::SandboxBackend;
 use qaqh_sandbox::fs_worker::{FsRequest, FsResponse, SandboxedFsWorker};
 

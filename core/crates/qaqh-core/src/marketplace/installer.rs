@@ -133,8 +133,8 @@ pub fn plan(
         ));
     };
     let rel_path = strict_relative_subpath(relative)?;
-    let market_root = qaqh_config::platform::strip_trailing_separators(market_root);
-    qaqh_config::platform::reject_link_or_reparse(&market_root)
+    let market_root = qaqh_config_schema::platform::strip_trailing_separators(market_root);
+    qaqh_config_schema::platform::reject_link_or_reparse(&market_root)
         .map_err(|error| format!("市场根目录不得为符号链接/重解析点或不可访问 {}: {error}", market_root.display()))?;
     let market_meta = std::fs::symlink_metadata(&market_root)
         .map_err(|error| format!("市场根目录不可访问 {}: {error}", market_root.display()))?;
@@ -310,8 +310,8 @@ fn skill_dir_names_in_dir(skills_dir: &Dir, display_path: &Path) -> Result<Vec<S
 }
 
 fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
-    let source = qaqh_config::platform::strip_trailing_separators(source);
-    qaqh_config::platform::reject_link_or_reparse(&source)
+    let source = qaqh_config_schema::platform::strip_trailing_separators(source);
+    qaqh_config_schema::platform::reject_link_or_reparse(&source)
         .map_err(|error| format!("拒绝复制符号链接/重解析点或不可访问源 {}: {error}", source.display()))?;
     let src_meta = std::fs::symlink_metadata(&source)
         .map_err(|error| format!("stat {}: {error}", source.display()))?;

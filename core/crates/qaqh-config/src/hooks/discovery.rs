@@ -1,8 +1,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::hooks::config::{HandlerKind, HookEventsConfig, MatcherGroup};
-use crate::hooks::event::HookEventName;
+use qaqh_config_schema::hooks::config::{HandlerKind, HookEventsConfig, MatcherGroup};
+use qaqh_config_schema::hooks::event::HookEventName;
 use crate::hooks::matcher::HookMatcher;
 use crate::hooks::trust::{project_hooks_digest, HookTrustStore};
 
@@ -33,7 +33,7 @@ pub struct HookEntry {
     pub name: String,
     pub event: HookEventName,
     pub matcher: Option<HookMatcher>,
-    pub handler: crate::hooks::config::HookHandler,
+    pub handler: qaqh_config_schema::hooks::config::HookHandler,
     pub handler_kind: HandlerKind,
     pub source: HookSource,
 
@@ -97,7 +97,7 @@ impl HookRegistry {
                     entry.target(),
                     entry.handler.timeout.map(|t| t.to_string()).unwrap_or_default(),
                     entry.handler.async_run,
-                    entry.handler.on_failure == crate::hooks::config::FailurePolicy::Block,
+                    entry.handler.on_failure == qaqh_config_schema::hooks::config::FailurePolicy::Block,
                     local_script_digest(entry),
                     env,
                 )
@@ -273,7 +273,7 @@ fn ingest_group(
     registry: &mut HookRegistry,
     warnings: &mut Vec<String>,
 ) {
-    if event.traits().matcher == crate::hooks::event::MatcherPolicy::Ignored && group.matcher.is_some() {
+    if event.traits().matcher == qaqh_config_schema::hooks::event::MatcherPolicy::Ignored && group.matcher.is_some() {
         warnings.push(format!(
             "matcher on {} is ignored (event has no match value)",
             event.key()

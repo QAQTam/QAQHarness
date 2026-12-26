@@ -32,7 +32,7 @@ pub(crate) fn ensure_session_workspace(
         Some(cwd) => {
             let path = std::path::PathBuf::from(cwd);
             if !path.is_dir() {
-                if !qaqh_config::platform::is_managed_session_workspace(&path) {
+                if !qaqh_config_schema::platform::is_managed_session_workspace(&path) {
                     return Err(format!(
                         "session workspace does not exist: {}",
                         path.display()
@@ -66,7 +66,7 @@ pub(crate) fn ensure_session_workspace(
             Ok(path)
         }
         None => {
-            let path = qaqh_config::platform::default_session_workspace_dir(session_id);
+            let path = qaqh_config_schema::platform::default_session_workspace_dir(session_id);
             std::fs::create_dir_all(&path).map_err(|error| {
                 format!(
                     "create default session workspace {}: {error}",
@@ -246,7 +246,7 @@ impl AgentRegistry {
                 .or_else(|| session_cwd(&self.owners, caller_session_id))
                 .unwrap_or_else(|| {
 
-                    qaqh_config::platform::default_session_workspace_dir(session_id)
+                    qaqh_config_schema::platform::default_session_workspace_dir(session_id)
                         .to_string_lossy()
                         .into_owned()
                 }),

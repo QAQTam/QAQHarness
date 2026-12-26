@@ -77,7 +77,7 @@ impl NativeToolRegistry {
                 spec.description,
             ));
         }
-        let fingerprint = qaqh_config::sha256_bytes(canonical.as_bytes());
+        let fingerprint = qaqh_config_schema::sha256_bytes(canonical.as_bytes());
         Ok(Self {
             snapshot: Arc::new(RegistrySnapshot {
                 tools: map,
@@ -228,7 +228,7 @@ impl EffectiveToolPolicy {
                 }
             }
         }
-        let policy_fingerprint = qaqh_config::sha256_bytes(format!("{:?}", self.allowed).as_bytes());
+        let policy_fingerprint = qaqh_config_schema::sha256_bytes(format!("{:?}", self.allowed).as_bytes());
         let mut surface_canonical = format!(
             "surface\u{1f}{}\u{1f}policy\u{1f}{}\u{1f}resolved\u{1f}",
             hex::encode(snapshot.fingerprint()),
@@ -238,7 +238,7 @@ impl EffectiveToolPolicy {
             surface_canonical.push_str(name);
             surface_canonical.push('\u{1e}');
         }
-        let frozen_surface_hash = qaqh_config::sha256_bytes(surface_canonical.as_bytes());
+        let frozen_surface_hash = qaqh_config_schema::sha256_bytes(surface_canonical.as_bytes());
         FrozenToolSurface {
             snapshot: Arc::clone(snapshot),
             resolved,

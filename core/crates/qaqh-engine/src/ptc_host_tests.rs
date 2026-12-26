@@ -7,7 +7,7 @@ use qaqh_protocol::{PermissionGrantScope, TurnId};
 use qaqh_session::db as db_store;
 use qaqh_session::owner::OwnerDirectory;
 use qaqh_tool_core::PTC_TOOL_NAME;
-use qaqh_tools::workspace::registration::build_session_tool_surface;
+use crate::tool_registration::build_session_tool_surface;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool;
 use tokio::sync::watch;
@@ -23,7 +23,7 @@ use crate::tool_surface::apply_mode_allowlists_for_mode;
 fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
     let surface = build_session_tool_surface(
         Arc::new(MemoryTodoHost::default()),
-        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+        vec![ErasedAsyncTool::erase(qaqh_tool_ptc::RunCodeTool)],
     );
     let mut manager = surface
         .manager
@@ -73,7 +73,7 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
         std::env::set_var("QAQH_DATA_DIR", dir.path().join(".qaqh"));
         std::env::set_var("HOME", dir.path());
     }
-    let service = QaqhService::init(qaqh_config::platform::data_dir());
+    let service = QaqhService::init(qaqh_config_schema::platform::data_dir());
     let rev = service.provider_catalog().unwrap()["revision"]
         .as_u64()
         .unwrap();
@@ -83,8 +83,8 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
             &crate::service::providers::ProviderUpsertDto {
                 name: "PTC Test".into(),
                 base_url: "http://127.0.0.1:9".into(),
-                wire: qaqh_config::provider::Wire::Responses,
-                credential: qaqh_config::provider::CredentialSource::ApiKey,
+                wire: qaqh_config_schema::provider::Wire::Responses,
+                credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
                 api_key: crate::service::providers::SecretWrite::Set("sk-ptc-test".into()),
                 headers: Default::default(),
                 compat: None,
@@ -101,7 +101,7 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
             "ptc-test-provider",
             "ptc-test-model",
             Some(rev),
-            qaqh_config::profile::ModelDef::default(),
+            qaqh_config_schema::profile::ModelDef::default(),
         )
         .await
         .unwrap();
@@ -111,7 +111,7 @@ async fn set_tool_mode_allows_pre_turn_switch_and_locks_once_session_starts() {
     service
         .set_default_model_selection(
             Some(rev),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "ptc-test-provider".into(),
                 model_id: "ptc-test-model".into(),
                 options: Default::default(),
@@ -182,7 +182,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
 
     let surface = build_session_tool_surface(
         Arc::new(MemoryTodoHost::default()),
-        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+        vec![ErasedAsyncTool::erase(qaqh_tool_ptc::RunCodeTool)],
     );
     {
         let mut manager = surface.manager.lock().unwrap();
@@ -195,7 +195,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         Arc::clone(&surface.manager),
         policy,
         owner.lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     ));
     port.install_native_registry(surface.registry);
 
@@ -205,8 +205,8 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
         "test-model",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
@@ -317,7 +317,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
 
     let surface = build_session_tool_surface(
         Arc::new(MemoryTodoHost::default()),
-        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+        vec![ErasedAsyncTool::erase(qaqh_tool_ptc::RunCodeTool)],
     );
     {
         let mut manager = surface.manager.lock().unwrap();
@@ -344,7 +344,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         Arc::clone(&surface.manager),
         policy,
         owner.lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     ));
     port.install_native_registry(surface.registry);
 
@@ -354,8 +354,8 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
         "test-model",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
@@ -448,7 +448,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
 
 #[test]
 fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
-    use qaqh_tools::ptc::{RunOutcome, RunReport, SubCallRecord};
+    use qaqh_tool_ptc::{RunOutcome, RunReport, SubCallRecord};
     use std::time::Duration;
 
     let ok_report = RunReport {
@@ -536,7 +536,7 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
 
     let js_failure_report = RunReport {
         outcome: RunOutcome::Failed {
-            kind: qaqh_tools::ptc::RunFailureKind::JsException,
+            kind: qaqh_tool_ptc::RunFailureKind::JsException,
             message: "Error: boom".to_string(),
             tool_error: None,
             state_reset: false,

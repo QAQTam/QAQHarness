@@ -40,7 +40,7 @@ impl WorkspaceMeta {
 
 fn generate_id(path: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let hash = qaqh_config::sha256_bytes(path.as_bytes());
+    let hash = qaqh_config_schema::sha256_bytes(path.as_bytes());
     let short = hex::encode(&hash[..4]);
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -87,7 +87,7 @@ pub fn list_entries(conn: &Connection) -> rusqlite::Result<Vec<WorkspaceEntry>> 
     Ok(list(conn)?
         .into_iter()
         .filter(|workspace| {
-            !qaqh_config::platform::is_managed_session_workspace(Path::new(&workspace.path))
+            !qaqh_config_schema::platform::is_managed_session_workspace(Path::new(&workspace.path))
         })
         .map(|workspace| {
             let missing_dir = !Path::new(&workspace.path).is_dir();

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::context_usage::ContextUsage;
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 use qaqh_tool_core::{ToolDef, ToolFunction};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +120,7 @@ pub fn parse_doc(input: &serde_json::Value) -> Result<Doc, String> {
 
 #[must_use]
 pub fn mirror_dir(session_id: &str) -> PathBuf {
-    qaqh_config::platform::data_dir()
+    qaqh_config_schema::platform::data_dir()
         .join("sessions")
         .join(session_id)
         .join("handoff")
@@ -173,7 +173,7 @@ fn render_markdown(
     out.push_str(&format!(
         "- 来源会话：`{session_id}`\n- 来源回合：`{turn_id}`\n"
     ));
-    out.push_str(&format!("- 时间：{}\n", qaqh_config::platform::now_utc8()));
+    out.push_str(&format!("- 时间：{}\n", qaqh_config_schema::platform::now_utc8()));
     if let Some(usage) = context {
         out.push_str(&format!(
             "- 交接时上下文占用：{} / {} tokens（{}%）\n",

@@ -50,8 +50,8 @@ pub(crate) fn prepared_launch_from_plan(plan: PreparedPlan) -> PreparedLaunch {
         redactions,
     } = plan;
     let egress_default = match network {
-        qaqh_config::policy::NetworkPolicy::Allow => NetworkAction::Allow,
-        qaqh_config::policy::NetworkPolicy::Deny => NetworkAction::Deny,
+        qaqh_config_schema::policy::NetworkPolicy::Allow => NetworkAction::Allow,
+        qaqh_config_schema::policy::NetworkPolicy::Deny => NetworkAction::Deny,
     };
     let network_policy = NetworkPolicy {
         egress: Some(NetworkEgressPolicy {

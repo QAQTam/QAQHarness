@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use qaqh_config::provider::Wire;
+use qaqh_config_schema::provider::Wire;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
@@ -326,7 +326,7 @@ pub async fn probe_models(
 
     let client = reqwest::Client::builder()
         .timeout(PROBE_TIMEOUT)
-        .user_agent(qaqh_config::platform::QAQH_USER_AGENT)
+        .user_agent(qaqh_config_schema::platform::QAQH_USER_AGENT)
         .build()
         .map_err(|error| format!("构建探测 HTTP 客户端失败：{error}"))?;
 

@@ -4243,6 +4243,7 @@ dependencies = [
  "log",
  "mio",
  "qaqh-config",
+ "qaqh-config-schema",
  "reqwest",
  "serde",
  "serde_json",
@@ -4274,11 +4275,9 @@ name = "qaqh-config"
 version = "27.6.0"
 dependencies = [
  "base64 0.23.1",
- "chrono",
- "dunce",
  "hex",
- "libc",
  "log",
+ "qaqh-config-schema",
  "regex",
  "reqwest",
  "serde",
@@ -4288,7 +4287,23 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
- "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "qaqh-config-schema"
+version = "27.6.0"
+dependencies = [
+ "chrono",
+ "dunce",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
  "windows-sys 0.61.2",
 ]
 
@@ -4311,6 +4326,7 @@ dependencies = [
  "qaqh-auth",
  "qaqh-client",
  "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-engine",
  "qaqh-gitx",
  "qaqh-mcp",
@@ -4319,6 +4335,7 @@ dependencies = [
  "qaqh-session",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tool-exec",
  "qaqh-tools",
  "qaqh-transport",
  "rand 0.10.3",
@@ -4345,6 +4362,7 @@ dependencies = [
  "log",
  "qaqh-auth",
  "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-gitx",
  "qaqh-llm",
  "qaqh-mcp",
@@ -4354,6 +4372,12 @@ dependencies = [
  "qaqh-skills",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tool-exec",
+ "qaqh-tool-explore",
+ "qaqh-tool-fs",
+ "qaqh-tool-ptc",
+ "qaqh-tool-pty",
+ "qaqh-tool-web",
  "qaqh-tools",
  "rmcp",
  "rusqlite",
@@ -4365,7 +4389,6 @@ dependencies = [
  "tiny_http",
  "tokio",
  "ulid",
- "windows",
 ]
 
 [[package]]
@@ -4393,9 +4416,9 @@ name = "qaqh-gitx"
 version = "27.6.0"
 dependencies = [
  "log",
+ "qaqh-config-schema",
  "qaqh-protocol",
  "qaqh-tool-core",
- "qaqh-tools",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4419,7 +4442,7 @@ dependencies = [
  "httpdate",
  "libc",
  "log",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-tool-core",
  "reqwest",
  "serde",
@@ -4440,6 +4463,7 @@ dependencies = [
  "log",
  "process-wrap",
  "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-tool-core",
  "reqwest",
  "rmcp",
@@ -4472,7 +4496,7 @@ dependencies = [
  "log",
  "mxc-sdk",
  "postcard",
- "qaqh-config",
+ "qaqh-config-schema",
  "seccompiler",
  "serde",
  "serde_json",
@@ -4491,7 +4515,7 @@ dependencies = [
  "hex",
  "log",
  "postcard",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-protocol",
  "qaqh-tool-core",
  "rusqlite",
@@ -4519,10 +4543,9 @@ name = "qaqh-subagent"
 version = "27.6.0"
 dependencies = [
  "log",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-protocol",
  "qaqh-tool-core",
- "qaqh-tools",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4535,9 +4558,125 @@ version = "27.6.0"
 dependencies = [
  "anyhow",
  "hex",
+ "path-clean",
  "postcard",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-protocol",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qaqh-tool-exec"
+version = "27.6.0"
+dependencies = [
+ "base64 0.23.1",
+ "libc",
+ "log",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-sandbox",
+ "qaqh-tool-core",
+ "qaqh-tool-pty",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ulid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "qaqh-tool-explore"
+version = "27.6.0"
+dependencies = [
+ "ignore",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-kotlin-ng",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "qaqh-tool-fs"
+version = "27.6.0"
+dependencies = [
+ "base64 0.23.1",
+ "globset",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "image",
+ "log",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-sandbox",
+ "qaqh-tool-core",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qaqh-tool-ptc"
+version = "27.6.0"
+dependencies = [
+ "log",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_codegen",
+ "oxc_diagnostics",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_transformer",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "rquickjs",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "qaqh-tool-pty"
+version = "27.6.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "portable-pty",
+]
+
+[[package]]
+name = "qaqh-tool-web"
+version = "27.6.0"
+dependencies = [
+ "html2text",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "reqwest",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4549,53 +4688,20 @@ dependencies = [
 name = "qaqh-tools"
 version = "27.6.0"
 dependencies = [
- "anyhow",
- "base64 0.23.1",
  "chrono",
- "globset",
- "grep-regex",
- "grep-searcher",
  "hex",
- "html2text",
- "ignore",
- "image",
- "libc",
  "log",
- "oxc_allocator",
- "oxc_ast",
- "oxc_codegen",
- "oxc_diagnostics",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
- "oxc_transformer",
- "path-clean",
- "portable-pty",
- "qaqh-auth",
  "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-protocol",
  "qaqh-sandbox",
  "qaqh-skills",
  "qaqh-tool-core",
- "regex",
- "reqwest",
- "rquickjs",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "similar",
  "tempfile",
  "tokio",
- "tree-sitter",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-kotlin-ng",
- "tree-sitter-rust",
- "tree-sitter-typescript",
- "ulid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config_schema::policy::SandboxSpec;
 
 use crate::SandboxBackend;
 

@@ -26,7 +26,7 @@ fn service() -> &'static QaqhService {
             tmp
         });
         let _ = tmp;
-        QaqhService::init(qaqh_config::platform::data_dir())
+        QaqhService::init(qaqh_config_schema::platform::data_dir())
     })
 }
 
@@ -34,16 +34,16 @@ fn provider_dto(name: &str) -> ProviderUpsertDto {
     ProviderUpsertDto {
         name: name.to_string(),
         base_url: "https://provider.invalid/v1".to_string(),
-        wire: qaqh_config::provider::Wire::Chat,
-        credential: qaqh_config::provider::CredentialSource::ApiKey,
+        wire: qaqh_config_schema::provider::Wire::Chat,
+        credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
         headers: Default::default(),
         compat: None,
         api_key: SecretWrite::Keep,
     }
 }
 
-fn model() -> qaqh_config::profile::ModelDef {
-    qaqh_config::profile::ModelDef::default()
+fn model() -> qaqh_config_schema::profile::ModelDef {
+    qaqh_config_schema::profile::ModelDef::default()
 }
 
 fn catalog_revision() -> u64 {
@@ -115,7 +115,7 @@ async fn referenced_provider_and_model_cannot_be_deleted() {
     service
         .set_default_model_selection(
             Some(revision),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "acme-guard".into(),
                 model_id: "m-guard".into(),
                 options: Default::default(),
@@ -159,7 +159,7 @@ async fn referenced_provider_and_model_cannot_be_deleted() {
     service
         .set_default_model_selection(
             Some(latest),
-            qaqh_config::profile::ModelSelection {
+            qaqh_config_schema::profile::ModelSelection {
                 provider_id: "acme-repoint".into(),
                 model_id: "m-repoint".into(),
                 options: Default::default(),
@@ -179,8 +179,8 @@ async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_o
     let service = service();
     let mut bad_wire = provider_dto("DeepSeek OAuth Bad Wire");
     bad_wire.base_url = "https://api.deepseek.com".into();
-    bad_wire.wire = qaqh_config::provider::Wire::Chat;
-    bad_wire.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
+    bad_wire.wire = qaqh_config_schema::provider::Wire::Chat;
+    bad_wire.credential = qaqh_config_schema::provider::CredentialSource::DeepseekAccount;
     assert!(
         service
             .provider_upsert("ds-bad-wire", &bad_wire, None)
@@ -191,8 +191,8 @@ async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_o
 
     let mut bad_origin = provider_dto("DeepSeek OAuth Bad Origin");
     bad_origin.base_url = "https://proxy.example.com".into();
-    bad_origin.wire = qaqh_config::provider::Wire::Responses;
-    bad_origin.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
+    bad_origin.wire = qaqh_config_schema::provider::Wire::Responses;
+    bad_origin.credential = qaqh_config_schema::provider::CredentialSource::DeepseekAccount;
     assert!(
         service
             .provider_upsert("ds-bad-origin", &bad_origin, None)
@@ -203,8 +203,8 @@ async fn deepseek_account_provider_upsert_enforces_responses_wire_and_official_o
 
     let mut valid = provider_dto("DeepSeek OAuth");
     valid.base_url = "https://api.deepseek.com/".into();
-    valid.wire = qaqh_config::provider::Wire::Responses;
-    valid.credential = qaqh_config::provider::CredentialSource::DeepseekAccount;
+    valid.wire = qaqh_config_schema::provider::Wire::Responses;
+    valid.credential = qaqh_config_schema::provider::CredentialSource::DeepseekAccount;
     service
         .provider_upsert("ds-valid-test", &valid, None)
         .await

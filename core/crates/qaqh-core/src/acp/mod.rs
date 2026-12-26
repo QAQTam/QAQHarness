@@ -95,7 +95,7 @@ fn daemon_channel() -> String {
 }
 
 fn core_model_selection(
-    selection: qaqh_config::profile::ModelSelection,
+    selection: qaqh_config_schema::profile::ModelSelection,
 ) -> qaqh_protocol::ModelSelection {
     qaqh_protocol::ModelSelection {
         provider_id: selection.provider_id,

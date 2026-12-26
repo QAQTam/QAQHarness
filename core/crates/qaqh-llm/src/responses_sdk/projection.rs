@@ -366,7 +366,7 @@ pub(crate) fn project_responses_messages(
                         }
                         ContentPart::ImageRef {
                             sha256, mime_type, ..
-                        } => match qaqh_config::image_store::load_image_b64(sha256, mime_type) {
+                        } => match qaqh_config_schema::image_store::load_image_b64(sha256, mime_type) {
                             _ if stale => {
                                 dropped += 1;
                             }

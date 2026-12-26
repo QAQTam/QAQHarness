@@ -10,15 +10,6 @@ mod mcp_config;
 #[path = "integration/mcp_import.rs"]
 mod mcp_import;
 
-#[path = "integration/p22a_chrono_parity.rs"]
-mod p22a_chrono_parity;
-
-#[path = "integration/p22a_dunce_lesion.rs"]
-mod p22a_dunce_lesion;
-
-#[path = "integration/p22b_process_probe.rs"]
-mod p22b_process_probe;
-
 #[allow(clippy::unwrap_used)]
 #[path = "integration/secrets_concurrent_write.rs"]
 mod secrets_concurrent_write;

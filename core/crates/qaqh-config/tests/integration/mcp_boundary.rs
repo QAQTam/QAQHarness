@@ -1,8 +1,9 @@
 
 use qaqh_config::config::{McpServerConfig, McpServerOrigin};
-use qaqh_config::profile::{ConfigPatch, McpPatch};
+use qaqh_config_schema::profile::{ConfigPatch, McpPatch};
 use qaqh_config::secrets::SecretStore;
-use qaqh_config::{Config, ConfigStore};
+use qaqh_config::Config;
+use qaqh_config_schema::ConfigStore;
 
 fn temp_store(tag: &str) -> (tempfile::TempDir, ConfigStore, SecretStore) {
     let dir = tempfile::tempdir().expect("temp dir");

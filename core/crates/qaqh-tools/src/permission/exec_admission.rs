@@ -450,11 +450,11 @@ mod tests {
     #[test]
     fn exec_hits_self_admin_through_shell_structure() {
         let ws = std::env::temp_dir().join("qaqh-pkg-a-admission-self-admin");
-        let data_dir = qaqh_config::platform::data_dir();
+        let data_dir = qaqh_config_schema::platform::data_dir();
         if !data_dir.is_absolute() {
             return;
         }
-        let sessions = qaqh_config::platform::sessions_dir();
+        let sessions = qaqh_config_schema::platform::sessions_dir();
         let session_file = sessions.join("seed-a").join("messages.jsonl");
         let invocation = |command: &str, workdir: Option<&str>| ToolInvocation {
             session_id: "seed-a".into(),

@@ -22,6 +22,7 @@ pub(crate) mod interaction_ctrl;
 pub(crate) mod loop_provider;
 pub mod memwatch;
 pub(crate) mod model_layers;
+pub mod official_web;
 #[cfg(test)]
 mod permission_reject_verify_tests;
 pub mod ports;
@@ -61,6 +62,7 @@ pub(crate) mod tool_exec_host;
 pub(crate) mod tool_execute;
 mod tool_hosts;
 pub mod tool_job;
+pub mod tool_registration;
 pub(crate) mod tool_settlement;
 pub(crate) mod tool_surface;
 pub mod turn_engine;
@@ -71,7 +73,7 @@ pub(crate) mod turn_suspend;
 pub use error::{QaqhError, QaqhResult};
 pub use progress::{AttemptBlocks, ProgressSink, ProgressStream};
 #[cfg(feature = "local-exec")]
-pub use qaqh_tools::process::exec_session::{
+pub use qaqh_tool_exec::exec_session::{
     ExecSessionManager, StopResult as ExecSessionStopResult,
 };
 #[cfg(not(feature = "local-exec"))]
@@ -153,7 +155,7 @@ pub(crate) mod test_env {
                 tmp
             });
             let _ = tmp;
-            crate::QaqhService::init(qaqh_config::platform::data_dir())
+            crate::QaqhService::init(qaqh_config_schema::platform::data_dir())
         })
     }
 }

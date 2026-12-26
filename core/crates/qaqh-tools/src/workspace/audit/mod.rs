@@ -167,7 +167,7 @@ fn audit_path() -> std::path::PathBuf {
     }
     #[cfg(not(test))]
     {
-        qaqh_config::platform::data_dir().join("audit.csv")
+        qaqh_config_schema::platform::data_dir().join("audit.csv")
     }
 }
 
@@ -178,7 +178,7 @@ pub fn audit_dir() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        qaqh_config::platform::data_dir().join("audit")
+        qaqh_config_schema::platform::data_dir().join("audit")
     }
 }
 
@@ -370,7 +370,7 @@ fn append_csv_to(path: &Path, entry: &AuditEntry) -> std::io::Result<()> {
 
 pub fn hash_args(args: &serde_json::Value) -> String {
     let json_str = serde_json::to_string(args).unwrap_or_default();
-    qaqh_config::sha256_hex(json_str.as_bytes())
+    qaqh_config_schema::sha256_hex(json_str.as_bytes())
 }
 
 pub fn args_size(args: &serde_json::Value) -> u64 {

@@ -326,7 +326,7 @@ fn desktop_system_prompt(
     if present("exec_command") {
         prompt.push_str(&format!(
             "default_shell: {}\n",
-            qaqh_tools::process::exec::shell::default_shell_name()
+            qaqh_tool_exec::exec::shell::default_shell_name()
         ));
     }
     if let Some(toolchains) = TOOLS_INFO.get() {
@@ -439,7 +439,7 @@ mod tests {
 
     fn spec_with_collaboration_tools() -> ProviderRequestSpec {
 
-        let surface = qaqh_tools::workspace::registration::build_session_tool_surface(
+        let surface = crate::tool_registration::build_session_tool_surface(
             std::sync::Arc::new(qaqh_tools::workspace::todo::MemoryTodoHost::default()),
             qaqh_subagent::v2::collaboration_v2_tools(std::sync::Arc::new(StubTaskHost)),
         );
@@ -528,7 +528,7 @@ mod tests {
             qaqh_llm::ProviderConfig::responses("https://example.com", "", "m", None),
             1024,
         );
-        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+        let manager = crate::tool_registration::build_tool_manager(std::sync::Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         with_tools.tools = Some(

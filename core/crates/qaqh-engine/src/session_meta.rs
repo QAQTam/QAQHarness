@@ -7,9 +7,9 @@ pub(crate) struct SessionMetadataPatch {
     pub model: Option<String>,
     pub archived: Option<bool>,
 
-    pub model_selection: Option<qaqh_config::provider::SettingValue<qaqh_config::provider::ModelSelection>>,
+    pub model_selection: Option<qaqh_config_schema::provider::SettingValue<qaqh_config_schema::provider::ModelSelection>>,
 
-    pub requested_model_selection: Option<qaqh_config::provider::SettingValue<qaqh_config::provider::ModelSelection>>,
+    pub requested_model_selection: Option<qaqh_config_schema::provider::SettingValue<qaqh_config_schema::provider::ModelSelection>>,
 
     pub tool_mode: Option<String>,
     pub custom_tools: Option<Vec<String>>,
@@ -29,16 +29,16 @@ pub(crate) enum TitleSource {
 
 pub(crate) fn model_selection_to_types(
     selection: qaqh_protocol::ModelSelection,
-) -> qaqh_config::provider::ModelSelection {
-    qaqh_config::provider::ModelSelection {
+) -> qaqh_config_schema::provider::ModelSelection {
+    qaqh_config_schema::provider::ModelSelection {
         provider_id: selection.provider_id,
         model_id: selection.model_id,
-        options: qaqh_config::provider::ModelSelectionOptions {
+        options: qaqh_config_schema::provider::ModelSelectionOptions {
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort,
             native_web_search: selection.options.native_web_search,
             provider_routing: selection.options.provider_routing.map(|r| {
-                qaqh_config::provider::OpenRouterProviderRouting {
+                qaqh_config_schema::provider::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,
@@ -51,18 +51,18 @@ pub(crate) fn model_selection_to_types(
 }
 
 pub(crate) fn setting_value_to_override(
-    value: qaqh_config::provider::SettingValue<qaqh_config::provider::ModelSelection>,
+    value: qaqh_config_schema::provider::SettingValue<qaqh_config_schema::provider::ModelSelection>,
 ) -> qaqh_protocol::SettingOverride<qaqh_protocol::ModelSelection> {
     match value {
-        qaqh_config::provider::SettingValue::Use { value } => {
+        qaqh_config_schema::provider::SettingValue::Use { value } => {
             qaqh_protocol::SettingOverride::Use(model_selection_to_vocab(value))
         }
-        qaqh_config::provider::SettingValue::Inherit => qaqh_protocol::SettingOverride::Inherit,
+        qaqh_config_schema::provider::SettingValue::Inherit => qaqh_protocol::SettingOverride::Inherit,
     }
 }
 
 pub(crate) fn model_selection_to_vocab(
-    selection: qaqh_config::provider::ModelSelection,
+    selection: qaqh_config_schema::provider::ModelSelection,
 ) -> qaqh_protocol::ModelSelection {
     qaqh_protocol::ModelSelection {
         provider_id: selection.provider_id,

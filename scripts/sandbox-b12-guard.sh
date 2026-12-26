@@ -17,7 +17,9 @@ for removed in \
   core/crates/qaqh-sandbox/src/win \
   core/crates/qaqh-sandbox/src/sbx_map.rs \
   core/crates/qaqh-tools/src/process/exec/sbx_bypass.rs \
-  core/crates/qaqh-tools/src/process/exec/redirect_guard.rs
+  core/crates/qaqh-tools/src/process/exec/redirect_guard.rs \
+  core/crates/qaqh-tool-exec/src/exec/sbx_bypass.rs \
+  core/crates/qaqh-tool-exec/src/exec/redirect_guard.rs
 do
   if [ -e "$removed" ]; then
     fail "legacy path still exists: $removed"
@@ -27,9 +29,16 @@ done
 prod_roots=(
   core/crates/qaqh-sandbox/src
   core/crates/qaqh-tools/src
+  core/crates/qaqh-tool-pty/src
+  core/crates/qaqh-tool-ptc/src
+  core/crates/qaqh-tool-explore/src
+  core/crates/qaqh-tool-web/src
+  core/crates/qaqh-tool-fs/src
+  core/crates/qaqh-tool-exec/src
   core/crates/qaqh-engine/src
   core/crates/qaqh-core/src
   core/crates/qaqh-protocol/src
+  core/crates/qaqh-config-schema/src
   core/crates/qaqh-config/src
   desktop/crates/qaqh-gpui-shell/src
 )
@@ -66,8 +75,11 @@ fi
 
 # 4. Only the sealed policy module may name mxc_sdk in production code.
 mxc_users="$(grep -RIl --include='*.rs' 'mxc_sdk' \
-  core/crates/qaqh-sandbox/src core/crates/qaqh-tools/src core/crates/qaqh-engine/src \
-  core/crates/qaqh-core/src desktop/crates/qaqh-gpui-shell/src \
+  core/crates/qaqh-sandbox/src core/crates/qaqh-tools/src \
+  core/crates/qaqh-tool-pty/src core/crates/qaqh-tool-ptc/src \
+  core/crates/qaqh-tool-explore/src core/crates/qaqh-tool-web/src \
+  core/crates/qaqh-tool-fs/src core/crates/qaqh-tool-exec/src \
+  core/crates/qaqh-engine/src core/crates/qaqh-core/src desktop/crates/qaqh-gpui-shell/src \
   | grep -vE '(/tests/|/tests\.rs$|_tests\.rs$)' | sort || true)"
 [ "$mxc_users" = "core/crates/qaqh-sandbox/src/mxc/policy.rs" ] \
   || fail "mxc_sdk may only be named in core/crates/qaqh-sandbox/src/mxc/policy.rs (got: ${mxc_users:-none})"
@@ -100,8 +112,11 @@ fi
 #      strictly inside core/crates/qaqh-sandbox/src/win_iso/.
 #    - Production Rust code must never shell out to icacls.exe (use Win32 SetSecurityInfo).
 iso_users="$(grep -RIlE --include='*.rs' 'Windows\.AI\.IsolationSession|processmodel\.dll' \
-  core/crates/qaqh-sandbox/src core/crates/qaqh-tools/src core/crates/qaqh-engine/src \
-  core/crates/qaqh-core/src desktop/crates/qaqh-gpui-shell/src \
+  core/crates/qaqh-sandbox/src core/crates/qaqh-tools/src \
+  core/crates/qaqh-tool-pty/src core/crates/qaqh-tool-ptc/src \
+  core/crates/qaqh-tool-explore/src core/crates/qaqh-tool-web/src \
+  core/crates/qaqh-tool-fs/src core/crates/qaqh-tool-exec/src \
+  core/crates/qaqh-engine/src core/crates/qaqh-core/src desktop/crates/qaqh-gpui-shell/src \
   | grep -vE '(/tests/|/tests\.rs$|_tests\.rs$)' \
   | grep -v '^core/crates/qaqh-sandbox/src/win_iso/' | sort || true)"
 if [ -n "$iso_users" ]; then

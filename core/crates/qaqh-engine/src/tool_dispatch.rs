@@ -307,7 +307,7 @@ impl SessionLoop {
             Ok(output) => {
                 let mut images = Vec::with_capacity(output.images.len());
                 for image in &output.images {
-                    match qaqh_config::image_store::store_image_b64(&image.data, &image.mime_type) {
+                    match qaqh_config_schema::image_store::store_image_b64(&image.data, &image.mime_type) {
                         Ok(sha256) => match qaqh_protocol::ContentHash::from_hex(&sha256) {
                             Ok(hash) => images.push(ImageRefView {
                                 hash,

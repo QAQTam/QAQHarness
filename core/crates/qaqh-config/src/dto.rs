@@ -1,6 +1,6 @@
 
 use crate::config::Config;
-use crate::profile::{
+use qaqh_config_schema::profile::{
     ConfigDto, ConfigPatch, ExecDto, GoalsDto, McpDto, McpServerDto, SandboxDto,
 };
 
@@ -163,7 +163,7 @@ mod tests {
         let mut cfg = Config::default();
         assert_eq!(cfg.exec.default_shell, None);
         let patch = ConfigPatch {
-            exec: Some(crate::profile::ExecPatch {
+            exec: Some(qaqh_config_schema::profile::ExecPatch {
                 default_shell: Some("Bash".into()),
             }),
             session_idle_unload_secs: Some(900),
@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(to_dto(&cfg).soft_handoff_tokens, 300_000);
 
         let auto = ConfigPatch {
-            exec: Some(crate::profile::ExecPatch {
+            exec: Some(qaqh_config_schema::profile::ExecPatch {
                 default_shell: Some("auto".into()),
             }),
             session_idle_unload_secs: Some(0),
@@ -197,7 +197,7 @@ mod tests {
         assert!(cfg.sandbox.enabled);
         assert!(!cfg.sandbox.allow_network);
         let patch = ConfigPatch {
-            sandbox: Some(crate::profile::SandboxPatch {
+            sandbox: Some(qaqh_config_schema::profile::SandboxPatch {
                 enabled: Some(false),
                 allow_network: Some(true),
             }),
@@ -210,7 +210,7 @@ mod tests {
         assert!(to_dto(&cfg).sandbox.allow_network);
 
         let patch_on = ConfigPatch {
-            sandbox: Some(crate::profile::SandboxPatch {
+            sandbox: Some(qaqh_config_schema::profile::SandboxPatch {
                 enabled: Some(true),
                 allow_network: Some(false),
             }),
@@ -228,7 +228,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.goals.max_token_budget = Some(120);
         let patch = ConfigPatch {
-            goals: Some(crate::profile::GoalsPatch {
+            goals: Some(qaqh_config_schema::profile::GoalsPatch {
                 enabled: Some(false),
                 max_token_budget: Some(None),
             }),

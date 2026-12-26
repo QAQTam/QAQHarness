@@ -12,7 +12,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::assets::IconName;
-use qaqh_config::profile::{
+use qaqh_config_schema::profile::{
     ConfigPatch, ExecPatch, GoalsPatch, ModelDef, ProfilesDocument, ProviderDef, SandboxPatch,
 };
 use qaqh_protocol::{CredentialSource, JsonText, ModelSelection, SettingOverride, Wire};
@@ -996,7 +996,7 @@ fn dsaccount_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palet
                         .default_model_selection
                         .as_ref()
                         .is_some_and(|m| m.provider_id == *provider_id && m.model_id == *model_id);
-                    let valid = qaqh_config::profile::resolve_model_selection(
+                    let valid = qaqh_config_schema::profile::resolve_model_selection(
                         catalog,
                         &qaqh_gpui_session::store::profile_selection(&selection),
                     )
@@ -2441,7 +2441,7 @@ fn provider_card(
             }),
         )
     });
-    let can_probe = !is_ds_oauth && provider.wire != qaqh_config::provider::Wire::Gemini;
+    let can_probe = !is_ds_oauth && provider.wire != qaqh_config_schema::provider::Wire::Gemini;
     let probe_provider_id = id.to_owned();
     let probe_provider_name = provider.name.clone();
     let probe_models = can_probe.then(|| {
@@ -2646,7 +2646,7 @@ fn model_row(
         .as_ref()
         .is_some_and(|m| m.provider_id == provider_id && m.model_id == model_id);
     let id = format!("{provider_id}/{model_id}");
-    let valid = qaqh_config::profile::resolve_model_selection(
+    let valid = qaqh_config_schema::profile::resolve_model_selection(
         catalog,
         &qaqh_gpui_session::store::profile_selection(&selection),
     )

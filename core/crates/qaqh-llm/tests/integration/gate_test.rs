@@ -915,7 +915,7 @@ async fn endpoint_retry_spec_drives_actual_retry_behavior() {
         None,
     )
 
-    .with_retry(Some(qaqh_config::provider::RetrySpec {
+    .with_retry(Some(qaqh_config_schema::provider::RetrySpec {
         max_retries: 5,
         base_delay_secs: 0,
         max_delay_secs: 0,
@@ -963,7 +963,7 @@ async fn huge_retry_after_header_aborts_fast() {
         ],
     ]);
 
-    let provider = make_provider(&mock).with_retry(Some(qaqh_config::provider::RetrySpec {
+    let provider = make_provider(&mock).with_retry(Some(qaqh_config_schema::provider::RetrySpec {
         max_retries: 5,
         base_delay_secs: 1,
         max_delay_secs: 1,
@@ -1006,7 +1006,7 @@ async fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
     use std::time::Duration;
     let none = RetryPolicy::from_spec(None);
     assert_eq!(none, RetryPolicy::default());
-    let zeros = RetryPolicy::from_spec(Some(&qaqh_config::provider::RetrySpec {
+    let zeros = RetryPolicy::from_spec(Some(&qaqh_config_schema::provider::RetrySpec {
         max_retries: 0,
         base_delay_secs: 0,
         max_delay_secs: 0,
@@ -1016,7 +1016,7 @@ async fn retry_policy_from_spec_falls_back_to_defaults_on_zero_fields() {
     assert_eq!(zeros.base_delay, Duration::from_secs(1));
     assert_eq!(zeros.max_delay, Duration::from_secs(30));
     assert_eq!(zeros.idle_timeout, Duration::from_secs(300));
-    let custom = RetryPolicy::from_spec(Some(&qaqh_config::provider::RetrySpec {
+    let custom = RetryPolicy::from_spec(Some(&qaqh_config_schema::provider::RetrySpec {
         max_retries: 8,
         base_delay_secs: 2,
         max_delay_secs: 60,
@@ -1551,7 +1551,7 @@ async fn tool_result_image_ref_is_lowered_to_data_uri() {
     unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
 
     let b64 = "aGVsbG8gcXNxai1pbWFnZQ==";
-    let sha = qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image");
+    let sha = qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image");
 
     let scenario = vec![
         SseChunk::text("seen"),
@@ -1651,7 +1651,7 @@ fn anthropic_usage_scenario(input_tokens: u32, cache_read: u32) -> Vec<mock_serv
     ]
 }
 
-fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_config::provider::ProviderUsage {
+fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_config_schema::provider::ProviderUsage {
     events
         .iter()
         .rev()
@@ -1667,7 +1667,7 @@ fn anthropic_usage_from(events: &[StreamEvent]) -> qaqh_config::provider::Provid
 async fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
     let mock = MockServer::new(anthropic_usage_scenario(6_835, 6_144));
     let mut provider = make_anthropic_provider(&mock);
-    provider.cache_usage_semantics = qaqh_config::provider::CacheUsageSemantics::Inclusive;
+    provider.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Inclusive;
 
     let events = collect_events_with_effort(&provider, vec![Message::user("Hi")], None, None).await;
     let usage = anthropic_usage_from(&events);
@@ -1681,7 +1681,7 @@ async fn anthropic_inclusive_usage_does_not_double_count_the_cached_prefix() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_usage_semantics_auto_latches_on_the_second_agreeing_sample() {
-    async fn run(mock: &MockServer, session: &str) -> qaqh_config::provider::ProviderUsage {
+    async fn run(mock: &MockServer, session: &str) -> qaqh_config_schema::provider::ProviderUsage {
         let provider = make_anthropic_provider(mock);
         let mut events = Vec::new();
         let result = qaqh_llm::chat_stream(
@@ -2490,8 +2490,8 @@ async fn bigmodel_coding_plan_generic_chat_sse_reports_cache_hit_rate() {
         "glm-5.3-flash",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
         true,
         None,
     );
@@ -2560,8 +2560,8 @@ async fn bigmodel_chat_contract_omits_openai_stream_options_and_clamps_ultra_eff
         "glm-5.3-flash",
         None,
         None,
-        qaqh_config::provider::ThinkingParamMode::OpenAi,
-        qaqh_config::provider::CacheTokenField::PromptDetailsCached,
+        qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+        qaqh_config_schema::provider::CacheTokenField::PromptDetailsCached,
         true,
         None,
     );

@@ -1,5 +1,5 @@
 
-use qaqh_config::profile::{ModelDef, ModelSelection, ProfilesStore, ProviderDef};
+use qaqh_config_schema::profile::{ModelDef, ModelSelection, ProfilesStore, ProviderDef};
 use serde_json::{Value, json};
 
 use crate::error::{QaqhError, QaqhResult};
@@ -7,7 +7,7 @@ use crate::service::QaqhService;
 use crate::service::providers::types::{ProviderUpsertDto, SecretWrite};
 
 pub(crate) fn load_catalog() -> QaqhResult<ProfilesStore> {
-    ProfilesStore::load_or_create(&qaqh_config::profile::default_providers_path())
+    ProfilesStore::load_or_create(&qaqh_config_schema::profile::default_providers_path())
         .map_err(|error| QaqhError::context("load providers catalog failed", error))
 }
 
@@ -50,7 +50,7 @@ pub(crate) fn check_revision(store: &ProfilesStore, expected: Option<u64>) -> Qa
             .check_revision(expected)
             .map_err(|error| match error {
 
-                qaqh_config::profile::ProfileStoreError::RevisionConflict { expected, actual } => {
+                qaqh_config_schema::profile::ProfileStoreError::RevisionConflict { expected, actual } => {
                     QaqhError::Conflict {
                         message: format!(
                             "config revision conflict: expected {expected}, current {actual}"
@@ -86,7 +86,7 @@ impl QaqhService {
             .model_selection
             .or_else(|| store.document().default_model_selection.clone())
             .ok_or_else(|| QaqhError::invalid("请先在电脑端设置默认服务商和模型"))?;
-        let effective = qaqh_config::profile::resolve_model_selection(store.document(), &selection)
+        let effective = qaqh_config_schema::profile::resolve_model_selection(store.document(), &selection)
             .map_err(QaqhError::message)?;
         let mode = match meta.tool_mode.as_str() {
             "minimal" | "minimal:b" | "minimal:c" => qaqh_protocol::ToolMode::Core,
@@ -110,7 +110,7 @@ impl QaqhService {
     }
 
     pub fn provider_presets(&self) -> QaqhResult<Value> {
-        serde_json::to_value(qaqh_config::profile::PROVIDER_PRESETS)
+        serde_json::to_value(qaqh_config_schema::profile::PROVIDER_PRESETS)
             .map_err(|error| QaqhError::invalid(format!("serialize presets: {error}")))
     }
 
@@ -128,8 +128,8 @@ impl QaqhService {
             return Err(QaqhError::invalid("provider base_url must be non-empty"));
         }
         validate_base_url(&dto.base_url)?;
-        if dto.credential == qaqh_config::provider::CredentialSource::DeepseekAccount {
-            if dto.wire != qaqh_config::provider::Wire::Responses {
+        if dto.credential == qaqh_config_schema::provider::CredentialSource::DeepseekAccount {
+            if dto.wire != qaqh_config_schema::provider::Wire::Responses {
                 return Err(QaqhError::invalid(
                     "DeepSeek account credential requires wire = responses",
                 ));
@@ -250,7 +250,7 @@ impl QaqhService {
     ) -> QaqhResult<Value> {
         let mut store = load_catalog()?;
         check_revision(&store, expected_revision)?;
-        qaqh_config::profile::resolve_model_selection(store.document(), &selection)
+        qaqh_config_schema::profile::resolve_model_selection(store.document(), &selection)
             .map_err(QaqhError::message)?;
         store
             .set_default_model_selection(selection)

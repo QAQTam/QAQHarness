@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/qaqh-llm",
+    "crates/qaqh-config-schema",
     "crates/qaqh-config",
     "crates/qaqh-protocol",
     "crates/qaqh-skills",
@@ -9,6 +10,12 @@ members = [
     "crates/qaqh-engine",
     "crates/qaqh-transport",
     "crates/qaqh-core",
+    "crates/qaqh-tool-pty",
+    "crates/qaqh-tool-ptc",
+    "crates/qaqh-tool-explore",
+    "crates/qaqh-tool-web",
+    "crates/qaqh-tool-fs",
+    "crates/qaqh-tool-exec",
     "crates/qaqh-tools",
     "crates/qaqh-sandbox",
     "crates/qaqh-tool-core",

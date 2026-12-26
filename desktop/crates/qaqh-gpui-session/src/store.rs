@@ -24,7 +24,7 @@ use qaqh_protocol::{
 };
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use qaqh_config::profile::ProfilesDocument;
+use qaqh_config_schema::profile::ProfilesDocument;
 use qaqh_protocol::{
     AccountRequest, AskAnswer, BlockKind, BlockView, CompactionSummary, ExecSessionSnapshot,
     GoalView, ImageRefView, InteractionView, SessionEventFrame, SessionRequest, SessionSummary,
@@ -1694,13 +1694,13 @@ pub fn model_options_from(catalog: &ProfilesDocument) -> Vec<ModelSelection> {
                 })
         })
         .filter(|model| {
-            qaqh_config::profile::resolve_model_selection(catalog, &profile_selection(model)).is_ok()
+            qaqh_config_schema::profile::resolve_model_selection(catalog, &profile_selection(model)).is_ok()
         })
         .collect()
 }
 
 /// 配置文档的模型选择 → V3 会话绑定(同名字段跨 crate 的唯二接缝之一)。
-pub fn selection_from_profile(selection: &qaqh_config::profile::ModelSelection) -> ModelSelection {
+pub fn selection_from_profile(selection: &qaqh_config_schema::profile::ModelSelection) -> ModelSelection {
     ModelSelection {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
@@ -1718,11 +1718,11 @@ pub fn selection_from_profile(selection: &qaqh_config::profile::ModelSelection) 
 }
 
 /// V3 会话绑定 → 配置文档的模型选择(目录解析/预设匹配用)。
-pub fn profile_selection(selection: &ModelSelection) -> qaqh_config::profile::ModelSelection {
-    qaqh_config::profile::ModelSelection {
+pub fn profile_selection(selection: &ModelSelection) -> qaqh_config_schema::profile::ModelSelection {
+    qaqh_config_schema::profile::ModelSelection {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
-        options: qaqh_config::profile::model::ModelSelectionOptions {
+        options: qaqh_config_schema::profile::model::ModelSelectionOptions {
             max_output_tokens: selection.options.max_output_tokens,
             reasoning_effort: selection.options.reasoning_effort.clone(),
             native_web_search: selection.options.native_web_search,
@@ -1737,7 +1737,7 @@ pub fn profile_selection(selection: &ModelSelection) -> qaqh_config::profile::Mo
 
 /// 配置域路由偏好 → 线缆域路由偏好(两域 DTO 同形,逐字段搬运,禁止静默丢弃)。
 fn routing_to_protocol(
-    routing: &qaqh_config::profile::OpenRouterProviderRouting,
+    routing: &qaqh_config_schema::profile::OpenRouterProviderRouting,
 ) -> qaqh_protocol::OpenRouterProviderRouting {
     qaqh_protocol::OpenRouterProviderRouting {
         only: routing.only.clone(),
@@ -1751,8 +1751,8 @@ fn routing_to_protocol(
 /// 线缆域路由偏好 → 配置域路由偏好(同上,反向)。
 fn routing_to_profile(
     routing: &qaqh_protocol::OpenRouterProviderRouting,
-) -> qaqh_config::profile::OpenRouterProviderRouting {
-    qaqh_config::profile::OpenRouterProviderRouting {
+) -> qaqh_config_schema::profile::OpenRouterProviderRouting {
+    qaqh_config_schema::profile::OpenRouterProviderRouting {
         only: routing.only.clone(),
         allow_fallbacks: routing.allow_fallbacks,
         order: routing.order.clone(),
@@ -2055,7 +2055,7 @@ pub fn next_model<'a>(
     next_option(options, current)
 }
 
-pub fn model_effort_levels(catalog: &qaqh_config::profile::ProfilesDocument, model: &ModelSelection) -> Vec<String> {
+pub fn model_effort_levels(catalog: &qaqh_config_schema::profile::ProfilesDocument, model: &ModelSelection) -> Vec<String> {
     catalog.providers.get(&model.provider_id)
         .and_then(|provider| provider.models.get(&model.model_id))
         .filter(|model| model.capabilities.reasoning)
@@ -2063,7 +2063,7 @@ pub fn model_effort_levels(catalog: &qaqh_config::profile::ProfilesDocument, mod
 }
 
 pub fn model_default_effort(
-    catalog: &qaqh_config::profile::ProfilesDocument,
+    catalog: &qaqh_config_schema::profile::ProfilesDocument,
     model: &ModelSelection,
 ) -> Option<String> {
     catalog

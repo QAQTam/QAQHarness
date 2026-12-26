@@ -61,7 +61,7 @@ pub struct SessionApprovalStore {
 fn shell_key(hint: Option<&str>) -> &'static str {
     // 未指定 shell 时以执行层实际采用的缺省 shell 为准，而不是平台缺省值：
     // 否则同一条命令在“带 / 不带 shell 字段”时会落进两个授权桶。
-    let hint = hint.unwrap_or_else(|| qaqh_tools::process::exec::shell::default_shell_name());
+    let hint = hint.unwrap_or_else(|| qaqh_tool_exec::exec::shell::default_shell_name());
     match exec_shell_kind(Some(hint)) {
         qaqh_tools::workspace::permission::ExecShellKind::Posix => "posix",
         qaqh_tools::workspace::permission::ExecShellKind::PowerShell => "powershell",
@@ -502,7 +502,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use qaqh_config::policy::NetworkPolicy;
+    use qaqh_config_schema::policy::NetworkPolicy;
 
     #[test]
     fn exec_prefix_is_the_visible_trimmed_command_and_empty_never_grants() {
@@ -701,7 +701,7 @@ mod tests {
             .is_ok(),
             "inside-workspace targets stay handled by existing workspace mount (not widened)"
         );
-        let home = qaqh_config::platform::home_dir();
+        let home = qaqh_config_schema::platform::home_dir();
         if home.is_absolute() {
             assert!(
                 approved_write_sandbox_spec(
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn grant_key_defaults_to_the_shell_the_exec_layer_actually_uses() {
-        let detected = qaqh_tools::process::exec::shell::default_shell_name();
+        let detected = qaqh_tool_exec::exec::shell::default_shell_name();
         let mut store = SessionApprovalStore::default();
         store.grant(
             "exec_command",

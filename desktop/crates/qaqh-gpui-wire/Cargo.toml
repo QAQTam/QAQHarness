@@ -14,7 +14,7 @@ futures = { workspace = true }
 qaqh-client = { workspace = true }
 qaqh-protocol = { workspace = true }
 qaqh-transport = { workspace = true }
-qaqh-config = { workspace = true }
+qaqh-config-schema = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # 桥线程 time/select/spawn;runtime 复用 qaqh-client 的全局运行时。

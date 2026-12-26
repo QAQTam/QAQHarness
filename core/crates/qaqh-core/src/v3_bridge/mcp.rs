@@ -3,7 +3,8 @@ use std::time::Instant;
 
 use qaqh_config::config::{McpServerConfig, McpServerOrigin, McpTransportKind};
 use qaqh_config::secrets::SecretStore;
-use qaqh_config::{Config, ConfigStore};
+use qaqh_config::Config;
+use qaqh_config_schema::ConfigStore;
 use qaqh_protocol::{
     DaemonEvent, McpConnState, McpExternalCandidate, McpExternalScan, McpImportOutcome,
     McpProbeOutcome, McpRequest, McpResponse, McpRuntimeSnapshot, McpSecretEntry, McpSecretInput,

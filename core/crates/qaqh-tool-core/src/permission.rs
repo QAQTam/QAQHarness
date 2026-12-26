@@ -1,2 +1,2 @@
 
-pub use qaqh_config::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};
+pub use qaqh_config_schema::policy::{PermissionDecision, PermissionLevel, PermissionRisk, ToolCategory};

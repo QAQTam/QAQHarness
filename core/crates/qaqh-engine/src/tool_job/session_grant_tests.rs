@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use qaqh_config::policy::NetworkPolicy;
+use qaqh_config_schema::policy::NetworkPolicy;
 use qaqh_protocol::{PermissionGrantScope, PermissionRequestView};
 use qaqh_tools::workspace::permission::ToolCategory;
 use qaqh_tools::workspace::tool_api::{
@@ -167,12 +167,12 @@ fn port_for(base: &Path, workspace_root: &Path) -> WorkspaceToolPort {
     let owner = owners.get_or_create(SESSION_ID);
     WorkspaceToolPort::new(
         SESSION_ID,
-        qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+        crate::tool_registration::build_tool_manager(Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         )),
         ToolPolicySnapshot::workspace_write(workspace_root.to_path_buf()),
         owner.lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     )
 }
 
@@ -549,7 +549,7 @@ struct ApprovalHarness {
     store: Arc<TrustedFolderStore>,
     ws: PathBuf,
     _temp: tempfile::TempDir,
-    _data_root: qaqh_config::platform::DataRootOverride,
+    _data_root: qaqh_config_schema::platform::DataRootOverride,
 }
 
 impl ApprovalHarness {
@@ -561,7 +561,7 @@ impl ApprovalHarness {
         let ws = base.join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         let data_root_guard =
-            qaqh_config::platform::push_data_root(&data_root).expect("pin temp data root");
+            qaqh_config_schema::platform::push_data_root(&data_root).expect("pin temp data root");
         let store = Arc::new(TrustedFolderStore::load_default());
         let owners = Arc::new(
             qaqh_session::owner::OwnerDirectory::open(base.join("owners.db"))
@@ -570,12 +570,12 @@ impl ApprovalHarness {
         let owner = owners.get_or_create(SESSION_ID);
         let port = Arc::new(WorkspaceToolPort::new(
             SESSION_ID,
-            qaqh_tools::workspace::registration::build_tool_manager(Arc::new(
+            crate::tool_registration::build_tool_manager(Arc::new(
                 qaqh_tools::workspace::todo::MemoryTodoHost::default(),
             )),
             ToolPolicySnapshot::workspace_write(ws.clone()),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         port.set_trusted_store(Some(Arc::clone(&store)));
         let provider = qaqh_llm::ProviderConfig::chat(
@@ -584,8 +584,8 @@ impl ApprovalHarness {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
@@ -603,7 +603,7 @@ impl ApprovalHarness {
     }
 
     fn data_root(&self) -> PathBuf {
-        qaqh_config::platform::data_dir()
+        qaqh_config_schema::platform::data_dir()
     }
 
     fn persisted_store_file(&self) -> PathBuf {
@@ -790,7 +790,7 @@ async fn direct_child_of_self_managed_parent_is_not_trusted_through_its_parent()
 #[tokio::test]
 async fn approval_paths_in_skill_directories_never_enter_trust_or_persist() {
     let _root_lock = DATA_ROOT_LOCK.lock().await;
-    let home = qaqh_config::platform::home_dir();
+    let home = qaqh_config_schema::platform::home_dir();
     let skill_file = home
         .join(".claude")
         .join("skills")
@@ -1011,7 +1011,7 @@ fn recording_port(
         Arc::new(Mutex::new(mgr)),
         ToolPolicySnapshot::workspace_write(workspace_root.to_path_buf()),
         owners.get_or_create(SESSION_ID).lifecycle(),
-        Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+        Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
     )
 }
 
@@ -1038,7 +1038,7 @@ fn single_grant(port: &WorkspaceToolPort, request: &ToolRequest) {
 
 async fn recording_fixture() -> (
     tempfile::TempDir,
-    qaqh_config::platform::DataRootOverride,
+    qaqh_config_schema::platform::DataRootOverride,
     Arc<qaqh_session::owner::OwnerDirectory>,
     WorkspaceToolPort,
     Arc<Mutex<Option<SandboxSpec>>>,
@@ -1047,7 +1047,7 @@ async fn recording_fixture() -> (
     let temp = tempfile::tempdir().unwrap();
     let data_root = temp.path().join("data-root");
     std::fs::create_dir_all(&data_root).unwrap();
-    let guard = qaqh_config::platform::push_data_root(&data_root).expect("pin temp data root");
+    let guard = qaqh_config_schema::platform::push_data_root(&data_root).expect("pin temp data root");
     let ws = temp.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     let owners = Arc::new(

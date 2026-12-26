@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use qaqh_config::provider::CacheUsageSemantics;
+use qaqh_config_schema::provider::CacheUsageSemantics;
 
 const INCLUSIVE_RATIO: f64 = 0.9;
 

@@ -30,14 +30,14 @@ fn server_with_secret(name: &str, secret: &str) -> McpServerUpsert {
 #[test]
 fn mcp_upsert_writes_secret_store_without_plaintext_in_config() {
     let data = tempfile::tempdir().unwrap();
-    let _guard = qaqh_config::platform::push_data_root(data.path()).unwrap();
+    let _guard = qaqh_config_schema::platform::push_data_root(data.path()).unwrap();
     let secret = "sk-live-upsert-9d1f";
     let upsert = server_with_secret("docs", secret);
 
     let (config, stored) = apply_upsert(&upsert).expect("upsert must succeed");
 
     let config_text = std::fs::read_to_string(
-        qaqh_config::platform::config_path(),
+        qaqh_config_schema::platform::config_path(),
     )
     .expect("config.toml must exist");
     assert!(
@@ -78,7 +78,7 @@ fn mcp_upsert_writes_secret_store_without_plaintext_in_config() {
 #[test]
 fn upsert_rejects_keep_secret_ref_to_unregistered_secret() {
     let data = tempfile::tempdir().unwrap();
-    let _guard = qaqh_config::platform::push_data_root(data.path()).unwrap();
+    let _guard = qaqh_config_schema::platform::push_data_root(data.path()).unwrap();
     let mut upsert = server_with_secret("docs", "sk-whatever");
     upsert.headers = vec![McpSecretEntry {
         key: "Authorization".to_owned(),
@@ -90,7 +90,7 @@ fn upsert_rejects_keep_secret_ref_to_unregistered_secret() {
         "{error:?}"
     );
     assert!(
-        !qaqh_config::platform::config_path().exists(),
+        !qaqh_config_schema::platform::config_path().exists(),
         "校验失败不得写出 config.toml"
     );
 }
@@ -98,7 +98,7 @@ fn upsert_rejects_keep_secret_ref_to_unregistered_secret() {
 #[test]
 fn upsert_refuses_to_overwrite_plugin_managed_server() {
     let data = tempfile::tempdir().unwrap();
-    let _guard = qaqh_config::platform::push_data_root(data.path()).unwrap();
+    let _guard = qaqh_config_schema::platform::push_data_root(data.path()).unwrap();
     let mut config = Config::default();
     let mut plugin_server = McpServerConfig::default();
     plugin_server.command = "plugin-bin".to_owned();

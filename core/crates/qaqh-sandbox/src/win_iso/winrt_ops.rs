@@ -49,6 +49,30 @@ pub struct IIsoSessionError_Vtbl {
 }
 
 windows_core::imp::define_interface!(
+    IIsoSessionErrorPreview2,
+    IIsoSessionErrorPreview2_Vtbl,
+    0xd01fc5cc_fdfc_513a_9045_235932a03212
+);
+#[repr(C)]
+pub struct IIsoSessionErrorPreview2_Vtbl {
+    base__: windows_core::IInspectable_Vtbl,
+    Diagnostics: unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut core::ffi::c_void) -> HRESULT,
+    FailingStage: unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut core::ffi::c_void) -> HRESULT,
+    UnderlyingError: unsafe extern "system" fn(*mut core::ffi::c_void, *mut HRESULT) -> HRESULT,
+}
+
+windows_core::imp::define_interface!(
+    IIsoSessionErrorPreview3,
+    IIsoSessionErrorPreview3_Vtbl,
+    0xa81bc040_b534_5786_986e_9530bd12e588
+);
+#[repr(C)]
+pub struct IIsoSessionErrorPreview3_Vtbl {
+    base__: windows_core::IInspectable_Vtbl,
+    Format: unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut core::ffi::c_void) -> HRESULT,
+}
+
+windows_core::imp::define_interface!(
     IIsoSessionResult,
     IIsoSessionResult_Vtbl,
     0xc0f5de66_c487_571c_87a0_13a0854a7db0
@@ -134,6 +158,23 @@ pub struct IIsoSessionProcess_Vtbl {
     SendCtrlClose: unsafe extern "system" fn(*mut core::ffi::c_void) -> HRESULT,
     Terminate: unsafe extern "system" fn(*mut core::ffi::c_void) -> HRESULT,
     WaitForExit: unsafe extern "system" fn(*mut core::ffi::c_void, u32, *mut i32) -> HRESULT,
+}
+
+windows_core::imp::define_interface!(
+    IIsoSessionProcessPreview2,
+    IIsoSessionProcessPreview2_Vtbl,
+    0xeb6a3efa_736d_5301_a241_6d36eda0905a
+);
+#[repr(C)]
+pub struct IIsoSessionProcessPreview2_Vtbl {
+    base__: windows_core::IInspectable_Vtbl,
+    IsRunning: unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> HRESULT,
+    AddExited: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> HRESULT,
+    RemoveExited: unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> HRESULT,
 }
 
 #[repr(transparent)]
@@ -312,16 +353,79 @@ fn check_iso_error(op: &str, err_ptr: *mut core::ffi::c_void) -> Result<(), IsoE
     }
     let mut code = HRESULT(0);
     let mut msg_raw: *mut core::ffi::c_void = core::ptr::null_mut();
-    // SAFETY: calling IIsoSessionError::Code / Message through verified vtable.
+    let mut rem_raw: *mut core::ffi::c_void = core::ptr::null_mut();
+    // SAFETY: calling IIsoSessionError::Code / Message / Remediation through verified vtable.
     unsafe {
-        let _ = (Interface::vtable(&err_obj).Code)(Interface::as_raw(&err_obj), &mut code);
-        let _ = (Interface::vtable(&err_obj).Message)(Interface::as_raw(&err_obj), &mut msg_raw);
+        let vtbl = Interface::vtable(&err_obj);
+        let raw = Interface::as_raw(&err_obj);
+        let _ = (vtbl.Code)(raw, &mut code);
+        let _ = (vtbl.Message)(raw, &mut msg_raw);
+        let _ = (vtbl.Remediation)(raw, &mut rem_raw);
     }
     let message = hstring_from_raw(msg_raw);
-    Err(IsoError::new(
+    let remediation = non_empty(hstring_from_raw(rem_raw));
+
+    // Runtime QI probe for Preview2/Preview3 diagnostics (available on 26340+, absent on older builds).
+    let mut diag = super::IsoErrorDiagnostics {
+        hresult: Some(code.0 as u32),
+        remediation,
+        ..Default::default()
+    };
+    if let Ok(err2) = err_obj.cast::<IIsoSessionErrorPreview2>() {
+        let mut diag_raw: *mut core::ffi::c_void = core::ptr::null_mut();
+        let mut stage_raw: *mut core::ffi::c_void = core::ptr::null_mut();
+        let mut underlying = HRESULT(0);
+        // SAFETY: verified Preview2 vtable slots (Diagnostics, FailingStage, UnderlyingError).
+        unsafe {
+            let v2 = Interface::vtable(&err2);
+            let r2 = Interface::as_raw(&err2);
+            let _ = (v2.Diagnostics)(r2, &mut diag_raw);
+            let _ = (v2.FailingStage)(r2, &mut stage_raw);
+            if (v2.UnderlyingError)(r2, &mut underlying).is_ok() && underlying.0 != 0 {
+                diag.underlying_error = Some(underlying.0 as u32);
+            }
+        }
+        diag.diagnostics = non_empty(hstring_from_raw(diag_raw));
+        diag.failing_stage = non_empty(hstring_from_raw(stage_raw));
+    }
+    if let Ok(err3) = err_obj.cast::<IIsoSessionErrorPreview3>() {
+        let mut fmt_raw: *mut core::ffi::c_void = core::ptr::null_mut();
+        // SAFETY: verified Preview3::Format vtable slot.
+        unsafe {
+            let _ = (Interface::vtable(&err3).Format)(Interface::as_raw(&err3), &mut fmt_raw);
+        }
+        diag.formatted = non_empty(hstring_from_raw(fmt_raw));
+    }
+
+    let summary = match (&diag.failing_stage, diag.underlying_error, &diag.diagnostics) {
+        (Some(stage), Some(under), Some(detail)) => format!(
+            "{op} failed (hr=0x{:08X}, stage={stage}, underlying=0x{under:08X}): {message} — {detail}",
+            code.0 as u32
+        ),
+        (Some(stage), _, Some(detail)) => format!(
+            "{op} failed (hr=0x{:08X}, stage={stage}): {message} — {detail}",
+            code.0 as u32
+        ),
+        (_, Some(under), Some(detail)) => format!(
+            "{op} failed (hr=0x{:08X}, underlying=0x{under:08X}): {message} — {detail}",
+            code.0 as u32
+        ),
+        _ => format!("{op} failed (hr=0x{:08X}): {message}", code.0 as u32),
+    };
+    Err(IsoError::with_diagnostics(
         IsoErrorCode::WinRtError,
-        format!("{op} failed (hr=0x{:08X}): {message}", code.0 as u32),
+        summary,
+        diag,
     ))
+}
+
+fn non_empty(s: String) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 fn hstring_from_raw(raw: *mut core::ffi::c_void) -> String {
@@ -734,6 +838,18 @@ impl IsoProcessHandle {
         .ok()
         .map_err(|err| IsoError::new(IsoErrorCode::ProcessError, format!("ExitCode: {err}")))?;
         Ok(code)
+    }
+
+    /// Non-blocking liveness query via `IIsoSessionProcessPreview2::IsRunning`.
+    /// Returns `None` on OS builds that do not expose Preview2.
+    pub fn is_running(&self) -> Option<bool> {
+        let proc2 = self.process.cast::<IIsoSessionProcessPreview2>().ok()?;
+        let mut running = false;
+        // SAFETY: verified Preview2::IsRunning vtable slot.
+        let hr = unsafe {
+            (Interface::vtable(&proc2).IsRunning)(Interface::as_raw(&proc2), &mut running)
+        };
+        if hr.is_ok() { Some(running) } else { None }
     }
 
     pub fn clone_stdin(&self) -> Result<Box<dyn Write + Send>, IsoError> {

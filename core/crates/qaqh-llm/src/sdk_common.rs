@@ -9,7 +9,7 @@ use crate::{
     ResponseLimits, gateway::{ProviderConfig, StreamEvent, safe_provider_error_body},
     model::{ContentPart, Message}, retry::RetryPolicy as SdkRetryPolicy,
 };
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 use reqwest::header::{HeaderName, HeaderValue};
 
 use super::transport::{

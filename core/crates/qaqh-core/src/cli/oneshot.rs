@@ -364,7 +364,7 @@ fn decide_interaction(
 
 fn execute(options: &RunOptions) -> Result<i32, String> {
     let data_root =
-        qaqh_config::platform::ensure_data_root().map_err(|error| error.to_string())?;
+        qaqh_config_schema::platform::ensure_data_root().map_err(|error| error.to_string())?;
     let channel = crate::runtime::daemon_channel();
     let runtime = crate::cli::build_daemon_runtime().map_err(|error| error.to_string())?;
     match runtime.block_on(probe::probe(&data_root, &channel, "oneshot-probe")) {

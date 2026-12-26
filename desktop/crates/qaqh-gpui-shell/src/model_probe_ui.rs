@@ -6,7 +6,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Entity, FontWeight, SharedString, Window, div, px};
-use qaqh_config::profile::ModelDef;
+use qaqh_config_schema::profile::ModelDef;
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, card_padded, pill};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;

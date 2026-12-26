@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use qaqh_protocol::{BlockId, ContentRef, ToolCallId, TurnId};
 use qaqh_protocol::{BlockKind, BlockView, ImageRefView};
 #[cfg(test)]
-use qaqh_config::provider::ProviderUsage;
+use qaqh_config_schema::provider::ProviderUsage;
 #[cfg(test)]
 use qaqh_llm::model::Message;
 use tokio::sync::watch;
@@ -573,8 +573,8 @@ impl SessionLoop {
                 if let Some(hooks) = self.hooks_ref() {
                     hooks
                         .observe(
-                            qaqh_config::hooks::HookEventName::PostToolUseFailure,
-                            qaqh_config::hooks::HookPayload::ToolUse {
+                            qaqh_config_schema::hooks::HookEventName::PostToolUseFailure,
+                            qaqh_config_schema::hooks::HookPayload::ToolUse {
                                 tool_name: name.to_string(),
                                 tool_input: effective_input.clone(),
                                 tool_output: None,
@@ -840,7 +840,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(mgr)),
             ToolPolicySnapshot::workspace_write(dir.path()),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         port.install_native_registry(reg);
         let provider = qaqh_llm::ProviderConfig::chat(
@@ -849,8 +849,8 @@ mod tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );

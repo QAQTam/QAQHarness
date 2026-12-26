@@ -12,7 +12,7 @@ use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
-use qaqh_config::policy::NetworkPolicy;
+use qaqh_config_schema::policy::NetworkPolicy;
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::{

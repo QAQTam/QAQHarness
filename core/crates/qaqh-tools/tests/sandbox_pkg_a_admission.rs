@@ -364,7 +364,7 @@ fn admission_order_and_unclassified_proof_end_to_end() {
         // 但参数落在会话数据目录（受保护/自管理面）→ 必须由靠前规则决定：审批。
         // `$()` 版本在旧实现里会被 Unclassified 短路后自动放行（红）。
         // ------------------------------------------------------------------
-        let sessions = qaqh_config::platform::sessions_dir();
+        let sessions = qaqh_config_schema::platform::sessions_dir();
         assert!(
             sessions.is_absolute(),
             "test requires an absolute sessions dir, got {sessions:?}"

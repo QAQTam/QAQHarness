@@ -85,7 +85,7 @@ mod tests {
             })
             .await
             .expect("create session");
-        let manager = qaqh_tools::workspace::registration::build_tool_manager(std::sync::Arc::new(
+        let manager = crate::tool_registration::build_tool_manager(std::sync::Arc::new(
             qaqh_tools::workspace::todo::MemoryTodoHost::default(),
         ));
         let port = Arc::new(WorkspaceToolPort::new(
@@ -93,7 +93,7 @@ mod tests {
             manager,
             ToolPolicySnapshot::workspace_write(dir.join("ws")),
             owner.lifecycle(),
-            Arc::new(qaqh_tools::process::exec_session::ExecSessionManager::new()),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
         ));
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
         let addr = format!("http://{}", server.server_addr());
@@ -104,12 +104,12 @@ mod tests {
             "test-model",
             None,
             None,
-            qaqh_config::provider::ThinkingParamMode::OpenAi,
-            qaqh_config::provider::CacheTokenField::PromptCacheHitTokens,
+            qaqh_config_schema::provider::ThinkingParamMode::OpenAi,
+            qaqh_config_schema::provider::CacheTokenField::PromptCacheHitTokens,
             true,
             None,
         );
-        provider.retry = Some(qaqh_config::provider::RetrySpec {
+        provider.retry = Some(qaqh_config_schema::provider::RetrySpec {
             max_retries: 1,
             ..Default::default()
         });

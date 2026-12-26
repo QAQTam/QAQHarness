@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_gitx::tools::GitxHost;
-use qaqh_tool_core::tool_api::{SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource};
-use qaqh_tools::workspace::tool_api::CancellationToken;
+use qaqh_config_schema::policy::PermissionLevel;
+use qaqh_tool_core::tool_api::{
+    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+};
 
 struct RecordingHost {
     root: PathBuf,
@@ -51,7 +53,7 @@ fn model_ctx(session_id: &str) -> Arc<ToolCallContext> {
         call_id: "call-iso".to_string(),
         session_id: session_id.to_string(),
         workspace_root: PathBuf::from("/tmp/qaqh-gitx-iso"),
-        permission_level: qaqh_tools::workspace::PermissionLevel::WorkspaceWrite,
+        permission_level: PermissionLevel::WorkspaceWrite,
         sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::disabled(),
         exec_default_shell: None,

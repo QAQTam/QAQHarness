@@ -264,8 +264,8 @@ impl SessionLoop {
         let cwd = self.current_cwd().to_string_lossy().to_string();
         hooks
             .observe(
-                qaqh_config::hooks::HookEventName::PermissionDenied,
-                qaqh_config::hooks::HookPayload::ToolUse {
+                qaqh_config_schema::hooks::HookEventName::PermissionDenied,
+                qaqh_config_schema::hooks::HookPayload::ToolUse {
                     tool_name: tool_name.to_string(),
                     tool_input: input.clone(),
                     tool_output: Some(reason.to_string()),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_tools::workspace::execution::AuditCausalSeed;
-use qaqh_tools::workspace::registration::build_tool_manager;
+use qaqh_engine::tool_registration::build_tool_manager;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_api::{
     CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
@@ -300,7 +300,7 @@ where
 }
 
 fn execute_call(options: CallOptions) -> i32 {
-    if let Err(error) = qaqh_config::platform::ensure_data_root() {
+    if let Err(error) = qaqh_config_schema::platform::ensure_data_root() {
         eprintln!("qaqh tool call: {error}");
         return EXIT_FAILURE;
     }

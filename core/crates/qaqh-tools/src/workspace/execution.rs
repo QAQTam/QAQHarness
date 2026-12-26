@@ -388,7 +388,7 @@ pub async fn dispatch_authorized_v2_with_causal(
         let manager = manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        manager.file_runtime().clone()
+        manager.file_hash_lookup().clone()
     };
 
     let in_workspace = crate::workspace::safety::call_in_workspace(

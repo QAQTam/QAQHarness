@@ -62,7 +62,7 @@ fn two_todo_hosts_never_cross_contaminate() {
                 let owner = owners.get_or_create(&session_id);
                 let port = WorkspaceToolPort::new(
                     &session_id,
-                    qaqh_tools::workspace::registration::build_tool_manager(Arc::clone(&host)),
+                    qaqh_engine::tool_registration::build_tool_manager(Arc::clone(&host)),
                     ToolPolicySnapshot::workspace_write(&ws),
                     owner.lifecycle(),
                     exec_sessions,

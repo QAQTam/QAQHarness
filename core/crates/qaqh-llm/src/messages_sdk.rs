@@ -10,7 +10,7 @@ use crate::{
     stream::StreamEvent as SdkEvent, usage,
 };
 use crate::model::{Message, Role};
-use qaqh_config::provider::{CacheUsageSemantics, ProviderUsage};
+use qaqh_config_schema::provider::{CacheUsageSemantics, ProviderUsage};
 use qaqh_tool_core::ToolDef;
 use reqwest::header::{HeaderName, HeaderValue};
 
@@ -351,7 +351,7 @@ pub(crate) fn project_messages_with_options(
                                 continue;
                             }
 
-                            match qaqh_config::image_store::load_image_b64(sha256, mime_type) {
+                            match qaqh_config_schema::image_store::load_image_b64(sha256, mime_type) {
                                 Ok(data) => {
                                     if let Some(idx) = last_result {
                                         attach_image(&mut parts, idx, mime_type, &data);
@@ -421,7 +421,7 @@ fn build_adapter(
 ) -> (crate::AnthropicMessages, Arc<RetryHub>) {
     let full = build_anthropic_url(&provider.base_url, provider.anthropic_path.as_deref());
     let mut transport = TransportConfig::default();
-    transport.user_agent = HeaderValue::from_static(qaqh_config::platform::QAQH_USER_AGENT);
+    transport.user_agent = HeaderValue::from_static(qaqh_config_schema::platform::QAQH_USER_AGENT);
 
     transport.header_policy =
         crate::HeaderPolicy::new().allow_override(HeaderName::from_static("authorization"));
@@ -1040,7 +1040,7 @@ mod tests {
                 "cache_read_input_tokens": 413_000
             })),
         };
-        let scope = Scope::new(qaqh_config::provider::CacheUsageSemantics::Exclusive, "test-exclusive");
+        let scope = Scope::new(qaqh_config_schema::provider::CacheUsageSemantics::Exclusive, "test-exclusive");
         let info = usage_to_info(&u, &scope);
         assert_eq!(info.prompt_tokens, 481 + 413_000 + 50);
         assert_eq!(info.prompt_cache_hit_tokens, 413_000);
@@ -1064,7 +1064,7 @@ mod tests {
                 "cache_read_input_tokens": 6_144
             })),
         };
-        let inclusive = Scope::new(qaqh_config::provider::CacheUsageSemantics::Inclusive, "test-inclusive");
+        let inclusive = Scope::new(qaqh_config_schema::provider::CacheUsageSemantics::Inclusive, "test-inclusive");
         let info = usage_to_info(&u, &inclusive);
         assert_eq!(info.prompt_tokens, 6_835, "总输入不再叠加命中量");
         assert_eq!(info.prompt_cache_hit_tokens, 6_144, "命中数两种口径一致");
@@ -1072,7 +1072,7 @@ mod tests {
         let rate = f64::from(info.prompt_cache_hit_tokens) / f64::from(info.prompt_tokens);
         assert!((rate - 0.899).abs() < 0.001, "命中率 {rate}");
 
-        let exclusive = Scope::new(qaqh_config::provider::CacheUsageSemantics::Exclusive, "test-inclusive");
+        let exclusive = Scope::new(qaqh_config_schema::provider::CacheUsageSemantics::Exclusive, "test-inclusive");
         let doubled = usage_to_info(&u, &exclusive);
         assert_eq!(doubled.prompt_tokens, 6_835 + 6_144);
         assert_eq!(doubled.prompt_cache_miss_tokens, 6_835);
@@ -1136,7 +1136,7 @@ mod tests {
     fn tool_image_inline_and_ref_are_projected_once() {
         let b64 = "Zm9vYmFy";
         let sha =
-            qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
+            qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let result = qaqh_tool_core::ToolOutputPayload::ok("image attached")
             .with_image("image/png", b64);
         let msgs = vec![
@@ -1184,7 +1184,7 @@ mod tests {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
         let b64 = "Zm9vYmFy";
         let sha =
-            qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
+            qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let image_blocks = |id: &str| {
             vec![
                 ContentPart::ToolResult {
@@ -1255,7 +1255,7 @@ mod tests {
         let _guard = crate::sdk_common::test_support::DataDirGuard::acquire();
         let b64 = "Zm9vYmFy";
         let sha =
-            qaqh_config::image_store::store_image_b64(b64, "image/png").expect("store image b64");
+            qaqh_config_schema::image_store::store_image_b64(b64, "image/png").expect("store image b64");
         let msgs = vec![
             qa_msg(
                 "assistant",

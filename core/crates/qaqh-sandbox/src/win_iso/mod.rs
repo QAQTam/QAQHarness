@@ -10,6 +10,7 @@
 //!   and protected targets via `crate::mxc::plan::build_plan`.
 
 mod acl_ledger;
+mod learning_trace;
 mod psec_fb;
 mod psec_pty;
 mod session;
@@ -20,6 +21,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use acl_ledger::{AclGrantMode, GrantedAclRecord, IsoSessionWalEntry, default_wal_path};
+pub use learning_trace::{
+    FileDenialEvent, LearningModeSupport, NetworkDenialEvent, PsecDiagnosticRun,
+    SandboxDenialReport, query_learning_mode_support, run_psec_diagnostic_command,
+};
 pub use psec_pty::{ISO_PSEC_PTY_SUBCOMMAND, iso_psec_pty_main};
 pub use session::{APP_ID, LayeredAgentSession, recover_orphans};
 pub use winrt_ops::IsoProcessHandle;
@@ -39,10 +44,23 @@ pub enum IsoErrorCode {
     PsecError,
 }
 
+/// Structured diagnostic payload populated from `IIsoSessionError` and
+/// (when available at runtime) `IIsoSessionErrorPreview2` / `Preview3`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IsoErrorDiagnostics {
+    pub hresult: Option<u32>,
+    pub failing_stage: Option<String>,
+    pub underlying_error: Option<u32>,
+    pub diagnostics: Option<String>,
+    pub remediation: Option<String>,
+    pub formatted: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IsoError {
     code: IsoErrorCode,
     message: String,
+    diagnostics: Option<IsoErrorDiagnostics>,
 }
 
 impl IsoError {
@@ -50,6 +68,19 @@ impl IsoError {
         Self {
             code,
             message: message.into(),
+            diagnostics: None,
+        }
+    }
+
+    pub(crate) fn with_diagnostics(
+        code: IsoErrorCode,
+        message: impl Into<String>,
+        diagnostics: IsoErrorDiagnostics,
+    ) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            diagnostics: Some(diagnostics),
         }
     }
 
@@ -59,6 +90,23 @@ impl IsoError {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn diagnostics(&self) -> Option<&IsoErrorDiagnostics> {
+        self.diagnostics.as_ref()
+    }
+
+    /// Best-effort human-readable error report, preferring native
+    /// `IIsoSessionErrorPreview3::Format()` when available.
+    pub fn format_detailed(&self) -> String {
+        if let Some(fmt) = self
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.formatted.as_deref())
+        {
+            return fmt.to_owned();
+        }
+        self.to_string()
     }
 }
 
@@ -171,7 +219,7 @@ pub(crate) fn probe_layered_conpty_psec(helper_exe: &Path) -> Result<String, Iso
     use std::io::Read as _;
     use std::time::Duration;
 
-    use qaqh_config::policy::SandboxSpec;
+    use qaqh_config_schema::policy::SandboxSpec;
 
     use crate::mxc::SandboxEnvironment;
     use crate::preflight::guard::now_ms;

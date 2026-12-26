@@ -44,7 +44,7 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn pkce_challenge(verifier: &str) -> String {
-    let digest = qaqh_config::sha256_bytes(verifier.as_bytes());
+    let digest = qaqh_config_schema::sha256_bytes(verifier.as_bytes());
     base64url_encode(&digest)
 }
 

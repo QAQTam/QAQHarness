@@ -46,7 +46,7 @@ pub(crate) fn allowed_roots(
         .map_err(QaqhError::message)?;
     let mut roots: Vec<PathBuf> = Vec::new();
 
-    roots.push(qaqh_config::platform::data_dir());
+    roots.push(qaqh_config_schema::platform::data_dir());
     for workspace in workspaces {
         if !workspace.path.is_empty() {
             roots.push(PathBuf::from(workspace.path));
@@ -97,8 +97,8 @@ fn forbidden(kind: &str, path: &str) -> QaqhError {
 
 fn relative_components_within_root(root: &Path, target: &Path) -> Option<Vec<std::ffi::OsString>> {
     use std::path::Component;
-    let root_norm = qaqh_config::platform::strip_verbatim(&normalize_lexically(root));
-    let target_norm = qaqh_config::platform::strip_verbatim(&normalize_lexically(target));
+    let root_norm = qaqh_config_schema::platform::strip_verbatim(&normalize_lexically(root));
+    let target_norm = qaqh_config_schema::platform::strip_verbatim(&normalize_lexically(target));
     let root_parts: Vec<Component<'_>> = root_norm.components().collect();
     let target_parts: Vec<Component<'_>> = target_norm.components().collect();
     if root_parts.is_empty() || target_parts.len() < root_parts.len() {
@@ -133,8 +133,8 @@ fn open_dir_within_root(
 ) -> QaqhResult<cap_std::fs::Dir> {
     let rel = relative_components_within_root(root, target)
         .ok_or_else(|| forbidden(op, display_path))?;
-    let root = qaqh_config::platform::strip_trailing_separators(root);
-    qaqh_config::platform::reject_link_or_reparse(&root).map_err(|error| {
+    let root = qaqh_config_schema::platform::strip_trailing_separators(root);
+    qaqh_config_schema::platform::reject_link_or_reparse(&root).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             QaqhError::Io {
                 op,
@@ -188,8 +188,8 @@ fn read_file_within_root(
     let Some((leaf, parents)) = rel.split_last() else {
         return Err(QaqhError::invalid(format!("fs.read {path}: not a file")));
     };
-    let root = qaqh_config::platform::strip_trailing_separators(root);
-    qaqh_config::platform::reject_link_or_reparse(&root).map_err(|error| {
+    let root = qaqh_config_schema::platform::strip_trailing_separators(root);
+    qaqh_config_schema::platform::reject_link_or_reparse(&root).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             QaqhError::Io {
                 op: "fs.read",

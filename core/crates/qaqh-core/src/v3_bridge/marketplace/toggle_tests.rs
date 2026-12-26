@@ -45,7 +45,7 @@ async fn marketplace_accepts_claude_manifest_and_toggles_plugin_atomically() {
     let data = tempfile::tempdir().unwrap();
     let market = tempfile::tempdir().unwrap();
     write_marketplace(market.path());
-    let _guard = qaqh_config::platform::push_data_root(data.path()).unwrap();
+    let _guard = qaqh_config_schema::platform::push_data_root(data.path()).unwrap();
 
     registry::add(
         home.path(),

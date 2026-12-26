@@ -5,8 +5,8 @@ use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
 
-use crate::hooks::config::HandlerKind;
-use crate::hooks::event::{HookEventEnvelope, GATE_EXIT_CODE, MAX_OUTPUT_SIZE};
+use qaqh_config_schema::hooks::config::HandlerKind;
+use qaqh_config_schema::hooks::event::{HookEventEnvelope, GATE_EXIT_CODE, MAX_OUTPUT_SIZE};
 
 #[derive(Debug, Clone)]
 pub struct RunContext {
@@ -18,7 +18,7 @@ pub struct RunContext {
     pub call_id: Option<String>,
 }
 
-pub use crate::hooks::event::RESERVED_ENV_KEYS;
+pub use qaqh_config_schema::hooks::event::RESERVED_ENV_KEYS;
 
 #[derive(Debug)]
 pub enum RunnerOutcome {

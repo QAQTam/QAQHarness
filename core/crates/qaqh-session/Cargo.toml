@@ -10,7 +10,7 @@ description = "QAQ-Harness session manager — singleton, list/load/save/active"
 # v4.14 P8-3 起同源归口 qaqh-protocol,结构化载荷 postcard BLOB。
 qaqh-protocol = { path = "../qaqh-protocol" }
 # platform 工具(strip_verbatim / is_managed_session_workspace)与 provider 域 DTO。
-qaqh-config = { path = "../qaqh-config", default-features = false }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }

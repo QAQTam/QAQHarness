@@ -9,8 +9,8 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::AppContext as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Window};
-use qaqh_config::hooks::event::{GateKind, MatcherPolicy, RESERVED_ENV_KEYS};
-use qaqh_config::hooks::{FailurePolicy, HookEventName, HookEventsConfig, HookHandler, MatcherGroup};
+use qaqh_config_schema::hooks::event::{GateKind, MatcherPolicy, RESERVED_ENV_KEYS};
+use qaqh_config_schema::hooks::{FailurePolicy, HookEventName, HookEventsConfig, HookHandler, MatcherGroup};
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{ConfigRequest, HooksOverviewView, JsonText};
 

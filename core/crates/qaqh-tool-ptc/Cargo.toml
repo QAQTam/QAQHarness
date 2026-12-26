@@ -1,0 +1,31 @@
+[package]
+name = "qaqh-tool-ptc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness PTC (Code Mode v2) sandboxed TS/JS runner isolating oxc_* and rquickjs from other tools"
+
+[dependencies]
+qaqh-config-schema = { path = "../qaqh-config-schema" }
+qaqh-protocol = { path = "../qaqh-protocol" }
+qaqh-tool-core = { path = "../qaqh-tool-core" }
+log = "0.4"
+oxc_allocator = "0.160.0"
+oxc_ast = "0.160.0"
+oxc_codegen = "0.160.0"
+oxc_diagnostics = "0.160.0"
+oxc_parser = "0.160.0"
+oxc_semantic = "0.160.0"
+oxc_span = "0.160.0"
+oxc_transformer = "0.160.0"
+rquickjs = { version = "0.15.0", features = ["futures"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

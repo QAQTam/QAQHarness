@@ -4,11 +4,11 @@ use std::collections::HashMap;
 
 use qaqh_config::config::{McpConfig, McpTransportKind};
 use qaqh_config::{Config, secrets::SecretStore};
-use qaqh_config::persistent::{
+use qaqh_config_schema::persistent::{
     ConfigStore, PersistentConfig, PersistentMcpConfig, PersistentMcpServerConfig,
 };
 
-fn load_toml(tag: &str, content: &str) -> qaqh_config::ConfigResult<Config> {
+fn load_toml(tag: &str, content: &str) -> qaqh_config_schema::ConfigResult<Config> {
     load_toml_with_secrets(tag, content, &[])
 }
 
@@ -16,7 +16,7 @@ fn load_toml_with_secrets(
     tag: &str,
     content: &str,
     named: &[(&str, &str)],
-) -> qaqh_config::ConfigResult<Config> {
+) -> qaqh_config_schema::ConfigResult<Config> {
     let dir = std::env::temp_dir().join(format!("qaqh-mcp-cfg-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");

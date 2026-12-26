@@ -182,7 +182,7 @@ pub(super) fn marketplace_cli(args: &[String]) -> i32 {
 
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
-                use qaqh_config::ConfigStore;
+                use qaqh_config_schema::ConfigStore;
                 let store = ConfigStore::default_location();
                 let mut config = match qaqh_config::Config::load() {
                     Ok(config) => config,
@@ -308,7 +308,7 @@ pub(super) fn marketplace_cli(args: &[String]) -> i32 {
             }
             let secrets = qaqh_config::secrets::SecretStore::default_location();
             let report = if target == HostTarget::Qaqh {
-                use qaqh_config::ConfigStore;
+                use qaqh_config_schema::ConfigStore;
                 let store = ConfigStore::default_location();
                 let mut config = match qaqh_config::Config::load() {
                     Ok(config) => config,

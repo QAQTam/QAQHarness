@@ -38,7 +38,7 @@ pub use enforcement::EnforcementProof;
 #[cfg(feature = "host")]
 pub use protocol::SandboxRequest;
 #[cfg(feature = "host")]
-pub use qaqh_config::policy::{NetworkPolicy, SandboxSpec};
+pub use qaqh_config_schema::policy::{NetworkPolicy, SandboxSpec};
 
 #[cfg(feature = "host")]
 pub const HELPER_SUBCOMMAND: &str = "__qaqh-sandbox-exec";

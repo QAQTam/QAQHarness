@@ -610,7 +610,7 @@ fn startup_composer_island(
                             model_id: mid.clone(),
                             options: Default::default(),
                         };
-                        if qaqh_config::profile::resolve_model_selection(
+                        if qaqh_config_schema::profile::resolve_model_selection(
                             catalog,
                             &qaqh_gpui_session::store::profile_selection(&selection),
                         )
@@ -1797,9 +1797,9 @@ pub(crate) fn access_page(
             for (pid, provider) in &catalog.providers {
                 let mut has_any = false;
                 for mid in provider.models.keys() {
-                    if qaqh_config::profile::resolve_model_selection(
+                    if qaqh_config_schema::profile::resolve_model_selection(
                         catalog,
-                        &qaqh_config::profile::ModelSelection {
+                        &qaqh_config_schema::profile::ModelSelection {
                             provider_id: pid.clone(),
                             model_id: mid.clone(),
                             options: Default::default(),

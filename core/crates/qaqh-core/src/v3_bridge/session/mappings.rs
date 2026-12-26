@@ -66,7 +66,7 @@ pub(super) fn runtime_mode(mode: ToolMode) -> String {
     }
 }
 
-fn model_selection(value: qaqh_config::provider::ModelSelection) -> ModelSelection {
+fn model_selection(value: qaqh_config_schema::provider::ModelSelection) -> ModelSelection {
     ModelSelection {
         provider_id: value.provider_id,
         model_id: value.model_id,
@@ -87,16 +87,16 @@ fn model_selection(value: qaqh_config::provider::ModelSelection) -> ModelSelecti
     }
 }
 
-pub(crate) fn model_selection_stored(value: ModelSelection) -> qaqh_config::provider::ModelSelection {
-    qaqh_config::provider::ModelSelection {
+pub(crate) fn model_selection_stored(value: ModelSelection) -> qaqh_config_schema::provider::ModelSelection {
+    qaqh_config_schema::provider::ModelSelection {
         provider_id: value.provider_id,
         model_id: value.model_id,
-        options: qaqh_config::provider::ModelSelectionOptions {
+        options: qaqh_config_schema::provider::ModelSelectionOptions {
             max_output_tokens: value.options.max_output_tokens,
             reasoning_effort: value.options.reasoning_effort,
             native_web_search: value.options.native_web_search,
             provider_routing: value.options.provider_routing.map(|r| {
-                qaqh_config::provider::OpenRouterProviderRouting {
+                qaqh_config_schema::provider::OpenRouterProviderRouting {
                     only: r.only,
                     allow_fallbacks: r.allow_fallbacks,
                     order: r.order,

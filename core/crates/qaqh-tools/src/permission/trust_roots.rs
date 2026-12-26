@@ -16,21 +16,21 @@ use super::permission::{
 
 /// 自管理受保护路径清单（配置 / 凭据 / 数据库 / 信任文件 / 会话数据）。
 pub(crate) fn self_administration_paths() -> Vec<PathBuf> {
-    let data_dir = qaqh_config::platform::data_dir();
+    let data_dir = qaqh_config_schema::platform::data_dir();
     [
-        qaqh_config::platform::config_path(),
-        qaqh_config::platform::providers_path(),
+        qaqh_config_schema::platform::config_path(),
+        qaqh_config_schema::platform::providers_path(),
         data_dir.join("secrets.toml"),
         data_dir.join("daemon.endpoint"),
         data_dir.join("daemon.sock"),
-        qaqh_config::platform::daemon_lock_path(),
+        qaqh_config_schema::platform::daemon_lock_path(),
         data_dir.join("qaqh.db"),
         data_dir.join("qaqh.db-wal"),
         data_dir.join("qaqh.db-shm"),
         data_dir
             .join("security")
             .join("workspace-hook-trust-v1.json"),
-        qaqh_config::platform::sessions_dir(),
+        qaqh_config_schema::platform::sessions_dir(),
         data_dir.join("workspace").join("sessions"),
         data_dir.join("hooks"),
         data_dir.join("siwc"),
@@ -46,7 +46,7 @@ fn normalized(path: &Path) -> PathBuf {
 
 /// `is_self_administration_path` 的原实现（清单迁入本模块后供其委托）。
 pub(crate) fn is_self_administration_path_impl(path: &Path) -> bool {
-    let data_dir = qaqh_config::platform::data_dir();
+    let data_dir = qaqh_config_schema::platform::data_dir();
     if !data_dir.is_absolute() {
         return false;
     }
@@ -59,7 +59,7 @@ pub(crate) fn is_self_administration_path_impl(path: &Path) -> bool {
 
 /// `candidate` 本身是否覆盖（等于或包含）任一自管理受保护路径。
 pub fn contains_self_administration_path(candidate: &Path) -> bool {
-    let data_dir = qaqh_config::platform::data_dir();
+    let data_dir = qaqh_config_schema::platform::data_dir();
     if !data_dir.is_absolute() {
         return false;
     }
@@ -117,7 +117,7 @@ pub fn contains_skill_instruction_root(candidate: &Path, workspace_root: &Path) 
 /// 或持久化信任库（修复 ADR-0088 实测中 `~/.config`、`~/.cache` 等在提权后被写入
 /// `exec` 可写根的回归）。
 fn sensitive_home_dirs() -> Vec<PathBuf> {
-    let home = qaqh_config::platform::home_dir();
+    let home = qaqh_config_schema::platform::home_dir();
     if !home.is_absolute() {
         return Vec::new();
     }
@@ -138,7 +138,7 @@ fn sensitive_home_dirs() -> Vec<PathBuf> {
 }
 
 fn is_sensitive_home_path(candidate: &Path) -> bool {
-    let home = qaqh_config::platform::home_dir();
+    let home = qaqh_config_schema::platform::home_dir();
     if !home.is_absolute() {
         return false;
     }
@@ -160,7 +160,7 @@ pub fn protected_descendants_under(mount_dir: &Path, workspace_root: &Path) -> V
         return Vec::new();
     }
     let mut candidates = workspace_protected_paths(workspace_root);
-    let data_dir = qaqh_config::platform::data_dir();
+    let data_dir = qaqh_config_schema::platform::data_dir();
     if data_dir.is_absolute() {
         candidates.push(data_dir);
     }
@@ -227,12 +227,12 @@ mod tests {
 
     #[test]
     fn self_admin_list_protects_sessions_hooks_and_oauth_tokens() {
-        let data_dir = qaqh_config::platform::data_dir();
+        let data_dir = qaqh_config_schema::platform::data_dir();
         if !data_dir.is_absolute() {
             return;
         }
         for protected in [
-            qaqh_config::platform::sessions_dir().join("s1"),
+            qaqh_config_schema::platform::sessions_dir().join("s1"),
             data_dir.join("hooks").join("pre.sh"),
             data_dir.join("siwc").join("chatgpt-auth.json"),
             data_dir.join("deepseek-account.json"),
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn sensitive_home_dotfiles_never_become_trust_roots() {
-        let home = qaqh_config::platform::home_dir();
+        let home = qaqh_config_schema::platform::home_dir();
         if !home.is_absolute() {
             return;
         }
