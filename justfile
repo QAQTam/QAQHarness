@@ -219,7 +219,7 @@ pgo-core jobs="2":
 [windows]
 [working-directory: 'core']
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-core --bin qaqh } else { cargo build --locked -p qaqh-core --bin qaqh }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked -p qaqh-core --bin qaqh } else { cargo build --locked -p qaqh-core --bin qaqh }
 
 # 2. 编译桌面端（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]
@@ -241,7 +241,7 @@ build-desktop profile="release":
 [windows]
 [working-directory: 'desktop']
 build-desktop profile="release":
-    python3 scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked -p qaqh-gpui } else { cargo build --locked -p qaqh-gpui }
+    python3 scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked -p qaqh-gpui } else { cargo build --locked -p qaqh-gpui }
 
 # 2b. 编译 TUI 独立二进制（默认 release；可传 debug）
 #
@@ -263,7 +263,7 @@ build-tui profile="release":
 
 [windows]
 build-tui profile="release":
-    $env:CARGO_TARGET_DIR = "{{tui_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui } else { cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui }
+    $env:CARGO_TARGET_DIR = "{{tui_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui } else { cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui }
 
 # 2c. 编译跨平台原生桌宠独立二进制（默认 release；可传 debug）
 [unix]
@@ -279,7 +279,7 @@ build-pet profile="release":
 
 [windows]
 build-pet profile="release":
-    $env:CARGO_TARGET_DIR = "{{pet_target}}"; if ("{{profile}}" -eq "release") { cargo build --release --locked --manifest-path pets/Cargo.toml --bin qaqh-pet } else { cargo build --locked --manifest-path pets/Cargo.toml --bin qaqh-pet }
+    $env:CARGO_TARGET_DIR = "{{pet_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked --manifest-path pets/Cargo.toml --bin qaqh-pet } else { cargo build --locked --manifest-path pets/Cargo.toml --bin qaqh-pet }
 
 # 3. 装配安装包到根目录 package/（含 qaqh / qaqh-gpui / qaqh-tui 与平台安装脚本）
 package profile="release":
@@ -344,3 +344,37 @@ bump version:
 [unix]
 clean-core-stale days="7":
     python3 -c 'import glob,os,re,shutil,sys,time; td=sys.argv[1]; cutoff=time.time()-float(sys.argv[2])*86400; lock=set(re.findall(r"^name = \"([^\"]+)\"",open("core/Cargo.lock").read(),re.M))|set(os.listdir("core/crates")); rm=0; [((shutil.rmtree(d), globals().update(rm=rm+1)) if os.path.basename(d) not in lock else [((shutil.rmtree(h), globals().update(rm=rm+1)) if max([os.path.getmtime(h)]+[os.path.getmtime(fp) for fp in glob.glob(f"{h}/fingerprint/*")])<cutoff else None) for h in glob.glob(f"{d}/*")]) for d in glob.glob(f"{td}/debug/build/*")]; [(shutil.rmtree(d), globals().update(rm=rm+1)) for d in glob.glob(f"{td}/debug/incremental/*") if os.path.getmtime(d)<cutoff]; print(f"cleaned {rm} stale dirs in {td}")' "{{core_target}}" "{{days}}"
+
+# ── 本机原生 C/ASM 构建加速工具（cmake / ninja / nasm，加速 aws-lc-sys 等冷编）──
+
+[windows]
+setup-build-tools *flags:
+    pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/setup-build-tools.ps1 {{flags}}
+
+[unix]
+setup-build-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    missing=()
+    for tool in cmake ninja nasm; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+    done
+    if [ "${#missing[@]}" -eq 0 ]; then
+        echo "[setup-build-tools] OK: cmake / ninja / nasm already installed."
+        exit 0
+    fi
+    echo "[setup-build-tools] Missing: ${missing[*]}"
+    if command -v pacman >/dev/null 2>&1; then
+        sudo pacman -S --needed --noconfirm "${missing[@]}"
+    elif command -v apt-get >/dev/null 2>&1; then
+        pkgs=()
+        for t in "${missing[@]}"; do
+            if [ "$t" = "ninja" ]; then pkgs+=(ninja-build); else pkgs+=("$t"); fi
+        done
+        sudo apt-get update && sudo apt-get install -y "${pkgs[@]}"
+    elif command -v brew >/dev/null 2>&1; then
+        brew install "${missing[@]}"
+    else
+        echo "[setup-build-tools] FAIL: unsupported package manager; install ${missing[*]} manually." >&2
+        exit 1
+    fi
