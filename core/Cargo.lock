@@ -4628,7 +4628,6 @@ dependencies = [
  "qaqh-protocol",
  "qaqh-sandbox",
  "qaqh-tool-core",
- "regex",
  "schemars 1.2.3",
  "serde",
  "serde_json",

@@ -5335,7 +5335,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-config"
+name = "qaqh-config-schema"
 version = "27.6.0"
 dependencies = [
  "chrono",
@@ -5409,7 +5409,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "percent-encoding",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-gpui-kit",
  "qaqh-gpui-render",
  "qaqh-gpui-wire",
@@ -5425,7 +5425,7 @@ dependencies = [
  "bytes",
  "futures",
  "gpui-kit",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-gpui-kit",
  "qaqh-gpui-session",
  "qaqh-gpui-wire",
@@ -5441,7 +5441,7 @@ dependencies = [
  "bytes",
  "futures",
  "qaqh-client",
- "qaqh-config",
+ "qaqh-config-schema",
  "qaqh-protocol",
  "qaqh-transport",
  "serde",

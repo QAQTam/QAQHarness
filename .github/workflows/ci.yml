@@ -178,11 +178,12 @@ jobs:
 
       # Windows qaqh-tools --lib has pre-existing baseline reds (see ADR-0078);
       # it is not a blocking gate there until the tracked reds are fixed.
-      - name: qaqh-tools unit tests (Linux, bounded)
+      - name: qaqh-tools & split tool crate unit tests (Linux, bounded)
         if: runner.os == 'Linux'
         run: |
-          cargo test --locked -p qaqh-tools --lib --no-run
-          timeout 120 cargo test --locked -p qaqh-tools --lib -- --test-threads=1 --nocapture
+          set -euo pipefail
+          cargo test --locked -p qaqh-tool-pty -p qaqh-tool-ptc -p qaqh-tool-explore -p qaqh-tool-web -p qaqh-tool-fs -p qaqh-tool-exec -p qaqh-tools --lib --no-run
+          timeout 120 cargo test --locked -p qaqh-tool-pty -p qaqh-tool-ptc -p qaqh-tool-explore -p qaqh-tool-web -p qaqh-tool-fs -p qaqh-tool-exec -p qaqh-tools --lib -- --test-threads=1 --nocapture
 
       - name: Linux sandbox helper integration (Landlock/seccomp + bwrap + proof)
         if: runner.os == 'Linux'
@@ -191,7 +192,7 @@ jobs:
       - name: Linux PTY sandbox & self-admin integration
         if: runner.os == 'Linux'
         run: |
-          cargo test --locked -p qaqh-tools --test integration linux_pty_sandbox -- --test-threads=1 --nocapture
+          cargo test --locked -p qaqh-tool-exec --test integration linux_pty_sandbox -- --test-threads=1 --nocapture
           cargo test --locked -p qaqh-tools --test integration sandbox_pkg_a_self_admin -- --test-threads=1
 
   desktop-hs05:
