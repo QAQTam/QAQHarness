@@ -23,7 +23,7 @@ use crate::tool_surface::apply_mode_allowlists_for_mode;
 fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
     let surface = build_session_tool_surface(
         Arc::new(MemoryTodoHost::default()),
-        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+        vec![ErasedAsyncTool::erase(qaqh_tool_ptc::RunCodeTool)],
     );
     let mut manager = surface
         .manager
@@ -182,7 +182,7 @@ async fn ptc_run_code_persists_brief_and_executes_wrapped_subcall_with_approval(
 
     let surface = build_session_tool_surface(
         Arc::new(MemoryTodoHost::default()),
-        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+        vec![ErasedAsyncTool::erase(qaqh_tool_ptc::RunCodeTool)],
     );
     {
         let mut manager = surface.manager.lock().unwrap();
@@ -317,7 +317,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
 
     let surface = build_session_tool_surface(
         Arc::new(MemoryTodoHost::default()),
-        vec![ErasedAsyncTool::erase(qaqh_tools::ptc::RunCodeTool)],
+        vec![ErasedAsyncTool::erase(qaqh_tool_ptc::RunCodeTool)],
     );
     {
         let mut manager = surface.manager.lock().unwrap();
@@ -448,7 +448,7 @@ async fn ptc_preserves_structured_subcall_errors_and_sdk_field_docs() {
 
 #[test]
 fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
-    use qaqh_tools::ptc::{RunOutcome, RunReport, SubCallRecord};
+    use qaqh_tool_ptc::{RunOutcome, RunReport, SubCallRecord};
     use std::time::Duration;
 
     let ok_report = RunReport {
@@ -536,7 +536,7 @@ fn ptc_report_compacts_all_ok_subcalls_expands_failures_and_clamps_to_16k() {
 
     let js_failure_report = RunReport {
         outcome: RunOutcome::Failed {
-            kind: qaqh_tools::ptc::RunFailureKind::JsException,
+            kind: qaqh_tool_ptc::RunFailureKind::JsException,
             message: "Error: boom".to_string(),
             tool_error: None,
             state_reset: false,

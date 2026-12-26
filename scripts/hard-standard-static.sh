@@ -67,10 +67,10 @@ else
 fi
 
 CRATE_COUNT=$(cargo metadata --no-deps --format-version 1 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["packages"]))')
-if [ "${CRATE_COUNT:-999}" -le 18 ]; then
-    pass "gate-1 活跃 crate 数 = $CRATE_COUNT (<= 18)"
+if [ "${CRATE_COUNT:-999}" -le 24 ]; then
+    pass "gate-1 活跃 crate 数 = $CRATE_COUNT (<= 24, ADR-0091)"
 else
-    fail "gate-1 活跃 crate 数 = $CRATE_COUNT > 18"
+    fail "gate-1 活跃 crate 数 = $CRATE_COUNT > 24 (ADR-0091)"
 fi
 
 GHOST=$(rg -n --no-heading -w $(echo "$RETIRED_CRATES" | sed 's/\([^ ]*\)/qaqh_\1/g') crates Cargo.toml ../.github/workflows 2>/dev/null | rg -v 'Cargo.lock')
@@ -103,6 +103,7 @@ tree_clean "tool-core 零工具链回边" qaqh-tool-core 'qaqh-tools|qaqh-engine
 tree_clean "sandbox 零 qaqh-tools" qaqh-sandbox 'qaqh-tools'
 tree_clean "config-schema 零重依赖" qaqh-config-schema 'qaqh-tools|tokio|reqwest|regex|base64|aws-lc'
 tree_clean "config 零 qaqh-tools" qaqh-config 'qaqh-tools'
+tree_clean "tools 零 ptc/oxc/rquickjs" qaqh-tools 'oxc_|rquickjs'
 if [ "$TREE_OK" -eq 1 ]; then
     pass "gate-2 cargo tree 依赖纯净度"
 else

@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use qaqh_tools::pty::{SessionKind, SessionSpec, kill_session_group, spawn_pipe, spawn_pty, wait_session};
+use qaqh_tool_pty::{SessionKind, SessionSpec, kill_session_group, spawn_pipe, spawn_pty, wait_session};
 
 struct Watchdog {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,

@@ -105,7 +105,7 @@ mod live {
         cwd: String,
         pid: u32,
 
-        control: Mutex<qaqh_tools::pty::SpawnedSession>,
+        control: Mutex<qaqh_tool_pty::SpawnedSession>,
         stdin: Mutex<Box<dyn Write + Send>>,
 
         reader: Mutex<Option<Box<dyn Read + Send>>>,
@@ -160,13 +160,13 @@ mod live {
             };
             let cwd = resolve_cwd(request.cwd.as_deref())?;
 
-            let mut spec = qaqh_tools::pty::SessionSpec::new(argv);
+            let mut spec = qaqh_tool_pty::SessionSpec::new(argv);
             spec.cols = cols;
             spec.rows = rows;
             spec.cwd = Some(cwd.clone());
             spec.env = std::env::vars().collect();
 
-            let session = qaqh_tools::pty::spawn_pty(&spec).map_err(|error| error.to_string())?;
+            let session = qaqh_tool_pty::spawn_pty(&spec).map_err(|error| error.to_string())?;
             let (io, control) = session.into_parts();
             let id = format!("shell_{}", crate::generate_ulid());
             let pid = control.pid;

@@ -96,7 +96,7 @@ impl SessionToolHosts {
         }
         #[cfg(feature = "ptc")]
         tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
-            qaqh_tools::ptc::RunCodeTool,
+            qaqh_tool_ptc::RunCodeTool,
         ));
         tools
     }

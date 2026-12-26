@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Object, Value};
 
-use crate::ptc::contract::ConsoleSink;
+use crate::contract::ConsoleSink;
 
 #[derive(Debug, Clone)]
 pub struct SandboxLimits {
@@ -181,11 +181,11 @@ impl Sandbox {
                 ("error", "error"),
                 ("info", "log"),
             ] {
-                let function = crate::ptc::contract::console_function(ctx, &sink, level)?;
+                let function = crate::contract::console_function(ctx, &sink, level)?;
                 console.set(key, function)?;
             }
             ctx.globals().set("console", console)?;
-            crate::ptc::contract::install_tool_call_error_class(ctx)?;
+            crate::contract::install_tool_call_error_class(ctx)?;
             Ok(())
         })
         .await

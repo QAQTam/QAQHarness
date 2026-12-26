@@ -15,7 +15,7 @@ mod enabled {
         ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure, project_model_failure,
         strip_description,
     };
-    use qaqh_tools::ptc::{
+    use qaqh_tool_ptc::{
         PtcEngine, PtcToolDecl, RunCodeArgs, RunFailureKind, RunOptions, RunOutcome, RunReport,
         SandboxLimits, ToolHost, render_ptc_sdk_instructions,
     };

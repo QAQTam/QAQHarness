@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+
 pub mod bridge;
 pub mod contract;
 pub mod runner;

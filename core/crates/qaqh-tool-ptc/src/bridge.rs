@@ -7,7 +7,7 @@ use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure};
 use rquickjs::{AsyncContext, Object, Value};
 use tokio::sync::watch;
 
-use crate::ptc::contract::{summarize_detail, throw_tool_call_error};
+use crate::contract::{summarize_detail, throw_tool_call_error};
 
 type ToolFnFuture<'js> = Pin<Box<dyn Future<Output = rquickjs::Result<Value<'js>>> + 'js>>;
 

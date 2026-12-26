@@ -73,13 +73,13 @@ pub(crate) fn pty_exec(
     let sandbox_backend = launch.backend;
     let payload_path = launch.payload_path.clone();
 
-    let mut session_spec = crate::pty::SessionSpec::new(launch.argv);
+    let mut session_spec = qaqh_tool_pty::SessionSpec::new(launch.argv);
     session_spec.cols = 160;
     // B3: outer PTY wrapper gets ONLY the fixed minimal whitelist when present.
     session_spec.env = launch.wrapper_env.unwrap_or(child_env);
     session_spec.cwd = cwd.map(std::path::PathBuf::from);
 
-    let session = match crate::pty::spawn_pty(&session_spec) {
+    let session = match qaqh_tool_pty::spawn_pty(&session_spec) {
         Ok(session) => session,
         Err(error) => {
             if let Some(path) = &payload_path {

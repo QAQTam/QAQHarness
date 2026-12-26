@@ -8,7 +8,7 @@ use qaqh_tool_core::v2::{
     ToolErrorCode, ToolFailure, ToolSpec,
 };
 
-use crate::workspace::permission::ToolCategory;
+use qaqh_config_schema::policy::ToolCategory;
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

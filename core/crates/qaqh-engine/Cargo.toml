@@ -20,6 +20,8 @@ qaqh-session = { path = "../qaqh-session" }
 qaqh-skills = { path = "../qaqh-skills" }
 qaqh-subagent = { path = "../qaqh-subagent" }
 qaqh-tool-core = { path = "../qaqh-tool-core" }
+qaqh-tool-pty = { path = "../qaqh-tool-pty" }
+qaqh-tool-ptc = { path = "../qaqh-tool-ptc", optional = true }
 qaqh-tools = { path = "../qaqh-tools", default-features = false }
 chrono = { workspace = true }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
@@ -39,7 +41,7 @@ local-exec = ["qaqh-tools/local-exec", "dep:qaqh-sandbox"]
 explore = ["qaqh-tools/explore"]
 mcp = ["dep:qaqh-mcp"]
 gitx = ["dep:qaqh-gitx"]
-ptc = ["qaqh-tools/ptc"]
+ptc = ["dep:qaqh-tool-ptc"]
 schema = ["dep:schemars"]
 
 [dev-dependencies]

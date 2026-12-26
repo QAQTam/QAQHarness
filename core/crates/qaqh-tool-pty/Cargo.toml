@@ -1,0 +1,16 @@
+[package]
+name = "qaqh-tool-pty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "QAQ-Harness PTY and split-pipe process session backend (zero internal crate deps)"
+
+[dependencies]
+anyhow = "1"
+portable-pty = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

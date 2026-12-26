@@ -97,7 +97,7 @@ struct SessionCore {
     state: ExecSessionState,
     stop_reason: Option<StopPending>,
     stop_started: Option<Instant>,
-    exit: Option<crate::pty::SessionExit>,
+    exit: Option<qaqh_tool_pty::SessionExit>,
     terminal: Option<SessionTerminal>,
     eof_sources: usize,
     expected_sources: usize,
@@ -114,8 +114,8 @@ struct SessionCore {
 #[cfg(any(unix, windows))]
 enum ProcessControl {
     #[cfg(any(unix, windows))]
-    Pty(crate::pty::SpawnedSession),
-    Pipe(crate::pty::SpawnedPipeSession),
+    Pty(qaqh_tool_pty::SpawnedSession),
+    Pipe(qaqh_tool_pty::SpawnedPipeSession),
     #[cfg(windows)]
     Mxc(crate::process::exec_session::mxc_session::MxcSession),
     #[cfg(windows)]
@@ -166,7 +166,7 @@ impl ProcessControl {
         }
     }
 
-    fn try_wait(&mut self) -> std::io::Result<Option<crate::pty::SessionExit>> {
+    fn try_wait(&mut self) -> std::io::Result<Option<qaqh_tool_pty::SessionExit>> {
         match self {
             #[cfg(any(unix, windows))]
             Self::Pty(process) => process.try_wait(),
@@ -286,7 +286,7 @@ impl ExecSessionManager {
             .is_some_and(|spec| spec.enabled);
 
         #[allow(unused_mut)] let (argv, mut guard_unit) = self.inner.guard.wrap_argv(id.as_str(), &request.argv);
-        let build_spec = |argv: Vec<String>, wrapped: bool| crate::pty::SessionSpec {
+        let build_spec = |argv: Vec<String>, wrapped: bool| qaqh_tool_pty::SessionSpec {
             argv,
             env: super::resource_guard::augment_child_env(request.env.clone(), wrapped),
             cwd: request.cwd.as_deref().map(std::path::PathBuf::from),
@@ -1229,7 +1229,7 @@ fn force_shutdown_finalize(inner: Arc<ManagerInner>, session: &Arc<ManagedSessio
 
 fn spawn_pty_or_pipe(
     tty: bool,
-    spec: &crate::pty::SessionSpec,
+    spec: &qaqh_tool_pty::SessionSpec,
 ) -> Result<
     (
         ProcessControl,
@@ -1241,7 +1241,7 @@ fn spawn_pty_or_pipe(
     ExecManagerError,
 > {
     if tty {
-        let process = crate::pty::spawn_pty(spec).map_err(|error| {
+        let process = qaqh_tool_pty::spawn_pty(spec).map_err(|error| {
             manager_error(
                 ExecManagerErrorKind::Spawn,
                 format!("spawn PTY command: {error}"),
@@ -1270,7 +1270,7 @@ fn spawn_pty_or_pipe(
             true,
         ))
     } else {
-        let process = crate::pty::spawn_pipe_split(spec).map_err(|error| {
+        let process = qaqh_tool_pty::spawn_pipe_split(spec).map_err(|error| {
             manager_error(
                 ExecManagerErrorKind::Spawn,
                 format!("spawn pipe command: {error}"),
@@ -1294,7 +1294,7 @@ fn spawn_pty_or_pipe(
 fn finalize_session(
     inner: Arc<ManagerInner>,
     session: &ManagedSession,
-    exit: Option<crate::pty::SessionExit>,
+    exit: Option<qaqh_tool_pty::SessionExit>,
     watch_failed: bool,
 ) {
 

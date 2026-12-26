@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use qaqh_tools::pty::{SessionSpec, spawn_pty};
+use qaqh_tool_pty::{SessionSpec, spawn_pty};
 
 fn minimal_env() -> Vec<(String, String)> {
     vec![

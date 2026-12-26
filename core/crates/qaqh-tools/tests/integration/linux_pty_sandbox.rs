@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use qaqh_tools::pty::{spawn_pty, wait_session};
+use qaqh_tool_pty::{spawn_pty, wait_session};
 use qaqh_sandbox::{NetworkPolicy, SandboxBackend, SandboxSpec};
 
 fn helper_env() -> Vec<(String, String)> {
@@ -102,7 +102,7 @@ fn landlock_write_isolation_survives_pty_helper() {
         "payload file must exist before spawn"
     );
 
-    let mut session_spec = qaqh_tools::pty::SessionSpec::new(launch.argv);
+    let mut session_spec = qaqh_tool_pty::SessionSpec::new(launch.argv);
     session_spec.env = launch.wrapper_env.expect("wrapper_env must be set");
     let mut session = spawn_pty(&session_spec).expect("spawn sandboxed pty");
     let watchdog = Watchdog::arm("landlock pty", session.pid);
@@ -144,7 +144,7 @@ fn stdin_stays_a_tty_under_pty_helper() {
 
     let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &helper_env(), &spec(&workspace))
         .expect("prepare pty launch");
-    let mut session_spec = qaqh_tools::pty::SessionSpec::new(launch.argv);
+    let mut session_spec = qaqh_tool_pty::SessionSpec::new(launch.argv);
     session_spec.env = launch.wrapper_env.expect("wrapper_env must be set");
     let mut session = spawn_pty(&session_spec).expect("spawn sandboxed pty");
     let watchdog = Watchdog::arm("tty under sandbox", session.pid);
@@ -172,7 +172,7 @@ fn network_denial_survives_pty_helper() {
 
     let launch = qaqh_sandbox::prepare_pty_launch(&argv, None, &helper_env(), &spec(&workspace))
         .expect("prepare pty launch");
-    let mut session_spec = qaqh_tools::pty::SessionSpec::new(launch.argv);
+    let mut session_spec = qaqh_tool_pty::SessionSpec::new(launch.argv);
     session_spec.env = launch.wrapper_env.expect("wrapper_env must be set");
     let mut session = spawn_pty(&session_spec).expect("spawn sandboxed pty");
     let watchdog = Watchdog::arm("network probe", session.pid);

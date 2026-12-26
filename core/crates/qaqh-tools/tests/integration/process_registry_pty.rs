@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use qaqh_tools::process::process_registry::{KillOutcome, ProcessRegistry};
-use qaqh_tools::pty::{SessionSpec, spawn_pty};
+use qaqh_tool_pty::{SessionSpec, spawn_pty};
 
 struct Watchdog {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,

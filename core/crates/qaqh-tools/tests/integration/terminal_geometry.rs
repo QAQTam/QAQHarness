@@ -1,7 +1,7 @@
 
-use qaqh_tools::pty::{SessionSpec, spawn_pty};
+use qaqh_tool_pty::{SessionSpec, spawn_pty};
 
-fn live_session(cols: u16, rows: u16) -> qaqh_tools::pty::SpawnedSession {
+fn live_session(cols: u16, rows: u16) -> qaqh_tool_pty::SpawnedSession {
     let mut spec = if cfg!(unix) {
         SessionSpec::new(vec!["/bin/sleep".into(), "30".into()])
     } else {

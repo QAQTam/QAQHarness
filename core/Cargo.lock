@@ -4371,6 +4371,8 @@ dependencies = [
  "qaqh-skills",
  "qaqh-subagent",
  "qaqh-tool-core",
+ "qaqh-tool-ptc",
+ "qaqh-tool-pty",
  "qaqh-tools",
  "rmcp",
  "rusqlite",
@@ -4562,10 +4564,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "qaqh-tools"
+name = "qaqh-tool-ptc"
+version = "27.6.0"
+dependencies = [
+ "log",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_codegen",
+ "oxc_diagnostics",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_transformer",
+ "qaqh-config-schema",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "rquickjs",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "qaqh-tool-pty"
 version = "27.6.0"
 dependencies = [
  "anyhow",
+ "libc",
+ "portable-pty",
+]
+
+[[package]]
+name = "qaqh-tools"
+version = "27.6.0"
+dependencies = [
  "base64 0.23.1",
  "chrono",
  "globset",
@@ -4577,25 +4610,16 @@ dependencies = [
  "image",
  "libc",
  "log",
- "oxc_allocator",
- "oxc_ast",
- "oxc_codegen",
- "oxc_diagnostics",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
- "oxc_transformer",
  "path-clean",
- "portable-pty",
  "qaqh-config",
  "qaqh-config-schema",
  "qaqh-protocol",
  "qaqh-sandbox",
  "qaqh-skills",
  "qaqh-tool-core",
+ "qaqh-tool-pty",
  "regex",
  "reqwest",
- "rquickjs",
  "schemars 1.2.3",
  "serde",
  "serde_json",

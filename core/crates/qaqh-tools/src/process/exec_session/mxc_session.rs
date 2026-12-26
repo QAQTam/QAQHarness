@@ -48,7 +48,7 @@ impl MxcSession {
         self.scratch.as_ref().map(MxcScratch::path)
     }
 
-    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<crate::pty::SessionExit>> {
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<qaqh_tool_pty::SessionExit>> {
         match self.child.try_wait() {
             Ok(Some(exit)) => {
                 self.terminal = true;
@@ -60,7 +60,7 @@ impl MxcSession {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn wait(&mut self) -> std::io::Result<crate::pty::SessionExit> {
+    pub(crate) fn wait(&mut self) -> std::io::Result<qaqh_tool_pty::SessionExit> {
         match self.child.wait() {
             Ok(exit) => {
                 self.terminal = true;
@@ -130,14 +130,14 @@ impl Drop for MxcSession {
     }
 }
 
-fn session_exit(exit: MxcExit) -> crate::pty::SessionExit {
+fn session_exit(exit: MxcExit) -> qaqh_tool_pty::SessionExit {
     match exit {
-        MxcExit::Exited { code } => crate::pty::SessionExit { code: Some(code) },
+        MxcExit::Exited { code } => qaqh_tool_pty::SessionExit { code: Some(code) },
         MxcExit::TimedOut => {
             log::warn!(
                 "[exec:mxc] MXC reported TimedOut for a session without an MXC timeout; treating exit as unconfirmed"
             );
-            crate::pty::SessionExit { code: None }
+            qaqh_tool_pty::SessionExit { code: None }
         }
     }
 }

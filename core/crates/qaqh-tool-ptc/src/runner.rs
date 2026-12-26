@@ -7,10 +7,10 @@ use rquickjs::Value;
 use serde_json::Value as Json;
 use tokio::sync::watch;
 
-use crate::ptc::bridge::{DEFAULT_MAX_SUBCALLS, SubCallRecord, ToolBridge, ToolHost};
-use crate::ptc::contract::view_tool_call_error;
-use crate::ptc::sandbox::{Sandbox, STATE_GLOBAL};
-use crate::ptc::strip::strip_function_body_ts;
+use crate::bridge::{DEFAULT_MAX_SUBCALLS, SubCallRecord, ToolBridge, ToolHost};
+use crate::contract::view_tool_call_error;
+use crate::sandbox::{Sandbox, STATE_GLOBAL};
+use crate::strip::strip_function_body_ts;
 
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -253,7 +253,7 @@ async fn catch_exception(sandbox: &Sandbox) -> (String, Option<UnhandledToolErro
         .unwrap_or_else(|_job_error| ("job exception".to_string(), None))
 }
 
-fn to_unhandled(view: crate::ptc::contract::ToolCallErrorView) -> UnhandledToolError {
+fn to_unhandled(view: crate::contract::ToolCallErrorView) -> UnhandledToolError {
     UnhandledToolError {
         tool: view.tool,
         stage: view.stage,

@@ -65,7 +65,7 @@ pub(crate) struct IsoPtySession {
     handle: IsoProcessHandle,
     // Keep the pooled AgentUser + scratch/bin dirs alive while this child runs.
     _pooled: Arc<PooledAgent>,
-    terminal: Option<crate::pty::SessionExit>,
+    terminal: Option<qaqh_tool_pty::SessionExit>,
 }
 
 pub(crate) struct IsoSpawnedPty {
@@ -75,7 +75,7 @@ pub(crate) struct IsoSpawnedPty {
 }
 
 impl IsoPtySession {
-    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<crate::pty::SessionExit>> {
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<qaqh_tool_pty::SessionExit>> {
         if let Some(exit) = self.terminal.clone() {
             return Ok(Some(exit));
         }
@@ -85,7 +85,7 @@ impl IsoPtySession {
         }
         match self.handle.wait_for_exit(0) {
             Ok(Some(code)) => {
-                let exit = crate::pty::SessionExit { code: Some(code) };
+                let exit = qaqh_tool_pty::SessionExit { code: Some(code) };
                 self.terminal = Some(exit.clone());
                 Ok(Some(exit))
             }
