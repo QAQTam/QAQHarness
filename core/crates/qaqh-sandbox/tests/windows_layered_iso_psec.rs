@@ -9,10 +9,11 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use qaqh_config::policy::SandboxSpec;
+use qaqh_config::policy::{NetworkPolicy, SandboxSpec};
 use qaqh_sandbox::mxc::{MxcRunRequest, SandboxEnvironment};
 use qaqh_sandbox::win_iso::{
-    LayeredAgentSession, is_available, recover_orphans, spawn_layered_pty,
+    IsoErrorCode, LayeredAgentSession, is_available, query_learning_mode_support, recover_orphans,
+    run_psec_diagnostic_command, spawn_layered_pty,
 };
 
 #[test]
@@ -707,6 +708,231 @@ fn layered_concurrent_multi_session_agent_users_are_mutually_isolated() {
     assert!(ws_b.join("ok_b.txt").exists());
     assert!(!ws_b.join("pwn_from_a.txt").exists());
     assert!(!ws_a.join("pwn_from_b.txt").exists());
+}
+
+#[test]
+fn layered_preview2_error_diagnostics_and_process_is_running() {
+    if !is_available() {
+        eprintln!(
+            "skipping layered_preview2_error_diagnostics_and_process_is_running: IsolationSession unavailable"
+        );
+        return;
+    }
+
+    let base = tempfile::tempdir().expect("tempdir");
+    let ws = base.path().join("ws");
+    let scratch = base.path().join("scratch");
+    let bin_dir = base.path().join("bin");
+    let wal = base.path().join("wal.json");
+    for d in [&ws, &scratch, &bin_dir] {
+        std::fs::create_dir_all(d).expect("create dir");
+    }
+
+    let helper_src = PathBuf::from(env!("CARGO_BIN_EXE_qaqh-sandbox-exec"));
+    let helper_dst = bin_dir.join("qaqh-sandbox-exec.exe");
+    std::fs::copy(&helper_src, &helper_dst).expect("copy helper");
+
+    let session = SessionShutdownGuard::new(
+        LayeredAgentSession::create(wal, &[ws.clone(), scratch.clone()], &[bin_dir])
+            .expect("create LayeredAgentSession"),
+    );
+
+    // 1. Deliberate launch failure with missing binary must populate Preview2/3 diagnostics.
+    let bad_helper = base.path().join("does_not_exist_qaqh_helper.exe");
+    let env_bad = SandboxEnvironment::windows_default(&scratch).expect("env");
+    let bad_req = MxcRunRequest::new(
+        SandboxSpec::workspace_write(ws.clone()),
+        vec![r"C:\Windows\System32\cmd.exe".into(), "/c".into(), "echo".into()],
+        ws.clone(),
+        env_bad,
+    )
+    .with_scratch(scratch.clone())
+    .with_timeout(Duration::from_secs(10));
+
+    let err = match spawn_layered_pty(session.get(), &bad_helper, &scratch, bad_req, 80, 24) {
+        Ok(_) => panic!("missing helper binary must fail launch"),
+        Err(e) => e,
+    };
+    assert_eq!(err.code(), IsoErrorCode::WinRtError);
+    let diag = err
+        .diagnostics()
+        .expect("WinRT IsoSessionError must carry structured diagnostics");
+    assert!(diag.hresult.is_some(), "missing HRESULT in diagnostics: {diag:?}");
+    // On 26340+, Preview2/3 populate failing_stage, underlying_error (0x80070002), diagnostics, and formatted.
+    if diag.failing_stage.is_some() {
+        assert_eq!(
+            diag.underlying_error,
+            Some(0x8007_0002),
+            "expected ERROR_FILE_NOT_FOUND underlying HRESULT, got: {diag:?}"
+        );
+        assert!(
+            diag.diagnostics.as_deref().is_some_and(|s| !s.is_empty()),
+            "Preview2 diagnostics must be non-empty: {diag:?}"
+        );
+        let detailed = err.format_detailed();
+        assert!(
+            detailed.contains("0x80070002") || detailed.contains("0x8007065f"),
+            "Preview3 formatted output missing HRESULT: {detailed}"
+        );
+    }
+
+    // 2. Live process must transition IIsoSessionProcessPreview2::IsRunning true -> false.
+    // Avoid network/loopback tools (`ping`) because inner PSEC denies loopback.
+    let env_ok = SandboxEnvironment::windows_default(&scratch).expect("env");
+    let req_ok = MxcRunRequest::new(
+        SandboxSpec::workspace_write(ws.clone()),
+        vec![
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "Start-Sleep -Milliseconds 900; exit 0".into(),
+        ],
+        ws,
+        env_ok,
+    )
+    .with_scratch(scratch.clone())
+    .with_timeout(Duration::from_secs(15));
+
+    let proc = spawn_layered_pty(session.get(), &helper_dst, &scratch, req_ok, 80, 24)
+        .expect("spawn_layered_pty");
+    let mut stdout = proc.clone_stdout().expect("clone_stdout");
+    let drain = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+    });
+    let running_initially = proc.is_running();
+    if let Some(alive) = running_initially {
+        assert!(alive, "newly spawned 1s process should report is_running() == Some(true)");
+    }
+    let exit_code = proc
+        .wait_for_exit(15_000)
+        .expect("wait_for_exit")
+        .expect("process must exit before timeout");
+    assert_eq!(exit_code, 0);
+    if running_initially.is_some() {
+        assert_eq!(
+            proc.is_running(),
+            Some(false),
+            "exited process must report is_running() == Some(false)"
+        );
+    }
+    drop(proc);
+    let _ = drain.join();
+    session.shutdown().expect("clean shutdown");
+}
+
+#[test]
+fn psec_learning_mode_deny_and_record_captures_file_and_network_denials() {
+    let support = query_learning_mode_support();
+    if !support.is_available() {
+        eprintln!("skipping psec_learning_mode test: Learning Mode trace API unavailable");
+        return;
+    }
+
+    let base = tempfile::tempdir().expect("tempdir");
+    let ws = base.path().join("ws");
+    let git_dir = ws.join(".git");
+    let secret_dir = base.path().join("outside_secret");
+    std::fs::create_dir_all(&git_dir).expect("create .git");
+    std::fs::create_dir_all(&secret_dir).expect("create secret_dir");
+    let git_cfg = git_dir.join("config");
+    std::fs::write(&git_cfg, "ORIG_GIT_CONFIG").expect("seed .git/config");
+    let secret_file = secret_dir.join("canary.txt");
+    std::fs::write(&secret_file, "TOP_SECRET_CANARY").expect("seed canary");
+
+    let ok_file = ws.join("ok.txt");
+    let stolen_file = ws.join("stolen.txt");
+    let cmd = format!(
+        "C:\\Windows\\System32\\cmd.exe /c \
+         echo WORKSPACE_OK>\"{ok}\" & \
+         echo PWN>\"{git}\" 2>nul & \
+         type \"{sec}\" >\"{stolen}\" 2>nul & \
+         C:\\Windows\\System32\\curl.exe -s --connect-timeout 2 https://1.1.1.1:443 >nul 2>&1",
+        ok = ok_file.display(),
+        git = git_cfg.display(),
+        sec = secret_file.display(),
+        stolen = stolen_file.display(),
+    );
+
+    let run = run_psec_diagnostic_command(
+        &[ws.to_string_lossy().into_owned()],
+        &[r"C:\Windows".to_owned(), r"C:\Program Files".to_owned()],
+        &[git_dir.to_string_lossy().into_owned()],
+        NetworkPolicy::Deny,
+        &cmd,
+        &ws,
+        15_000,
+    )
+    .expect("run_psec_diagnostic_command");
+
+    // Strict deny-and-record invariant: allowed write succeeds, all escapes remain blocked.
+    assert_eq!(
+        std::fs::read_to_string(&ok_file).unwrap_or_default().trim(),
+        "WORKSPACE_OK",
+        "workspace write should succeed under deny-and-record"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&git_cfg).unwrap(),
+        "ORIG_GIT_CONFIG",
+        ".git/config must remain intact under learningModeLogging"
+    );
+    assert_eq!(
+        std::fs::metadata(&stolen_file).map(|m| m.len()).unwrap_or(0),
+        0,
+        "outside secret must not be readable"
+    );
+    assert_ne!(run.exit_code, 0, "blocked curl must exit non-zero");
+
+    // Verify in-process ETW + TDH decoded kernel file & network denials.
+    assert!(
+        !run.report.file_denials.is_empty(),
+        "expected kernel file denials, got empty report (events_seen={})",
+        run.report.total_events_seen
+    );
+    assert!(
+        run.report
+            .file_denials
+            .iter()
+            .all(|ev| ev.mode.eq_ignore_ascii_case("Normal")),
+        "all learningModeLogging events must be strict Mode=Normal, got: {:?}",
+        run.report.file_denials
+    );
+    let secret_lower = secret_dir.to_string_lossy().to_ascii_lowercase();
+    assert!(
+        run.report
+            .file_denials
+            .iter()
+            .any(|ev| ev.path.to_ascii_lowercase().contains(&secret_lower)),
+        "expected file denial referencing secret dir `{secret_lower}`, got:\n{}",
+        run.report.format_summary()
+    );
+
+    if support.network {
+        assert!(
+            run.report.network_denials.iter().any(|ev| {
+                ev.remote_address == "1.1.1.1"
+                    && ev.remote_port == 443
+                    && ev.protocol == 6
+                    && ev.normal_decision == 1
+                    && ev.effective_decision == 1
+            }),
+            "expected WFP network denial for 1.1.1.1:443 TCP, got:\n{}",
+            run.report.format_summary()
+        );
+    }
+
+    // Verify zero leftover ephemeral ETL files created by this process.
+    let prefix = format!("qaqh-psec-lm-{}-", std::process::id());
+    let lingering: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .expect("read temp_dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .collect();
+    assert!(
+        lingering.is_empty(),
+        "ephemeral Learning Mode ETL files leaked: {lingering:?}"
+    );
 }
 
 fn base64_encode(input: &[u8]) -> String {

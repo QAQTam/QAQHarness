@@ -221,3 +221,19 @@
   - 同步闭环实测 Windows MXC `fs-worker` `WriteTool`/`ReadTool`（工作区可读写、`.git/config` 写拒）与 `ExecSessionManager` 双层 `IsoPtySession`（`tty=true`、只读共享宿主 `git --version` 正常执行、工作区写通、`.git` 写拒）。
 - `bash scripts/sandbox-b12-guard.sh`：**OK**；核验 `Get-LocalGroupMember -SID S-1-5-32-586` 成员数 = **`0`**。
 - 诚实登记未验范围：桌面端 GPUI 窗口人工视觉巡检、管理员部署模拟 `AgentGovernanceCSP` 策略机实测、GitHub Actions 托管 Windows runner 兼容性、以及长时间驻留并发上限压测。
+
+### 7.5 Windows 11 Build `26340.10280` 实测验证与新 API 收口记录（2026-12-26）
+- **宿主机升级后能力核验（Windows 11 Pro 26H2 Build `26340.10280`）**：
+  - `IsolationSession` 服务改为 `Automatic / Running`；`processmodel.dll`、`IsoSessionServer.dll`、`AgentGovernanceCSP.dll` 升至 `10.0.26100.10280`；`QueryProcessSecurityEnvironmentSupport` 维持 `0x1F`（最高支持 `PSEC v1.2`）；
+  - 复测 T5b（`CreateProcessW` 同时传 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE (0x20016)` + `PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT (0x20023)`）仍为 `exitCode=255, CONPTY_BYTES=0`，证实 Variant C 薄启动器在 `26340` 依然不可替代；
+  - 正式非 Preview 命名空间 `Windows.AI.IsolationSession.{IsoSessionOps,IsoStationOps,IsoTaskOps,IsoTaskPlanOps}` 及 `IsoSessionCli.exe` / Windows ODR MCP（`odr.exe mcp`）在 `26340.10280` 已落盘二进制但仍受 Feature Flag 门控（`0x80070032` / `MCP surface is not enabled`），继续保持运行时能力探测而不硬编码版本号。
+- **本次收口新能力（严格封口于 `core/crates/qaqh-sandbox/src/win_iso/`）**：
+  - `winrt_ops.rs` + `mod.rs`：通过运行时 `QueryInterface` 接入 `IIsoSessionErrorPreview2`（`FailingStage`、`UnderlyingError`、`Diagnostics`）、`IIsoSessionErrorPreview3`（`Format()`）与 `IIsoSessionProcessPreview2`（`IsRunning`），新增 `IsoErrorDiagnostics` 与 `IsoError::format_detailed()`；`IsoPtySession::try_wait` 接入 `is_running() == Some(true)` 无阻塞快路径（向下兼容 `26300`）。
+  - `psec_fb.rs` + `learning_trace.rs`：扩展 PSEC v1.0 编码器支持白名单 `"learningModeLogging"`（逗号拼接，严禁宽松审计模式）；新增 `PsecLearningTrace`、`query_learning_mode_support()`、`run_psec_diagnostic_command()` 与纯 Win32 `OpenTraceW`/`ProcessTrace`/`TdhGetProperty` 进程内解码器（零外部 `tracerpt.exe` 子进程，去重且上限 64 条，`TempFileGuard` 保证临时 `.etl` 必删）。实证指出工作区越界与 WFP 断网进 Learning Mode ETL，而工作区内 `fs_deny`（如 `.git`）由 `bfs.sys` 微过滤直接阻断不走 `Kernel-General EventID=14`。
+- **真机全量回归结果（`26340.10280`，`MXC_TELEMETRY_COMPONENT_PATH=""`，单飞 `scripts/cargo-guard.ps1`）**：
+  - `bash scripts/sandbox-b12-guard.sh`：**OK**；
+  - `cargo test --manifest-path core\Cargo.toml -p qaqh-sandbox --lib`：**52 passed / 0 failed**（10.05s，含 16 字节 UTF-16LE `"1.1.1.1\0"` 防误判 IPv6 回归单测与多 capability PSEC 编码单测）；
+  - `cargo test --manifest-path core\Cargo.toml -p qaqh-sandbox --test windows_layered_iso_psec -- --test-threads=1 --nocapture`：**7 passed / 0 failed**（55.59s，含新增 `layered_preview2_error_diagnostics_and_process_is_running` 与 `psec_learning_mode_deny_and_record_captures_file_and_network_denials`）；
+  - `cargo test --manifest-path core\Cargo.toml -p qaqh-tools --test windows_m3_zero_approval_regression -- --test-threads=1 --nocapture`：**1 passed / 0 failed**（18.66s，`before_preflight=10/10 → after_auto_preflight=0/10`）；
+  - `cargo check --manifest-path core\Cargo.toml -p qaqh-core -p qaqh-tools -p qaqh-sandbox`：**通过（0 error）**；
+  - 结束核验：`Get-LocalGroupMember -SID S-1-5-32-586` 成员数 = **`0`**。

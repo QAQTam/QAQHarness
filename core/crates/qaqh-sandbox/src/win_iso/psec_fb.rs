@@ -21,12 +21,30 @@ pub(crate) fn encode_psec_v1(
     denied: &[String],
     network: NetworkPolicy,
 ) -> Vec<u8> {
+    encode_psec_v1_with_learning_log(readwrite, readonly, denied, network, false)
+}
+
+/// Encode a strict PSEC v1.0 specification buffer, optionally enabling
+/// `learningModeLogging` (strict deny-and-record: accesses remain denied while
+/// kernel denial events are emitted to the caller's learning-mode trace).
+pub(crate) fn encode_psec_v1_with_learning_log(
+    readwrite: &[String],
+    readonly: &[String],
+    denied: &[String],
+    network: NetworkPolicy,
+    learning_mode_logging: bool,
+) -> Vec<u8> {
     let mut b = FbWriter::new();
 
-    let cap_off = match network {
-        NetworkPolicy::Allow => Some(b.write_string("internetClient")),
-        NetworkPolicy::Deny => None,
+    // PSEC v1 encodes multiple capabilities as a comma-separated UTF-8 string
+    // (loopback and permissive audit toggles are never emitted here).
+    let cap_str: Option<&'static str> = match (network, learning_mode_logging) {
+        (NetworkPolicy::Allow, true) => Some("internetClient,learningModeLogging"),
+        (NetworkPolicy::Allow, false) => Some("internetClient"),
+        (NetworkPolicy::Deny, true) => Some("learningModeLogging"),
+        (NetworkPolicy::Deny, false) => None,
     };
+    let cap_off = cap_str.map(|s| b.write_string(s));
     let rw_off = (!readwrite.is_empty()).then(|| b.write_string_vec(readwrite));
     let ro_off = (!readonly.is_empty()).then(|| b.write_string_vec(readonly));
     let deny_off = (!denied.is_empty()).then(|| b.write_string_vec(denied));
@@ -190,5 +208,28 @@ mod tests {
         let allow = encode_psec_v1(&[r"C:\ws".into()], &[], &[], NetworkPolicy::Allow);
         assert!(allow.windows(b"internetClient".len()).any(|w| w == b"internetClient"));
         assert!(!allow.windows(b"networkLoopback".len()).any(|w| w == b"networkLoopback"));
+
+        let deny_lm = encode_psec_v1_with_learning_log(
+            &[r"C:\ws".into()],
+            &[],
+            &[],
+            NetworkPolicy::Deny,
+            true,
+        );
+        assert!(deny_lm.windows(b"learningModeLogging".len()).any(|w| w == b"learningModeLogging"));
+        assert!(!deny_lm.windows(b"internetClient".len()).any(|w| w == b"internetClient"));
+
+        let allow_lm = encode_psec_v1_with_learning_log(
+            &[r"C:\ws".into()],
+            &[],
+            &[],
+            NetworkPolicy::Allow,
+            true,
+        );
+        assert!(
+            allow_lm
+                .windows(b"internetClient,learningModeLogging".len())
+                .any(|w| w == b"internetClient,learningModeLogging")
+        );
     }
 }

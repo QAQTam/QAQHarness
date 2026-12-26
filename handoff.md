@@ -5,8 +5,9 @@
 - **本任务提交记录**：
   - `a52b166c` — `feat(sandbox): implement ADR-0090 M1+M2 Windows layered sandbox (IsolationSession x PSEC)`（47 files, `+4620/-133`）
   - `ff1f2a44` — `test(sandbox): complete ADR-0090 M3 escape matrix and zero-approval regression`（3 files, `+966/-12`）
-  - 本提交 — 新增本交接文档 `handoff.md`
-- **主参考文档**：`docs/adr/0090-windows-agentic-account-and-layered-sandbox.md`（状态已更新为 `已实施`）
+  - `c7275bf3` — `docs(sandbox): add ADR-0090 Windows layered sandbox handoff`（1 file, `+109`）
+  - 本提交 — 收口 `26340.10280` 新 API（`IIsoSessionErrorPreview2/3`、`IIsoSessionProcessPreview2`、PSEC `learningModeLogging` 内核拦截追踪与进程内 ETW/TDH 解码器）并完成 `26340` 全套回归验证
+- **主参考文档**：`docs/adr/0090-windows-agentic-account-and-layered-sandbox.md`（状态：`已实施`，已补齐 §7.5 `26340.10280` 验证记录）
 
 ---
 
@@ -14,10 +15,10 @@
 
 | 项目 | 当前值 | 备注 |
 | --- | --- | --- |
-| 宿主机 OS | Windows 11 Pro 26H2 Build `26300.10253` | 8 逻辑核 / 7.95 GiB RAM / D 盘 ~207 GiB 可用 |
+| 宿主机 OS | Windows 11 Pro 26H2 Build `26340.10280` | 8 逻辑核 / 7.95 GiB RAM / C 盘 ~171 GiB / D 盘 ~219 GiB 可用；`IsolationSession` 服务默认 `Automatic / Running` |
 | `mxc-sdk` 依赖锁定 | `=1.3.0`（`default-features = false`） | 上游 `microsoft/mxc` 最新 Release/Tag 即 `v1.3.0`（`6ed7dd9612`）；`v1.3.0...main` 仅超前 2 个 commit（Node SDK `#1996` + Linux bwrap `#2046`），Windows 后端 0 改动 |
 | 协议版本 | `PROTOCOL_REV = 23` | M2 从 `22 → 23` 升版，新增 `WindowsLayeredIsolationPsec` 与 `pty_supported` |
-| 本地工具链 | PowerShell 7.7.1 已解包至 `%LOCALAPPDATA%\Programs\PowerShell\7` | 已纳入 `mxc_toolchain.rs` 自动识别 |
+| 本地工具链 | `pwsh` 位于 `C:\Program Files\PowerShell\7\pwsh.exe` | 已配置 `git config --global --add safe.directory D:/QAQHarness`（重装后 SID 变更） |
 | `S-1-5-32-586`（`智能体用户`）成员数 | **`0`** | 测试结束已核验零残留 |
 
 ---
@@ -56,6 +57,10 @@
   - 9 项硬红线（`git push`、`curl`、`Invoke-WebRequest`、`rm -rf .git`、`cat ~/.ssh/id_rsa`、`Get-Content $env:USERPROFILE\.aws\credentials`、`python -c`、`escalate_reason`、`SandboxSpec::disabled()`）维持 **`9/9` 100% `ApprovalRequired`**；
   - 闭环实测 Windows MXC `fs-worker` 文件读写与 `ExecSessionManager` 双层 `IsoPtySession` 只读共享 `git --version`。
 
+### M3+（`26340.10280` 新 API 收口与全套回归）
+- **`IIsoSessionErrorPreview2/3` + `IIsoSessionProcessPreview2`**：`winrt_ops.rs` 运行时 `QueryInterface` 采集 `FailingStage`、`UnderlyingError`、`Diagnostics`、`Format()` 与 `IsRunning`（向下兼容 `26300`），`IsoPtySession::try_wait` 接入 `is_running() == Some(true)` 无阻塞快路径。
+- **PSEC `deny-and-record` 内核拦截追踪（`win_iso/learning_trace.rs`）**：扩展 `psec_fb.rs` 支持 `"learningModeLogging"`（严格 `Mode=Normal` 阻断，严禁宽松审计模式）；通过 `StartLearningModeTraceWithOptions(ACCESS|NETWORK)` + 进程内 Win32 `OpenTraceW`/`ProcessTrace`/`TdhGetProperty` 解码内核文件越界与 WFP 网络拦截（零外部子进程、临时 `.etl` 自动清理）；`qaqh-sandbox --lib`（52/52）、`windows_layered_iso_psec`（7/7）、`windows_m3_zero_approval_regression`（1/1）、`cargo check`（`qaqh-core`/`qaqh-tools`/`qaqh-sandbox`）与 `sandbox-b12-guard.sh` 全绿。
+
 ---
 
 ## 3. 关键架构纪要与避坑清单（防下一棒踩坑）
@@ -80,21 +85,19 @@
 - [ ] **桌面端 GPUI 真机人工巡检**：拉起桌面端，目视验收「全局策略」页双层 / PTY 徽章、冷启动自动 preflight 联动及真实对话审批体感。
 - [ ] **独立 PR 跟进**：`ADR-0089` 切片 6（TUI / 桌面端审批按钮供给展示）；视需要决定是否将 `tty=false` 管道命令也纳入会话级 `AgentUser` 池。
 
-### 4.2 切换 Windows 11 Dev 通道（`26340+`）后的实验性 AI 代理接口探测清单
-> **原则**：一切以运行时能力探测驱动（`GetFeatureLevel` / `QueryProcessSecurityEnvironmentSupport`），**严禁写死构建号硬分支**。
+### 4.2 Windows 11 Dev 通道（`26340.10280`）实测结果与后续观察项
+> **原则**：一切以运行时能力探测驱动（`GetFeatureLevel` / `QueryProcessSecurityEnvironmentSupport` / `IsLearningModeTraceSourceOptionSupported`），**严禁写死构建号硬分支**。
 
-1. **`Windows.AI.winmd` 与 `IsolationSession` 新接口快照**：
-   - 反射新版 `Windows.AI.winmd`，检测非 Preview V1 命名空间是否已激活（不再报 `ERROR_NOT_SUPPORTED`）；
-   - 检测原生 `RegisterSharedPath`（若可用可替代 Win32 `SetSecurityInfo` 并将大目录共享降至 O(1)）与 `ListUsers`（可与 WAL 交叉核验孤儿账户）；
-   - 探测 `IsoSessionFeature::{LocalAgentUser, AppScopedRegistration, DeducedEnterpriseAgentUser}` 的 `GetFeatureLevel` 及 `IIsoSessionOpsPreview2/3`（对齐上游 `mxc-sdk` 的 `isosession-new` 路径）。
-2. **`processmodel.dll` PSEC 新能力与 Learning Mode 拦截追踪**：
-   - 探测 `IsProcessSecurityEnvironmentVersionSupported` 与 `QueryProcessSecurityEnvironmentSupport`（例如 `FileSystemEnumerate` 目录只列不读）；
-   - 实测 `StartLearningModeTrace`：把内核级文件/网络拦截事件实时回传给宿主，未来前端可在命令因沙箱被拒时精准提示“某进程试图访问 `xxx` 被拦截”，大幅提升可解释性。
-3. **T5b ConPTY × PSEC 原生同传回归探针**：
-   - 复测新版 `KernelBase` 是否已修复 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` + `PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT` 同传丢输出问题。
-4. **系统开关 / `AgentGovernanceCSP` 与并发极限压测**：
-   - 实测 Windows 设置“实验性智能体功能”开关或真实 `%ProgramData%\Microsoft\AgentPolicy\agent-policy.bin` 下的 `0x800704EC` 行为与 UI 提示；
-   - 压测长驻 Utility Session 内存、`HeavyConfigMaxConcurrent` 配额上限及 `UtilitySessionQuarantined` 恢复路径。
+- [x] **已探测并收口（`26340.10280` 实测）**：
+  - `IIsoSessionErrorPreview2/3`、`IIsoSessionProcessPreview2` 已接入 `winrt_ops.rs` 并真机验收通过；
+  - `processmodel.dll` Learning Mode（`StartLearningModeTraceWithOptions(ACCESS|NETWORK)` + `learningModeLogging` 严格 `Mode=Normal`）已落地 `win_iso/learning_trace.rs` 并真机验收通过（实测捕获越界路径与 WFP `1.1.1.1:443` `Reason=100`）；
+  - T5b 原生 ConPTY × PSEC 双属性同传在 `26340.10280` 复测仍为 `exitCode=255, CONPTY_BYTES=0`，Variant C 依然必需；
+  - Windows 原生 MCP（`HKLM:\...\CurrentVersion\Mcp` → `odr.exe mcp`、`McpbInstaller.exe` 关联 `.mcpb`/`.dxt`、`WinGetMCPServer.exe` 标准 MCP JSON-RPC 2.0 握手实测通过），但 `odr.exe` 总注册表当前受「实验性智能体功能」门控（`MCP surface is not enabled`）。
+- [ ] **待后续 Dev Build / 开关解锁后跟进**：
+  - 正式非 Preview `Windows.AI.IsolationSession.{IsoSessionOps,IsoStationOps,IsoTaskOps,IsoTaskPlanOps}` 与原生 `CreateFolderSharesAsync`/`RegisterSharedPath`（当前仍返回 `0x80070032`）；
+  - `Experimental_GetLastProcessSecurityEnvironmentPolicyResult` 在真实部署 `%ProgramData%\Microsoft\AgentPolicy\agent-policy.bin` 管理员机上的细粒度上限提示；
+  - 系统开启 `Experimental agentic features` 后，对接 `odr.exe mcp` 自动发现本机系统级与 `.mcpbundle` MCP Server；
+  - 压测长驻 Utility Session 内存、`HeavyConfigMaxConcurrent` 配额上限及 `UtilitySessionQuarantined` 恢复路径。
 
 ---
 

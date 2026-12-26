@@ -79,6 +79,10 @@ impl IsoPtySession {
         if let Some(exit) = self.terminal.clone() {
             return Ok(Some(exit));
         }
+        // Fast path on builds exposing IIsoSessionProcessPreview2::IsRunning.
+        if self.handle.is_running() == Some(true) {
+            return Ok(None);
+        }
         match self.handle.wait_for_exit(0) {
             Ok(Some(code)) => {
                 let exit = crate::pty::SessionExit { code: Some(code) };
