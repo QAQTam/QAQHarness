@@ -26,6 +26,38 @@ fn push_unique(list: &mut Vec<PathBuf>, dir: PathBuf) {
     }
 }
 
+/// 审批视图 `details.paths` 中可进入信任集合的目录候选：工作区外、且通过
+/// [`approval_trust_root_allowed`] 过滤；目录取其本身，文件取父目录。
+pub(crate) fn trusted_dir_candidates(paths: &[String], workspace_root: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for raw in paths {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let resolved =
+            qaqh_tools::workspace::resolve_target_path_in(PathBuf::from(raw), workspace_root);
+        if resolved.as_os_str().is_empty()
+            || qaqh_tools::workspace::path_within_dir(&resolved, workspace_root)
+        {
+            continue;
+        }
+        let candidate = if resolved.is_dir() {
+            resolved
+        } else {
+            match resolved.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+                _ => continue,
+            }
+        };
+        if !approval_trust_root_allowed(&candidate, workspace_root) {
+            continue;
+        }
+        push_unique(&mut candidates, candidate);
+    }
+    candidates
+}
+
 /// 由审批视图的 `details.paths` 计算“可信任目录”。
 ///
 /// 规则（与旧语义对齐，但先过滤）：
@@ -53,31 +85,7 @@ pub(crate) fn plan_approval_trust(
         effective_scope,
         PermissionGrantScope::Session | PermissionGrantScope::Persistent
     ) {
-        for raw in paths {
-            let raw = raw.trim();
-            if raw.is_empty() {
-                continue;
-            }
-            let resolved = qaqh_tools::workspace::resolve_target_path_in(
-                PathBuf::from(raw),
-                workspace_root,
-            );
-            if resolved.as_os_str().is_empty()
-                || qaqh_tools::workspace::path_within_dir(&resolved, workspace_root)
-            {
-                continue;
-            }
-            let candidate = if resolved.is_dir() {
-                resolved
-            } else {
-                match resolved.parent() {
-                    Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-                    _ => continue,
-                }
-            };
-            if !approval_trust_root_allowed(&candidate, workspace_root) {
-                continue;
-            }
+        for candidate in trusted_dir_candidates(paths, workspace_root) {
             push_unique(&mut plan.session_dirs, candidate.clone());
             if effective_scope == PermissionGrantScope::Persistent {
                 push_unique(&mut plan.persistent_dirs, candidate);
@@ -165,6 +173,24 @@ mod tests {
         );
         assert!(plan.session_dirs.is_empty());
         assert!(plan.persistent_dirs.is_empty());
+    }
+
+    #[test]
+    fn trusted_dir_candidates_take_parents_dedupe_and_skip_workspace_paths() {
+        let (temp, ws) = temp_workspace();
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let paths = vec![
+            outside.join("a.md").to_string_lossy().into_owned(),
+            outside.join("b.md").to_string_lossy().into_owned(),
+            ws.join("inside.md").to_string_lossy().into_owned(),
+            "   ".to_string(),
+        ];
+        assert_eq!(
+            trusted_dir_candidates(&paths, &resolve(&ws)),
+            vec![resolve(&outside)]
+        );
+        assert!(trusted_dir_candidates(&["   ".to_string()], &resolve(&ws)).is_empty());
     }
 
     #[test]

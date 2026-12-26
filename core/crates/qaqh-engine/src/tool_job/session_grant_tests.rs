@@ -25,7 +25,8 @@ use qaqh_tools::workspace::{
 
 use crate::ports::PermissionAnswer as EnginePermissionAnswer;
 use crate::tool_job::{
-    ToolAdmission, ToolApprovalGrant, ToolPolicySnapshot, ToolRequest, WorkspaceToolPort,
+    GrantOffer, SessionApprovalStore, SessionGrantTarget, ToolAdmission, ToolApprovalGrant,
+    ToolPolicySnapshot, ToolRequest, WorkspaceToolPort,
 };
 
 const SESSION_ID: &str = "SES-SESSION-GRANT";
@@ -372,6 +373,125 @@ async fn net_is_never_session_approved() {
     assert!(
         !port.is_session_approved(&next),
         "B7: without an explicit network option, Net must stay Once-only (fail-closed)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0089：审批卡供给的范围 = 授权引擎兑现的范围
+// ---------------------------------------------------------------------------
+
+/// 按钮供给了「本对话」⇔ 同一条挑战在批准后确实被会话授权替代。
+fn assert_offer_matches_enforcement(challenge: &PermissionChallenge) -> GrantOffer {
+    let details = details_of(challenge);
+    let offer = GrantOffer::for_challenge(challenge, &details.paths);
+    let mut store = SessionApprovalStore::default();
+    super::session_grants::grant_from_approval(
+        &mut store,
+        &details,
+        challenge.normalized_args(),
+        challenge.workspace_root(),
+    );
+    assert_eq!(
+        super::session_grants::challenge_is_session_approved(&store, challenge),
+        offer.session.is_some(),
+        "offered scope must equal what a later identical challenge rides on: {}",
+        challenge.reason()
+    );
+    offer
+}
+
+#[test]
+fn offered_scope_is_exactly_what_a_session_grant_can_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(ws.join(".git")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let trusted = HashSet::new();
+
+    let plain = exec_challenge(&ws, &exec_args("cargo test --lib", false), &trusted);
+    assert_eq!(
+        assert_offer_matches_enforcement(&plain).session,
+        Some(SessionGrantTarget::ExecCommand)
+    );
+
+    // 线上实测：这些卡片上点「本对话默认允许 / 始终允许」从不生效，硬门只许逐次审批。
+    for gated in [
+        "git push origin main",
+        "bash -ic 'git fetch --all --prune'",
+        "pwsh -NoProfile -Command Get-ChildItem",
+        "rm -rf build",
+        "printenv",
+    ] {
+        let gated_challenge = exec_challenge(&ws, &exec_args(gated, false), &trusted);
+        assert_eq!(
+            assert_offer_matches_enforcement(&gated_challenge),
+            GrantOffer::default(),
+            "`{gated}` hits a hard gate and must stay once-only"
+        );
+    }
+
+    let outside_file = outside.join("notes.md");
+    let folder_offer =
+        assert_offer_matches_enforcement(&write_challenge(&ws, &outside_file, &trusted));
+    assert_eq!(folder_offer.session, Some(SessionGrantTarget::WritePaths));
+    assert_eq!(
+        folder_offer.trusted_dirs,
+        vec![resolve_target_path(outside.clone())]
+    );
+    assert!(folder_offer.is_persistent());
+
+    let control_offer = assert_offer_matches_enforcement(&write_challenge(
+        &ws,
+        &ws.join(".git").join("config"),
+        &trusted,
+    ));
+    assert_eq!(control_offer.session, Some(SessionGrantTarget::WritePaths));
+    assert!(
+        control_offer.trusted_dirs.is_empty() && !control_offer.is_persistent(),
+        "inside-workspace paths are exact-path grants: nothing is persisted"
+    );
+
+    let fetch = challenge(
+        &ws,
+        tool_invocation(
+            "web_fetch",
+            ToolCategory::Net,
+            serde_json::json!({ "url": "https://example.com/data.json" }),
+        ),
+        &trusted,
+    );
+    assert_eq!(
+        assert_offer_matches_enforcement(&fetch),
+        GrantOffer::default()
+    );
+
+    let read = challenge(
+        &ws,
+        tool_invocation(
+            "read",
+            ToolCategory::Read,
+            serde_json::json!({ "path": outside_file.display().to_string() }),
+        ),
+        &trusted,
+    );
+    assert_eq!(
+        assert_offer_matches_enforcement(&read),
+        GrantOffer::default()
+    );
+
+    let mcp = challenge(
+        &ws,
+        tool_invocation(
+            "mcp_call",
+            ToolCategory::Exec,
+            serde_json::json!({ "server": "docs", "tool": "search", "args": {} }),
+        ),
+        &trusted,
+    );
+    assert_eq!(
+        assert_offer_matches_enforcement(&mcp).session,
+        Some(SessionGrantTarget::McpServer)
     );
 }
 
@@ -946,7 +1066,7 @@ async fn once_approved_non_escalated_exec_keeps_network_deny_and_sandbox_enabled
     let args = exec_args("echo network-probe", false);
     let request = exec_request("exec-net-once-1", "call-net-once-1", &args);
     let details = match port.precheck(&request) {
-        ToolAdmission::ApprovalRequired { details } => details,
+        ToolAdmission::ApprovalRequired { details, .. } => details,
         _ => panic!("exec_command without a proof must require approval before any grant"),
     };
     assert_eq!(details.category, "exec");
@@ -975,7 +1095,7 @@ async fn session_approved_non_escalated_exec_keeps_network_deny() {
     let args = exec_args("echo network-probe", false);
     let probe = exec_request("exec-net-session-probe", "call-net-session-probe", &args);
     let details = match port.precheck(&probe) {
-        ToolAdmission::ApprovalRequired { details } => details,
+        ToolAdmission::ApprovalRequired { details, .. } => details,
         _ => panic!("exec_command without a proof must require approval before any grant"),
     };
     port.grant_session_approval(&details, &args);
@@ -1025,7 +1145,7 @@ async fn escalated_session_approval_is_scoped_to_its_prefix_and_uses_disabled_sp
     let args = exec_args("echo escalated-probe", true);
     let probe = exec_request("exec-esc-session-probe", "call-esc-session-probe", &args);
     let details = match port.precheck(&probe) {
-        ToolAdmission::ApprovalRequired { details } => details,
+        ToolAdmission::ApprovalRequired { details, .. } => details,
         _ => panic!("escalated exec must require approval before any grant"),
     };
     port.grant_session_approval(&details, &args);

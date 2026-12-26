@@ -16,17 +16,23 @@
 //! `WorkspaceToolPort::is_session_approved` 还独立复核 A1 的硬门
 //! （受保护路径 / 敏感 / 高危，见 `exec_admission::exec_requires_fresh_approval`）与
 //! “Daemon self-configuration” / “Writing a skill file” 文案前缀。硬门命中时必须逐次审批。
+//!
+//! [`session_grant_target`] 是“本对话授权能替代什么”的唯一事实：命中检查
+//! （[`challenge_is_session_approved`]）与审批卡按钮供给（[`GrantOffer`]）都由它派生；
+//! 卡片没有供给的作用域经 [`effective_answer`] 收敛后不得生效。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use qaqh_protocol::PermissionRequestView;
+use qaqh_protocol::{PermissionGrantScope, PermissionRequestView};
 use qaqh_tools::permission::exec_admission::exec_requires_fresh_approval;
 use qaqh_tools::permission::trust_roots::approval_trust_root_allowed;
 use qaqh_tools::workspace::permission::exec_shell_kind;
-use qaqh_tools::workspace::{PermissionChallenge, ToolCategory, ToolInvocation};
+use qaqh_tools::workspace::{PermissionChallenge, PermissionLevel, ToolCategory, ToolInvocation};
 
+use super::approval_trust::trusted_dir_candidates;
 use super::mcp_server_of;
+use crate::ports::PermissionAnswer;
 
 /// 会话级 exec 授权：一条字面前缀 + shell 方言 + 提权维度。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +59,10 @@ pub struct SessionApprovalStore {
 }
 
 fn shell_key(hint: Option<&str>) -> &'static str {
-    match exec_shell_kind(hint) {
+    // 未指定 shell 时以执行层实际采用的缺省 shell 为准，而不是平台缺省值：
+    // 否则同一条命令在“带 / 不带 shell 字段”时会落进两个授权桶。
+    let hint = hint.unwrap_or_else(|| qaqh_tools::process::exec::shell::default_shell_name());
+    match exec_shell_kind(Some(hint)) {
         qaqh_tools::workspace::permission::ExecShellKind::Posix => "posix",
         qaqh_tools::workspace::permission::ExecShellKind::PowerShell => "powershell",
         qaqh_tools::workspace::permission::ExecShellKind::Cmd => "cmd",
@@ -341,33 +350,93 @@ pub(crate) fn approved_write_sandbox_spec(
     Ok((spec, widened))
 }
 
-/// 挑战是否可被既有会话授权替代“本次审批”。
+/// 挑战在「本对话」作用域下会被记住、并被后续命中检查复用的对象。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionGrantTarget {
+    /// 同一条 `exec_command` 命令文本（绑定 shell 方言与提权维度）。
+    ExecCommand,
+    /// 挑战所列的具体路径集合。
+    WritePaths,
+    /// 同一 MCP server。
+    McpServer,
+}
+
+/// 审批卡可以如实承诺的授权范围。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrantOffer {
+    /// 「本对话」按钮承诺并被记住的对象；`None` = 只能逐次审批。
+    pub session: Option<SessionGrantTarget>,
+    /// 会整目录进入信任集合的工作区外目录（会话期即时生效，「始终允许」时落盘）。
+    /// 非空时按钮文案承诺的是文件夹而不是具体路径。
+    pub trusted_dirs: Vec<PathBuf>,
+}
+
+impl GrantOffer {
+    /// 由挑战与其审批视图路径推出；只读档位下目录信任不改变任何判定，故不供给。
+    pub(crate) fn for_challenge(challenge: &PermissionChallenge, paths: &[String]) -> Self {
+        let session = session_grant_target(challenge);
+        let trusted_dirs = match session {
+            Some(SessionGrantTarget::WritePaths)
+                if challenge.context().permission_level >= PermissionLevel::WorkspaceWrite =>
+            {
+                trusted_dir_candidates(paths, challenge.workspace_root())
+            }
+            _ => Vec::new(),
+        };
+        Self {
+            session,
+            trusted_dirs,
+        }
+    }
+
+    /// 「始终允许」只在整目录信任会落盘时才如实。
+    pub(crate) fn is_persistent(&self) -> bool {
+        !self.trusted_dirs.is_empty()
+    }
+}
+
+/// 未被供给的作用域不得生效：把答复收敛到该审批实际承诺的最大范围。
+/// 请求了更宽作用域的客户端（如 TUI 固定键位）仍完成本次批准，但不会被记住任何未承诺的授权。
+pub(crate) fn effective_answer(
+    offer: &GrantOffer,
+    mut answer: PermissionAnswer,
+) -> PermissionAnswer {
+    if answer.approved {
+        answer.scope = match (answer.scope, offer.session.is_some(), offer.is_persistent()) {
+            (PermissionGrantScope::Persistent, _, true) => PermissionGrantScope::Persistent,
+            (PermissionGrantScope::Persistent | PermissionGrantScope::Session, true, _) => {
+                PermissionGrantScope::Session
+            }
+            (_, _, _) => PermissionGrantScope::Once,
+        };
+    }
+    answer.trust_folder = answer.approved && answer.scope == PermissionGrantScope::Persistent;
+    answer
+}
+
+/// 挑战能否被「本对话」授权替代，以及被记住的对象；硬门命中时恒为 `None`。
 ///
 /// 两把独立的锁：
 /// 1. A1 准入（`admit_with_context` → `exec_admission::sandbox_classified_auto` / `needs_permission`）
 ///    已经决定本次调用会不会走到挑战；会话授权只能替代“用户点批准”这一步，不能把
 ///    `Admission::Denied` 变成可执行。
-/// 2. 对 exec 挑战，本函数再次独立调用 [`exec_requires_fresh_approval`]（与 A1 第①②③级共用
+/// 2. 对 exec 挑战，这里再次独立调用 [`exec_requires_fresh_approval`]（与 A1 第①②③级共用
 ///    同一份受保护路径清单与 `scan_command_risks` 扫描器）：命中受保护路径 / 敏感路径 /
 ///    高危分类的命令必须逐次审批，此前相似前缀的会话授权不生效。
-pub(crate) fn challenge_is_session_approved(
-    store: &SessionApprovalStore,
-    challenge: &PermissionChallenge,
-) -> bool {
+pub(crate) fn session_grant_target(challenge: &PermissionChallenge) -> Option<SessionGrantTarget> {
     let reason = challenge.reason();
     if reason.starts_with("Daemon self-configuration") || reason.starts_with("Writing a skill file") {
-        return false;
+        return None;
     }
     if challenge.tool_name() == "mcp_call" {
-        return mcp_server_of(challenge.normalized_args())
-            .is_some_and(|server| store.allows_mcp_server(server));
+        return mcp_server_of(challenge.normalized_args()).map(|_| SessionGrantTarget::McpServer);
     }
     let workspace_root = challenge.workspace_root();
     match challenge.category() {
         ToolCategory::Exec => {
             // 仅 exec_command 走前缀授权；write_stdin 等其它 Exec 类工具一律不继承（P1-5 另行切片）。
             if challenge.tool_name() != "exec_command" {
-                return false;
+                return None;
             }
             let invocation = ToolInvocation {
                 session_id: challenge.context().session_id.clone(),
@@ -377,26 +446,40 @@ pub(crate) fn challenge_is_session_approved(
                 category: ToolCategory::Exec,
             };
             if exec_requires_fresh_approval(&invocation, workspace_root) {
-                return false;
+                return None;
             }
-            store.matches_exec(challenge.normalized_args())
+            Some(SessionGrantTarget::ExecCommand)
         }
         // P0-9 fail-closed：没有显式开网字段前，Net 只能 Once；会话/持久作用域永不自动放行。
-        ToolCategory::Net => false,
+        ToolCategory::Net => None,
         ToolCategory::Write => {
             let resources = challenge.resources();
             if resources.is_empty() {
-                return false;
+                return None;
             }
             if resources
                 .iter()
                 .any(|path| !approval_trust_root_allowed(path, workspace_root))
             {
-                return false;
+                return None;
             }
-            store.covers_write_targets(resources)
+            Some(SessionGrantTarget::WritePaths)
         }
-        ToolCategory::Read => false,
+        ToolCategory::Read => None,
+    }
+}
+
+/// 挑战是否可被既有会话授权替代“本次审批”；判定对象与 [`GrantOffer`] 同源。
+pub(crate) fn challenge_is_session_approved(
+    store: &SessionApprovalStore,
+    challenge: &PermissionChallenge,
+) -> bool {
+    match session_grant_target(challenge) {
+        None => false,
+        Some(SessionGrantTarget::ExecCommand) => store.matches_exec(challenge.normalized_args()),
+        Some(SessionGrantTarget::WritePaths) => store.covers_write_targets(challenge.resources()),
+        Some(SessionGrantTarget::McpServer) => mcp_server_of(challenge.normalized_args())
+            .is_some_and(|server| store.allows_mcp_server(server)),
     }
 }
 
@@ -656,5 +739,75 @@ mod tests {
         .unwrap();
         assert!(!w);
         assert_eq!(not_approved, base);
+    }
+
+    fn answer(scope: PermissionGrantScope) -> PermissionAnswer {
+        PermissionAnswer {
+            approved: true,
+            trust_folder: scope == PermissionGrantScope::Persistent,
+            scope,
+        }
+    }
+
+    #[test]
+    fn grant_key_defaults_to_the_shell_the_exec_layer_actually_uses() {
+        let detected = qaqh_tools::process::exec::shell::default_shell_name();
+        let mut store = SessionApprovalStore::default();
+        store.grant(
+            "exec_command",
+            "exec",
+            &serde_json::json!({ "cmd": "cargo test" }),
+        );
+        assert!(
+            store.matches_exec(&serde_json::json!({ "cmd": "cargo test", "shell": detected })),
+            "an unset shell must be keyed by the exec layer default ({detected}), not the platform default"
+        );
+    }
+
+    #[test]
+    fn effective_answer_never_widens_and_drops_unoffered_scopes() {
+        let once_only = GrantOffer::default();
+        let exec = GrantOffer {
+            session: Some(SessionGrantTarget::ExecCommand),
+            trusted_dirs: Vec::new(),
+        };
+        let folder = GrantOffer {
+            session: Some(SessionGrantTarget::WritePaths),
+            trusted_dirs: vec![PathBuf::from("/tmp/qaqh-outside")],
+        };
+
+        for offer in [&once_only, &exec, &folder] {
+            let kept = effective_answer(offer, answer(PermissionGrantScope::Once));
+            assert_eq!(
+                (kept.scope, kept.trust_folder),
+                (PermissionGrantScope::Once, false)
+            );
+        }
+        let narrowed = effective_answer(&once_only, answer(PermissionGrantScope::Persistent));
+        assert_eq!(
+            (narrowed.scope, narrowed.trust_folder),
+            (PermissionGrantScope::Once, false),
+            "a card that offered nothing to remember must not remember anything"
+        );
+        let session_only = effective_answer(&exec, answer(PermissionGrantScope::Persistent));
+        assert_eq!(session_only.scope, PermissionGrantScope::Session);
+        assert!(
+            !session_only.trust_folder,
+            "trust_folder follows the effective scope, not the requested one"
+        );
+        let kept = effective_answer(&folder, answer(PermissionGrantScope::Persistent));
+        assert_eq!(
+            (kept.scope, kept.trust_folder),
+            (PermissionGrantScope::Persistent, true)
+        );
+        let rejected = effective_answer(
+            &folder,
+            PermissionAnswer {
+                approved: false,
+                trust_folder: true,
+                scope: PermissionGrantScope::Persistent,
+            },
+        );
+        assert!(!rejected.approved && !rejected.trust_folder);
     }
 }

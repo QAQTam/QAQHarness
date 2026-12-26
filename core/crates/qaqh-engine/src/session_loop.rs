@@ -406,7 +406,7 @@ impl SessionLoop {
         &self,
         tool_mode: &str,
         mut spec: ProviderRequestSpec,
-        policy: crate::tool_job::ToolPolicySnapshot,
+        mut policy: crate::tool_job::ToolPolicySnapshot,
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
     ) {
@@ -415,6 +415,10 @@ impl SessionLoop {
             .cwd
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy.workspace_root.clone();
+        // 会话级信任目录（「本对话允许此文件夹」）不落盘：换快照时必须继承，
+        // 否则任何配置变更都会把它清掉。
+        let session_trusted = self.port.trusted_dirs();
+        policy.inherit_trusted_dirs(&session_trusted);
         // Update policy before rebuilding defs so filter_defs_for_sandbox reads
         // the new sandbox_spec.enabled rather than lagging one reload behind.
         self.port.update_policy(policy);
@@ -618,6 +622,32 @@ mod reload_runtime_tests {
         assert!(
             !exec_has_escalate_reason(&loop_.current_spec()),
             "true->false reload must hide escalate_reason immediately"
+        );
+        loop_.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reload_runtime_keeps_session_trusted_dirs() {
+        let (dir, loop_) = spawn_test_loop("SES-RELOAD-TRUST", true).await;
+        let trusted = dir.path().join("session-trusted");
+        std::fs::create_dir_all(&trusted).expect("create trusted dir");
+        loop_.port.trust_dir(trusted.clone());
+        assert!(loop_.port.trusted_dirs().contains(&trusted));
+
+        loop_.reload_runtime(
+            "",
+            test_spec(),
+            policy_with_sandbox(dir.path(), true),
+            Vec::new(),
+            None,
+        );
+        assert!(
+            loop_.port.trusted_dirs().contains(&trusted),
+            "a config reload must not drop session-scoped folder trust"
+        );
+        assert!(
+            loop_.port.sandbox_spec().writable_roots.contains(&trusted),
+            "the inherited trust must stay writable for exec"
         );
         loop_.shutdown().await;
     }

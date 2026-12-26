@@ -27,7 +27,7 @@ mod enabled {
 
     use crate::session_loop::SessionLoop;
     use crate::tool_dispatch::{DispatchOutcome, base_settlement};
-    use crate::tool_job::{ToolAdmission, ToolRequest};
+    use crate::tool_job::{GrantOffer, ToolAdmission, ToolRequest};
     use crate::tool_settlement::{cancelled_settlement, failed_settlement, run_metrics};
 
     pub(crate) struct SessionPtcHost {
@@ -101,6 +101,7 @@ mod enabled {
             args: &serde_json::Value,
             request: &ToolRequest,
             details: PermissionRequestView,
+            offer: GrantOffer,
         ) -> Result<(), ToolFailure> {
             if let Some(hooks) = self.loop_.hooks_ref() {
                 let cwd = self.loop_.current_cwd().to_string_lossy().to_string();
@@ -145,7 +146,7 @@ mod enabled {
             };
             let (interaction_id, rx) = self
                 .loop_
-                .raise_ptc_permission(&self.turn, sub_call_id, &details)
+                .raise_ptc_permission(&self.turn, sub_call_id, &details, &offer)
                 .await
                 .map_err(|error| {
                     ToolFailure::new(
@@ -162,6 +163,7 @@ mod enabled {
                 res = rx => res.ok(),
                 _ = crate::interaction_ctrl::wait_for_turn_cancel(&mut cancel_watch) => None,
             };
+            let answer = answer.map(|answer| crate::tool_job::effective_answer(&offer, answer));
             let answer = self
                 .loop_
                 .finish_permission(&self.turn, sub_call_id, &interaction_id, answer, &self.cancel_rx)
@@ -315,7 +317,7 @@ mod enabled {
                             ErrorDetail::PolicyDenied { reason },
                         ));
                     }
-                    ToolAdmission::ApprovalRequired { details } => {
+                    ToolAdmission::ApprovalRequired { details, offer } => {
                         let helper = SessionPtcBridge {
                             loop_: Arc::clone(&loop_),
                             turn: turn.clone(),
@@ -328,7 +330,14 @@ mod enabled {
                             subcall_gate: Arc::clone(&subcall_gate),
                         };
                         helper
-                            .authorize_subcall(&sub_call_id, &tool, &args, &request, details)
+                            .authorize_subcall(
+                                &sub_call_id,
+                                &tool,
+                                &args,
+                                &request,
+                                details,
+                                offer,
+                            )
                             .await?;
                     }
                 }

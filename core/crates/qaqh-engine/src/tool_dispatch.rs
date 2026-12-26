@@ -6,7 +6,9 @@ use qaqh_session::owner::ToolSettlement;
 use tokio::sync::watch;
 
 use crate::session_loop::{LoopError, SessionLoop};
-use crate::tool_job::{ToolAdmission, ToolApprovalGrant, ToolFailure, ToolRequest};
+use crate::tool_job::{
+    GrantOffer, ToolAdmission, ToolApprovalGrant, ToolFailure, ToolRequest, effective_answer,
+};
 
 pub(crate) fn failure_message(failure: &ToolFailure) -> String {
     match failure {
@@ -96,6 +98,7 @@ pub(crate) enum SuspendKind {
     Permission {
         request: ToolRequest,
         details: PermissionRequestView,
+        offer: GrantOffer,
     },
 }
 
@@ -200,7 +203,10 @@ impl SessionLoop {
             && matches!(admission, ToolAdmission::Authorized)
             && let Some(details) = self.port.hook_ask_details(tool_name, ask_reason)
         {
-            admission = ToolAdmission::ApprovalRequired { details };
+            admission = ToolAdmission::ApprovalRequired {
+                details,
+                offer: GrantOffer::default(),
+            };
         }
         match admission {
             ToolAdmission::Denied(reason) => {
@@ -208,7 +214,7 @@ impl SessionLoop {
                 self.observe_permission_denied(tool_name, input, turn, call_id, &reason).await;
                 return DispatchOutcome::Settled(false, reason, Vec::new());
             }
-            ToolAdmission::ApprovalRequired { details } => {
+            ToolAdmission::ApprovalRequired { details, offer } => {
                 let mut pre_approved = false;
                 if let Some(hooks) = self.hooks_ref() {
                     let cwd_str = self.current_cwd().to_string_lossy().to_string();
@@ -243,7 +249,7 @@ impl SessionLoop {
                         workspace_root: self.port.workspace_root(),
                     });
                 } else {
-                    match self.raise_permission(turn, call_id, &details).await {
+                    match self.raise_permission(turn, call_id, &details, &offer).await {
                         Err(error) => return DispatchOutcome::Failed(LoopError::Db(error)),
                         Ok((interaction_id, receiver)) => {
                             return DispatchOutcome::Suspended(SuspendedTool {
@@ -254,7 +260,11 @@ impl SessionLoop {
                                 tool_name: tool_name.to_string(),
                                 input: input.clone(),
                                 args_json,
-                                kind: SuspendKind::Permission { request, details },
+                                kind: SuspendKind::Permission {
+                                    request,
+                                    details,
+                                    offer,
+                                },
                                 receiver: Some(crate::interaction_ctrl::SuspendReceiver::Permission(receiver)),
                             });
                         }
@@ -351,9 +361,14 @@ impl SessionLoop {
                 }
             }
             (
-                SuspendKind::Permission { request, details },
+                SuspendKind::Permission {
+                    request,
+                    details,
+                    offer,
+                },
                 crate::interaction_ctrl::ResumeAnswer::Permission(answer),
             ) => {
+                let answer = answer.map(|answer| effective_answer(&offer, answer));
                 let answer = match self
                     .finish_permission(&turn, &call_id, &interaction_id, answer, cancel_rx)
                     .await

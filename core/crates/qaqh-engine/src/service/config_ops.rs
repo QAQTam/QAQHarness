@@ -26,11 +26,7 @@ impl QaqhService {
     }
 
     pub async fn set_permission_level(&self, level: u8) -> QaqhResult<()> {
-        if !(1..=4).contains(&level) {
-            return Err(QaqhError::invalid(format!(
-                "invalid permission level {level} (must be 1-4: 1=read-only, 2=workspace-write, 3=skip-permissions, 4=os-sandbox)"
-            )));
-        }
+        qaqh_config::policy::PermissionLevel::try_from_u8(level).map_err(QaqhError::invalid)?;
         self.update_config_and_reload(move |cfg| {
             cfg.permission_level = level;
             Ok(())

@@ -4,6 +4,8 @@
 
 > **2026-12-20 修订注记**：本 ADR 的 `tool.permission.respond` 中 `scope=session` 的"整类授权"语义（批准一条命令后同类操作在整个会话内放行）已被 [ADR-0074](0074-session-authorization-granularity-and-explicit-network.md) 显式修订（状态：已采纳（未实施））。其余决策继续有效。
 
+> **2026-12-26 修订注记**：权限交互卡片不再固定下发三项，按钮组按授权引擎实际能兑现的范围供给（硬门 / Net / 工作区外读取只有「允许本次 / 拒绝」），见 [ADR-0089](0089-approval-offer-equals-grant-effect.md)。
+
 ## 背景
 
 1. **生产执行面与 Windows 沙箱(`sbx-win`)断路**:

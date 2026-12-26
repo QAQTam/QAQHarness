@@ -93,6 +93,13 @@ impl ToolPolicySnapshot {
             .with_trusted_roots(std::iter::once(dir.clone()));
         self.trusted_dirs.insert(dir);
     }
+
+    /// 替换策略快照时继承会话级信任目录：它们不落盘，只存在于上一份快照里。
+    pub(crate) fn inherit_trusted_dirs(&mut self, previous: &HashSet<PathBuf>) {
+        for dir in previous {
+            self.trust_dir(dir.clone());
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,8 +115,10 @@ mod approval_trust;
 mod session_grants;
 
 pub(crate) use approval_trust::plan_approval_trust;
-pub(crate) use session_grants::{approved_exec_sandbox_spec, approved_write_sandbox_spec};
-pub use session_grants::SessionApprovalStore;
+pub(crate) use session_grants::{
+    approved_exec_sandbox_spec, approved_write_sandbox_spec, effective_answer,
+};
+pub use session_grants::{GrantOffer, SessionApprovalStore, SessionGrantTarget};
 
 fn mcp_server_of(args: &serde_json::Value) -> Option<&str> {
     args.get("server")
@@ -238,6 +247,14 @@ impl WorkspaceToolPort {
             .clone()
     }
 
+    pub fn trusted_dirs(&self) -> HashSet<PathBuf> {
+        self.policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .trusted_dirs
+            .clone()
+    }
+
     pub fn trust_dir(&self, dir: PathBuf) {
         self.policy
             .write()
@@ -277,7 +294,10 @@ impl WorkspaceToolPort {
 #[derive(Debug, Clone)]
 pub enum ToolAdmission {
     Authorized,
-    ApprovalRequired { details: PermissionRequestView },
+    ApprovalRequired {
+        details: PermissionRequestView,
+        offer: GrantOffer,
+    },
     Denied(String),
 }
 
@@ -452,7 +472,8 @@ impl WorkspaceToolPort {
                     details.consequence = "The target interactive session runs outside the OS sandbox; stdin written to it is handled with host privileges."
                         .to_string();
                 }
-                ToolAdmission::ApprovalRequired { details }
+                let offer = GrantOffer::for_challenge(&challenge, &details.paths);
+                ToolAdmission::ApprovalRequired { details, offer }
             }
             qaqh_tools::workspace::Admission::Denied(reason) => ToolAdmission::Denied(reason),
         }

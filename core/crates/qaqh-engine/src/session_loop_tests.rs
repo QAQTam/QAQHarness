@@ -3875,7 +3875,12 @@ mod p3_0_fail_closed_tests {
         };
 
         let perm_res = loop_
-            .raise_permission(&turn, "call-rb-perm", &details)
+            .raise_permission(
+                &turn,
+                "call-rb-perm",
+                &details,
+                &crate::tool_job::GrantOffer::default(),
+            )
             .await;
         assert!(perm_res.is_err(), "interaction_requested 失败必须返回 Err");
         assert_eq!(

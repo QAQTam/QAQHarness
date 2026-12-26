@@ -9,6 +9,7 @@ use tokio::sync::{oneshot, watch};
 use crate::ports::{AskReply, PermissionAnswer};
 use crate::session_loop::SessionLoop;
 use crate::tool_dispatch::{settle_cancelled, settle_failed, settle_finished_text};
+use crate::tool_job::GrantOffer;
 
 pub(crate) enum ResumeAnswer {
     Ask(Option<AskReply>),
@@ -165,13 +166,14 @@ impl SessionLoop {
         turn: &TurnId,
         call_id: &str,
         details: &PermissionRequestView,
+        offer: &GrantOffer,
     ) -> Result<(InteractionId, oneshot::Receiver<PermissionAnswer>), DbError> {
         let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
             .expect("interaction id is loop-generated");
 
         crate::session_interaction::tool_awaiting_interaction(&self.owner, call_id, interaction_id.as_str())
             .await?;
-        self.register_and_raise_permission(turn, call_id, interaction_id, details)
+        self.register_and_raise_permission(turn, call_id, interaction_id, details, offer)
             .await
     }
 
@@ -181,10 +183,11 @@ impl SessionLoop {
         turn: &TurnId,
         sub_call_id: &str,
         details: &PermissionRequestView,
+        offer: &GrantOffer,
     ) -> Result<(InteractionId, oneshot::Receiver<PermissionAnswer>), DbError> {
         let interaction_id = InteractionId::new(format!("int_{}", ulid::Ulid::generate()))
             .expect("interaction id is loop-generated");
-        self.register_and_raise_permission(turn, sub_call_id, interaction_id, details)
+        self.register_and_raise_permission(turn, sub_call_id, interaction_id, details, offer)
             .await
     }
 
@@ -194,13 +197,20 @@ impl SessionLoop {
         call_id: &str,
         interaction_id: InteractionId,
         details: &PermissionRequestView,
+        offer: &GrantOffer,
     ) -> Result<(InteractionId, oneshot::Receiver<PermissionAnswer>), DbError> {
         let (tx, rx) = oneshot::channel();
         self.broker
             .register_permission(&self.engine.session_id, &interaction_id, call_id, tx);
         let call = qaqh_protocol::ToolCallId::new(call_id.to_string())
             .expect("tool call id is provider-supplied non-empty text");
-        let view = crate::session_interaction::build_permission_view(&interaction_id, call, turn, details);
+        let view = crate::session_interaction::build_permission_view(
+            &interaction_id,
+            call,
+            turn,
+            details,
+            offer,
+        );
         if let Err(error) = crate::session_interaction::raise_interaction(&self.owner, turn, view).await {
             clear_permission_slot(self, call_id, &interaction_id);
             return Err(error);

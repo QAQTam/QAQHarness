@@ -111,7 +111,7 @@ async fn write_stdin_to_escalated_session_requires_escalated_approval() {
         .unwrap(),
     };
     match port.precheck(&request) {
-        ToolAdmission::ApprovalRequired { details } => {
+        ToolAdmission::ApprovalRequired { details, .. } => {
             assert_eq!(details.risk, "high", "escalated target must raise risk: {details:?}");
             assert!(details.level >= 3, "escalated target must raise level: {details:?}");
             assert!(
@@ -163,7 +163,7 @@ async fn write_stdin_to_unknown_session_does_not_claim_escalation() {
         .unwrap(),
     };
     match port.precheck(&request) {
-        ToolAdmission::ApprovalRequired { details } => {
+        ToolAdmission::ApprovalRequired { details, .. } => {
             assert!(
                 !details.reason.contains("escalated (unsandboxed)"),
                 "unknown session must not be reported as an escalated target: {}",
