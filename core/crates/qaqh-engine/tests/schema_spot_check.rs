@@ -292,11 +292,7 @@ mod capability_semantics_cross_check {
         let guard = manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .builtins
-            .values()
-            .map(|tool| tool.descriptor.clone())
-            .collect()
+        guard.descriptors().cloned().collect()
     }
 
     #[test]

@@ -198,6 +198,10 @@ impl ToolManager {
         self.builtins.get(name).map(|tool| &tool.descriptor)
     }
 
+    pub fn descriptors(&self) -> impl Iterator<Item = &ToolDescriptor> {
+        self.builtins.values().map(|tool| &tool.descriptor)
+    }
+
     pub fn category_of(&self, name: &str) -> Option<crate::workspace::permission::ToolCategory> {
         self.lookup(name).map(|descriptor| descriptor.category)
     }
