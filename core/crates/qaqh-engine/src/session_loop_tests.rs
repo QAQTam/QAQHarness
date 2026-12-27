@@ -389,22 +389,6 @@ mod tests {
         );
         drop(captured);
 
-        let state = owners
-            .get_or_create("SES-LOOP")
-            .snapshot()
-            .await
-            .expect("snapshot");
-        let refs = state
-            .tail_blocks
-            .iter()
-            .find_map(|block| {
-                (block.kind == BlockKind::ToolResult && !block.images.is_empty())
-                    .then(|| block.images.clone())
-            })
-            .expect("timeline must carry tool image refs");
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].len, 92);
-        assert_eq!(refs[0].hash.to_hex().len(), 64);
         let messages = loop_.assemble_context().await.expect("assemble context");
         let tool_msg = messages
             .iter()
@@ -412,7 +396,8 @@ mod tests {
             .expect("tool message");
         assert!(matches!(
             &tool_msg.parts[1],
-            qaqh_llm::model::ContentPart::ImageRef { bytes_len, .. } if *bytes_len == 92
+            qaqh_llm::model::ContentPart::ImageRef { bytes_len, sha256, .. }
+                if *bytes_len == 92 && sha256.len() == 64
         ));
 
         unsafe { std::env::remove_var("QAQH_DATA_DIR") };
@@ -3801,7 +3786,7 @@ mod p3_0_fail_closed_tests {
             .db()
             .write_blocking(|conn| {
                 conn.execute_batch(
-                    "CREATE TRIGGER block_tool_result_block BEFORE INSERT ON blocks WHEN NEW.kind = 'tool_result' \
+                    "CREATE TRIGGER block_tool_result_entry BEFORE UPDATE OF output_text ON tool_calls WHEN NEW.output_text IS NOT NULL \
                      BEGIN SELECT RAISE(ABORT, 'simulated inject tool_result failure'); END;",
                 )
                 .map_err(qaqh_session::db::DbError::from)

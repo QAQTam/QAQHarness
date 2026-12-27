@@ -165,8 +165,8 @@ pub(crate) fn delete_orphan_session_contents(
                      WHERE es.session_id = ?1 AND {content} = ?2
                  )
                  AND NOT EXISTS (
-                     SELECT 1 FROM blocks b
-                     WHERE b.session_id = ?1 AND instr(b.payload_json, ?2) > 0
+                     SELECT 1 FROM context_content_refs r
+                     WHERE r.session_id = ?1 AND r.content_id = ?2
                  )",
                 out = BARE_REF.replace("{col}", "tc.output_content_id"),
                 content = BARE_REF.replace("{col}", "es.output_content_id"),

@@ -104,13 +104,20 @@ pub trait SessionSink: Send + Sync {
 
     fn append_block(&self, block: BlockView) -> BoxFuture<'_, Result<(), DbError>>;
 
+    fn append_user_turn(
+        &self,
+        block: BlockView,
+        message: Message,
+        content_refs: Vec<qaqh_session::db::context_entries::ContentRefLink>,
+    ) -> BoxFuture<'_, Result<(), DbError>>;
+
     fn queue_block(&self, block: BlockView) -> Result<(), DbError>;
 
     fn snapshot(&self) -> BoxFuture<'_, Result<qaqh_protocol::SessionSnapshot, DbError>>;
 
-    fn load_opaque_items(
+    fn load_active_context(
         &self,
-    ) -> BoxFuture<'_, Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError>>;
+    ) -> BoxFuture<'_, Result<qaqh_session::db::context_entries::ActiveContext, DbError>>;
 
     fn load_blob_texts(
         &self,
@@ -135,7 +142,6 @@ pub trait SessionSink: Send + Sync {
         &self,
         turn: &TurnId,
         uses: &[DeclaredToolUse],
-        opaque_items: &[serde_json::Value],
     ) -> BoxFuture<'_, Result<(), DbError>>;
 
     fn inject_failed_tool_results<'a>(

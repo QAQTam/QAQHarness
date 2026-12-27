@@ -13,8 +13,9 @@ use crate::cancel::CancellationToken;
 use crate::error::{Error, ErrorKind, Result};
 use crate::security::{RequestBudget, ResponseLimits};
 use crate::sse::{SseError, SseEvent, SseMessage, SseParser};
-use crate::types::{ChatResponse, NativeToolCall, ResponseMetadata, Usage};
-use crate::model::{ReasoningKind, ServerToolState};
+use crate::types::{ChatResponse, ResponseMetadata, Usage};
+use qaqh_tool_core::model::NativeToolCall;
+use qaqh_tool_core::model::{ReasoningKind, ServerToolState};
 
 pub type ModelStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send + 'static>>;
 
@@ -780,7 +781,7 @@ pub async fn collect_stream(mut stream: ModelStream) -> Result<ChatResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Message;
+    use qaqh_tool_core::model::Message;
 
     struct TestMapper {
         text: String,

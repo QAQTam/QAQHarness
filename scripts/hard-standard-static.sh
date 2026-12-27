@@ -215,13 +215,13 @@ else
 fi
 check_zero "gate-3 Mutex<AgentRegistry> 0 命中" bash -c "rg -n --no-heading 'Mutex<AgentRegistry>' crates"
 
-MSG_COUNT=$(rg -n '^pub struct Message\b' crates/qaqh-llm/src/ | wc -l)
+MSG_COUNT=$(rg -n '^pub struct Message\b' crates/qaqh-tool-core/src crates/qaqh-llm/src | wc -l)
 if [ "$MSG_COUNT" -eq 1 ]; then
-    pass "gate-3 qaqh-llm 唯一 Message 定义"
+    pass "gate-3 qaqh-tool-core/qaqh-llm 唯一 Message 定义"
 else
-    fail "gate-3 qaqh-llm pub struct Message 计数 = $MSG_COUNT（L0 单消息模型未收口）"
+    fail "gate-3 pub struct Message 计数 = $MSG_COUNT（单消息模型唯一性越界）"
 fi
-check_zero "gate-3 qaqh-llm 零 serde(alias) 兼容墙" rg -n 'serde\([^)]*alias' crates/qaqh-llm/src
+check_zero "gate-3 qaqh-tool-core/qaqh-llm 零 serde(alias) 兼容墙" rg -n 'serde\([^)]*alias' crates/qaqh-tool-core/src crates/qaqh-llm/src
 
 python3 - <<'PY'
 import pathlib

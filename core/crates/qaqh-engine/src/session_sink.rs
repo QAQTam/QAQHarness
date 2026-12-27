@@ -29,6 +29,16 @@ impl SessionSink for SessionLoop {
         Box::pin(async move { owner.append_block(block).await })
     }
 
+    fn append_user_turn(
+        &self,
+        block: BlockView,
+        message: Message,
+        content_refs: Vec<qaqh_session::db::context_entries::ContentRefLink>,
+    ) -> BoxFuture<'_, Result<(), DbError>> {
+        let owner = Arc::clone(&self.owner);
+        Box::pin(async move { owner.append_user_turn(block, message, content_refs).await })
+    }
+
     fn queue_block(&self, block: BlockView) -> Result<(), DbError> {
         self.owner.queue_block(block)
     }
@@ -38,12 +48,11 @@ impl SessionSink for SessionLoop {
         Box::pin(async move { owner.snapshot().await })
     }
 
-    fn load_opaque_items(
+    fn load_active_context(
         &self,
-    ) -> BoxFuture<'_, Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError>>
-    {
+    ) -> BoxFuture<'_, Result<qaqh_session::db::context_entries::ActiveContext, DbError>> {
         let owner = Arc::clone(&self.owner);
-        Box::pin(async move { owner.load_opaque_items().await })
+        Box::pin(async move { owner.load_active_context().await })
     }
 
     fn load_blob_texts(
@@ -109,21 +118,18 @@ impl SessionSink for SessionLoop {
         &self,
         turn: &TurnId,
         uses: &[DeclaredToolUse],
-        opaque_items: &[serde_json::Value],
     ) -> BoxFuture<'_, Result<(), DbError>> {
         let owner = Arc::clone(&self.owner);
         let turn = turn.clone();
         let uses: Vec<DeclaredToolUse> = uses.to_vec();
-        let opaque_items: Vec<serde_json::Value> = opaque_items.to_vec();
         Box::pin(async move {
-            for (idx, use_) in uses.iter().enumerate() {
-                session_persist::declare_tool_call_with_opaque(
+            for use_ in &uses {
+                session_persist::declare_tool_call(
                     &owner,
                     &turn,
                     use_.call_id.as_str(),
                     &use_.tool_name,
                     &use_.input,
-                    if idx == 0 { &opaque_items } else { &[] },
                 )
                 .await?;
             }

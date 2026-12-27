@@ -424,7 +424,7 @@ pub(crate) fn completion_report(
     for message in &request.messages {
         for part in &message.parts {
             match part {
-                crate::model::ContentPart::ToolResult { result, .. } => {
+                qaqh_tool_core::model::ContentPart::ToolResult { result, .. } => {
                     let has_structured = !result.images.is_empty();
                     if has_structured
                         && matches!(protocol, Protocol::OpenAiChat | Protocol::OpenAiResponses)
@@ -435,7 +435,7 @@ pub(crate) fn completion_report(
                         unsupported_tool_metadata += 1;
                     }
                 }
-                crate::model::ContentPart::ServerItem(item)
+                qaqh_tool_core::model::ContentPart::ServerItem(item)
                     if item.provider_state.format != protocol.provider_state_format() =>
                 {
                     unsupported_provider_items += 1;

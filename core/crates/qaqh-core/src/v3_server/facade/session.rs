@@ -439,11 +439,6 @@ impl SkeletonSession {
             session_id: session_id.clone(),
             call: Box::new(finished_view),
         });
-        session.append_block(
-            BlockKind::ToolResult,
-            content_ref.clone(),
-            Some(tool_call_id),
-        );
 
         let answer_block = session.append_block(BlockKind::Answer, content_ref.clone(), None);
         let block_id = skeleton_block_id(answer_block.ord);

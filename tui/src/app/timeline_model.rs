@@ -1257,18 +1257,13 @@ pub enum ApplyOutcome {
 /// 否则一定是到头了——这是唯一可靠的判据（`SessionSnapshot` 不带 `has_more`）。
 const SESSION_TURN_WINDOW: u32 = 80;
 
-/// `BlockKind` → 渲染类别；`None` = 该块不进 transcript。
-///
-/// `ToolResult` 是后端给模型上下文用的输出副本，权威输出已由 `ToolCallView.output`
-/// 承载并在工具卡里渲染；再投影成助手正文会把同一输出画第二遍（与 GPUI
-/// `BlockKind::ToolResult => return None` 同律）。
+/// `BlockKind` → 渲染类别。
 fn block_kind(kind: BlockKind) -> Option<TimelineBlockKind> {
     match kind {
         BlockKind::User | BlockKind::Answer => Some(TimelineBlockKind::Text),
         BlockKind::Reasoning => Some(TimelineBlockKind::Reasoning),
         BlockKind::ToolCall => Some(TimelineBlockKind::Tool),
         BlockKind::System => Some(TimelineBlockKind::Notice),
-        BlockKind::ToolResult => None,
     }
 }
 
@@ -1781,16 +1776,6 @@ mod tests {
             &SessionEvent::ToolCallUpdated { session_id: fx::session_id(), call: Box::new(done) },
             &cache,
         );
-        let mut result_block =
-            fx::text_block("block_result_ulid", "t1", 3, BlockKind::ToolResult, out);
-        result_block.tool_call_id = Some(fx::tool_call_id("call_1"));
-        model.apply_event(
-            &SessionEvent::TimelineAppended {
-                session_id: fx::session_id(),
-                block: Box::new(result_block),
-            },
-            &cache,
-        );
         model.apply_event(&fx::turn_finished("t1", TurnTerminal::Completed), &cache);
 
         // 模型里只有一张工具卡，且以 call_id 为键、已终态（无幽灵 Running 卡）。
@@ -1845,13 +1830,7 @@ mod tests {
         let out = "line-A\nline-B";
         let mut snapshot = fx::snapshot();
         snapshot.turns = vec![fx::turn_summary("t1", 1, Some(TurnTerminal::Completed))];
-        let mut result_block =
-            fx::text_block("block_result_ulid", "t1", 2, BlockKind::ToolResult, out);
-        result_block.tool_call_id = Some(fx::tool_call_id("call_1"));
-        snapshot.tail_blocks = vec![
-            fx::tool_block("block_tool_ulid", "t1", 1, "call_1"),
-            result_block,
-        ];
+        snapshot.tail_blocks = vec![fx::tool_block("block_tool_ulid", "t1", 1, "call_1")];
         let mut view = fx::tool_view("call_1", "t1", "read", ToolCallStatus::Succeeded);
         view.output = Some(ContentRef::Inline { text: out.to_string() });
         snapshot.tool_calls = vec![view];

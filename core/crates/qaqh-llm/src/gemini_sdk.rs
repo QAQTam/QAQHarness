@@ -11,7 +11,7 @@ use crate::{
 };
 use reqwest::header::HeaderValue;
 
-use crate::model::Message;
+use qaqh_tool_core::model::Message;
 use crate::stream::StreamEvent as SdkEvent;
 
 use crate::usage;
@@ -720,7 +720,7 @@ mod tests {
     msg_id: None,
     role: Role::Assistant,
     name: None,
-    parts: vec![ContentPart::reasoning_with_kind("先规划。".to_string(), Some(crate::model::ReasoningKind::Text))],
+    parts: vec![ContentPart::reasoning_with_kind("先规划。".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text))],
 }];
         let projected = project_messages(history, 0);
         let ContentPart::Reasoning(reasoning) = projected[0]

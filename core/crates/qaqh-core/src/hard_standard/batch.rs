@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use qaqh_protocol::{BlockKind, ContentRef, ControlRequest, SessionEvent, SessionId};
+use qaqh_protocol::{ContentRef, ControlRequest, SessionEvent, SessionId, ToolCallStatus};
 
 use super::concurrency::ptmx_fd_count;
 use super::{Harness, MockProvider, ScriptedReply, drain_turn};
@@ -20,22 +21,35 @@ struct ToolResultArrival {
     text: String,
 }
 
+fn is_terminal_tool_status(status: ToolCallStatus) -> bool {
+    matches!(
+        status,
+        ToolCallStatus::Succeeded
+            | ToolCallStatus::Failed
+            | ToolCallStatus::Cancelled
+            | ToolCallStatus::Indeterminate
+    )
+}
+
 fn tool_result_arrivals(frames: &[qaqh_protocol::SessionEventFrame]) -> Vec<ToolResultArrival> {
-    let mut arrivals = Vec::new();
+    let mut arrivals: Vec<ToolResultArrival> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
     for frame in frames {
-        if let SessionEvent::TimelineAppended { block, .. } = &frame.event
-            && block.kind == BlockKind::ToolResult
+        if let SessionEvent::ToolCallUpdated { call, .. } = &frame.event
+            && is_terminal_tool_status(call.status)
+            && let Some(output) = &call.output
         {
-            let call_id = block
-                .tool_call_id
-                .as_ref()
-                .map(|id| id.as_str().to_string())
-                .unwrap_or_default();
-            let text = match &block.content {
+            let call_id = call.tool_call_id.as_str().to_string();
+            let text = match output {
                 ContentRef::Inline { text } => text.clone(),
                 other => format!("{other:?}"),
             };
-            arrivals.push(ToolResultArrival { call_id, text });
+            if let Some(&idx) = positions.get(&call_id) {
+                arrivals[idx].text = text;
+            } else {
+                positions.insert(call_id.clone(), arrivals.len());
+                arrivals.push(ToolResultArrival { call_id, text });
+            }
         }
     }
     arrivals

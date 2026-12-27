@@ -81,7 +81,6 @@ pub struct ProviderOutcome {
 
     pub evidence: Evidence,
     pub message: Option<Message>,
-    pub opaque_items: Vec<serde_json::Value>,
     pub usage: Option<ProviderUsage>,
 
     pub generated_ms: Option<u64>,
@@ -258,7 +257,6 @@ pub(crate) fn not_started(message: &str) -> ProviderOutcome {
     ProviderOutcome {
         evidence: Evidence::NotStarted,
         message: None,
-        opaque_items: Vec::new(),
         usage: None,
         generated_ms: None,
         stop_reason: None,
@@ -278,7 +276,6 @@ pub(crate) fn failed_after_start(message: &str, kind: Option<qaqh_llm::ErrorKind
     ProviderOutcome {
         evidence: Evidence::StartedUnknown,
         message: None,
-        opaque_items: Vec::new(),
         usage: None,
         generated_ms: None,
         stop_reason: None,

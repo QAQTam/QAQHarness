@@ -10,7 +10,7 @@ use crate::{
     ReasoningMode, ReasoningReplayPolicy, RequestOptions, Role, ToolSpec, ThinkingRequestProfile,
     ToolCall as WireToolCall, Usage as WireUsage, stream::StreamEvent as SdkEvent, usage,
 };
-use crate::model::Message;
+use qaqh_tool_core::model::Message;
 use qaqh_config_schema::provider::{CacheTokenField, ThinkingParamMode, ProviderUsage};
 use reqwest::header::HeaderValue;
 use qaqh_tool_core::ToolDef;
@@ -796,7 +796,7 @@ mod tests {
     }
 
     fn qa_msg(role: &str, content: Vec<ContentPart>) -> Message {
-        Message::new(crate::model::Role::from_name(role), content)
+        Message::new(qaqh_tool_core::model::Role::from_name(role), content)
     }
 
     #[test]
@@ -945,7 +945,7 @@ mod tests {
             Message::user("q"),
             qa_msg(
                 "assistant",
-                vec![ContentPart::reasoning_with_kind("hm".to_string(), Some(crate::model::ReasoningKind::Text))],
+                vec![ContentPart::reasoning_with_kind("hm".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text))],
             ),
         ];
         let out = project_chat_messages(&provider(), msgs, 0);
@@ -964,7 +964,7 @@ mod tests {
                 Message::user("q"),
                 qa_msg(
                     "assistant",
-                    vec![ContentPart::reasoning_with_kind("hm".to_string(), Some(crate::model::ReasoningKind::Text))],
+                    vec![ContentPart::reasoning_with_kind("hm".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text))],
                 ),
             ],
             0,

@@ -309,8 +309,6 @@ pub enum BlockKind {
     Reasoning,
     /// 工具调用。
     ToolCall,
-    /// 工具结果。
-    ToolResult,
     /// 系统提示（横幅等；压缩摘要单独走 `pinned_compaction`）。
     System,
 }

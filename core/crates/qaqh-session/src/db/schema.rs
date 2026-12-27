@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 26;
+pub const SCHEMA_VERSION: u32 = 27;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 25;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 27;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -66,6 +66,26 @@ CREATE TABLE blocks (
 );
 CREATE INDEX idx_blocks_turn ON blocks(turn_id, ord);
 CREATE INDEX idx_blocks_session ON blocks(session_id, ord);
+
+CREATE TABLE context_entries (
+    entry_id      TEXT PRIMARY KEY,
+    session_id    TEXT NOT NULL REFERENCES sessions(session_id),
+    turn_id       TEXT REFERENCES turns(turn_id),
+    seq           INTEGER NOT NULL,
+    kind          TEXT NOT NULL,
+    payload_json  TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_context_entries_session ON context_entries(session_id, seq);
+
+CREATE TABLE context_content_refs (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    entry_id   TEXT NOT NULL REFERENCES context_entries(entry_id) ON DELETE CASCADE,
+    part_index INTEGER NOT NULL DEFAULT -1,
+    content_id TEXT NOT NULL,
+    PRIMARY KEY (session_id, entry_id, part_index, content_id)
+);
+CREATE INDEX idx_context_content_refs_content ON context_content_refs(session_id, content_id);
 
 CREATE TABLE tool_calls (
     call_id            TEXT PRIMARY KEY,

@@ -77,7 +77,7 @@ pub(crate) async fn seal_response(
     blocks: &AttemptBlocks,
     outcome: &ProviderOutcome,
 ) -> Result<(), DbError> {
-    let message = outcome.message.clone().unwrap_or_else(empty_assistant);
+    let mut message = outcome.message.clone().unwrap_or_else(empty_assistant);
     let mut reasoning = String::new();
     let mut answer = String::new();
     for block in &message.parts {
@@ -99,16 +99,28 @@ pub(crate) async fn seal_response(
     } else {
         answer
     };
-    seal_assistant_blocks(
-        owner,
+    if message.parts.is_empty() {
+        if !reasoning.is_empty() {
+            message.parts.push(ContentPart::reasoning_text(reasoning.clone()));
+        }
+        if !answer.is_empty() {
+            message.parts.push(ContentPart::text(answer.clone()));
+        }
+    }
+    let projected = projected_assistant_blocks(
         turn,
         blocks,
         outcome,
         reasoning,
         answer,
         outcome.usage.as_ref().map(usage_to_vocab),
-    )
-    .await
+    );
+    if message.parts.is_empty() && projected.is_empty() {
+        return Ok(());
+    }
+    owner
+        .append_assistant_message(turn.as_str(), message, projected)
+        .await
 }
 
 pub(crate) async fn seal_partial(
@@ -117,75 +129,61 @@ pub(crate) async fn seal_partial(
     blocks: &AttemptBlocks,
     outcome: &ProviderOutcome,
 ) -> Result<(), DbError> {
-    seal_assistant_blocks(
-        owner,
-        turn,
-        blocks,
-        outcome,
-        outcome.partial_reasoning.clone().unwrap_or_default(),
-        outcome.partial_text.clone().unwrap_or_default(),
-        None,
-    )
-    .await
+    let reasoning = outcome.partial_reasoning.clone().unwrap_or_default();
+    let answer = outcome.partial_text.clone().unwrap_or_default();
+    let mut message = empty_assistant();
+    if !reasoning.is_empty() {
+        message.parts.push(ContentPart::reasoning_text(reasoning.clone()));
+    }
+    if !answer.is_empty() {
+        message.parts.push(ContentPart::text(answer.clone()));
+    }
+    let projected = projected_assistant_blocks(turn, blocks, outcome, reasoning, answer, None);
+    if message.parts.is_empty() && projected.is_empty() {
+        return Ok(());
+    }
+    owner
+        .append_assistant_message(turn.as_str(), message, projected)
+        .await
 }
 
-async fn seal_assistant_blocks(
-    owner: &SessionOwner,
+fn projected_assistant_blocks(
     turn: &TurnId,
     blocks: &AttemptBlocks,
     outcome: &ProviderOutcome,
     reasoning: String,
     answer: String,
     usage: Option<UsageInfo>,
-) -> Result<(), DbError> {
-    let answer_opaque: &[serde_json::Value] = if !answer.is_empty() {
-        &outcome.opaque_items
-    } else {
-        &[]
-    };
-    let reasoning_opaque: &[serde_json::Value] = if answer.is_empty() && !reasoning.is_empty() {
-        &outcome.opaque_items
-    } else {
-        &[]
-    };
+) -> Vec<BlockView> {
     let reasoning_usage = if answer.is_empty() {
         usage.clone()
     } else {
         None
     };
+    let mut projected = Vec::new();
     if !reasoning.is_empty() {
-        owner
-            .append_block_with_opaque(
-                assistant_block(
-                    blocks.reasoning_block_id.clone(),
-                    turn.clone(),
-                    AssistantBlockKind::Reasoning,
-                    reasoning,
-                    blocks.model.clone(),
-                    reasoning_usage,
-                    None,
-                ),
-                reasoning_opaque,
-            )
-            .await?;
+        projected.push(assistant_block(
+            blocks.reasoning_block_id.clone(),
+            turn.clone(),
+            AssistantBlockKind::Reasoning,
+            reasoning,
+            blocks.model.clone(),
+            reasoning_usage,
+            None,
+        ));
     }
     if !answer.is_empty() {
-        owner
-            .append_block_with_opaque(
-                assistant_block(
-                    blocks.answer_block_id.clone(),
-                    turn.clone(),
-                    AssistantBlockKind::Text,
-                    answer,
-                    blocks.model.clone(),
-                    usage,
-                    outcome.generated_ms,
-                ),
-                answer_opaque,
-            )
-            .await?;
+        projected.push(assistant_block(
+            blocks.answer_block_id.clone(),
+            turn.clone(),
+            AssistantBlockKind::Text,
+            answer,
+            blocks.model.clone(),
+            usage,
+            outcome.generated_ms,
+        ));
     }
-    Ok(())
+    projected
 }
 
 fn assistant_block(
@@ -420,49 +418,35 @@ pub(crate) async fn declare_tool_call(
     tool_name: &str,
     input: &serde_json::Value,
 ) -> Result<(), DbError> {
-    declare_tool_call_with_opaque(owner, turn, call_id, tool_name, input, &[]).await
-}
-
-pub(crate) async fn declare_tool_call_with_opaque(
-    owner: &SessionOwner,
-    turn: &TurnId,
-    call_id: &str,
-    tool_name: &str,
-    input: &serde_json::Value,
-    opaque_items: &[serde_json::Value],
-) -> Result<(), DbError> {
     owner
         .declare_tool_call(call_id, turn.as_str(), tool_name, Some(input.clone()))
         .await
         .inspect_err(|error| log::error!("[loop] declare {call_id} failed: {error}"))?;
     owner
-        .append_block_with_opaque(
-            BlockView {
-                block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-                    .expect("block id is kernel-generated ulid text"),
-                turn_id: Some(turn.clone()),
-                ord: 0,
-                kind: BlockKind::ToolCall,
-                content: ContentRef::Inline {
-                    text: String::new(),
-                },
-                tool_call_id: Some(
-                    ToolCallId::new(call_id.to_string())
-                        .expect("tool call id is caller-supplied non-empty text"),
-                ),
-                created_at_ms: now_ms_u64(),
-                actor: None,
-                purpose: None,
-                model: None,
-                usage: None,
-                generated_ms: None,
-                images: Vec::new(),
-                attachments: Vec::new(),
-                inter_agent: None,
-                subagent_terminal: None,
+        .append_block(BlockView {
+            block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
+                .expect("block id is kernel-generated ulid text"),
+            turn_id: Some(turn.clone()),
+            ord: 0,
+            kind: BlockKind::ToolCall,
+            content: ContentRef::Inline {
+                text: String::new(),
             },
-            opaque_items,
-        )
+            tool_call_id: Some(
+                ToolCallId::new(call_id.to_string())
+                    .expect("tool call id is caller-supplied non-empty text"),
+            ),
+            created_at_ms: now_ms_u64(),
+            actor: None,
+            purpose: None,
+            model: None,
+            usage: None,
+            generated_ms: None,
+            images: Vec::new(),
+            attachments: Vec::new(),
+            inter_agent: None,
+            subagent_terminal: None,
+        })
         .await
         .inspect_err(|error| {
             log::error!("[loop] append ToolCall block {call_id} failed: {error}");
@@ -480,81 +464,65 @@ pub(crate) async fn inject_failed_tool_results(
         .partial_text
         .clone()
         .filter(|t| !t.trim().is_empty());
+    let mut prefix_blocks = Vec::new();
     if let Some(prefix) = &prefix {
-
-        owner
-            .append_block(assistant_block(
-                format!("block_{}", ulid::Ulid::generate()),
-                turn.clone(),
-                AssistantBlockKind::Text,
-                prefix.clone(),
-                blocks.model.clone(),
-                None,
-                outcome.generated_ms,
-            ))
-            .await
-            .inspect_err(|error| {
-                log::error!("[loop] inject partial prefix append_block failed: {error}");
-            })?;
+        prefix_blocks.push(assistant_block(
+            format!("block_{}", ulid::Ulid::generate()),
+            turn.clone(),
+            AssistantBlockKind::Text,
+            prefix.clone(),
+            blocks.model.clone(),
+            None,
+            outcome.generated_ms,
+        ));
     }
     let mut reply = Vec::new();
     if let Some(prefix) = prefix {
         reply.push(ContentPart::Text { text: prefix, provider_state: None });
     }
-    let mut tool_messages = Vec::new();
+    let mut tool_calls_to_declare = Vec::new();
     for tool in &outcome.partial_tools {
         let input = serde_json::from_str::<serde_json::Value>(&tool.args_text)
             .unwrap_or(serde_json::Value::Object(Default::default()));
         reply.push(ContentPart::tool_use(tool.call_id.clone(), tool.name.clone(), input.clone()));
-        declare_tool_call(owner, turn, &tool.call_id, &tool.name, &input).await?;
-        let failure = format!(
-            "tool call was cut off mid-generation ({} bytes of arguments received); call the tool again with complete arguments",
-            tool.args_text.len()
-        );
-        owner
-            .append_block(BlockView {
-                block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-                    .expect("block id is kernel-generated ulid text"),
-                turn_id: Some(turn.clone()),
-                ord: 0,
-                kind: BlockKind::ToolResult,
-                content: ContentRef::Inline {
-                    text: failure.clone(),
-                },
-                tool_call_id: Some(
-                    ToolCallId::new(tool.call_id.clone())
-                        .expect("tool call id is caller-supplied non-empty text"),
-                ),
-                created_at_ms: now_ms_u64(),
-                actor: None,
-                purpose: None,
-                model: None,
-                usage: None,
-                generated_ms: None,
-                images: Vec::new(),
-                attachments: Vec::new(),
-                inter_agent: None,
-                subagent_terminal: None,
-            })
-            .await
-            .inspect_err(|error| {
-                log::error!(
-                    "[loop] inject failed tool_result {} append_block failed: {error}",
-                    tool.call_id
-                );
-            })?;
-        tool_messages.push(tool_result_message(&tool.call_id, &failure, false, &[]));
+        tool_calls_to_declare.push((tool.call_id.clone(), tool.name.clone(), input, tool.args_text.len()));
     }
-
-    messages.push(Message {
+    let assistant_msg = Message {
         msg_id: None,
         role: Role::Assistant,
         name: None,
-    parts: reply,
-});
+        parts: reply,
+    };
+    owner
+        .append_assistant_message(turn.as_str(), assistant_msg.clone(), prefix_blocks)
+        .await?;
+    let mut tool_messages = Vec::new();
+    for (call_id, name, input, args_len) in tool_calls_to_declare {
+        declare_tool_call(owner, turn, &call_id, &name, &input).await?;
+        let failure = format!(
+            "tool call was cut off mid-generation ({args_len} bytes of arguments received); call the tool again with complete arguments"
+        );
+        owner
+            .append_tool_result_entry(
+                turn.as_str(),
+                &call_id,
+                false,
+                failure.clone(),
+                Vec::new(),
+            )
+            .await
+            .inspect_err(|error| {
+                log::error!(
+                    "[loop] inject failed tool_result {call_id} append_tool_result_entry failed: {error}"
+                );
+            })?;
+        tool_messages.push(tool_result_message(&call_id, &failure, false, &[]));
+    }
+
+    messages.push(assistant_msg);
     messages.extend(tool_messages);
     Ok(())
-    }
+}
 
 #[cfg(test)]
 mod tests {

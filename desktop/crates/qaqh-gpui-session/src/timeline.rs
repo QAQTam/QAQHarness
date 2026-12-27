@@ -309,9 +309,7 @@ pub(crate) fn build_timeline_items(
                     .and_then(|call_id| find_tool(store, call_id))
                     .is_some_and(|tool| is_trace_foldable_tool_view(store, tool)),
                 BlockKind::Reasoning => !qwen4_reasoning_unfolded(store, entry.model.as_deref()),
-                BlockKind::Answer | BlockKind::User | BlockKind::ToolResult | BlockKind::System => {
-                    false
-                }
+                BlockKind::Answer | BlockKind::User | BlockKind::System => false,
             };
 
             if foldable {
@@ -2017,7 +2015,6 @@ fn has_assistant_text(kind: BlockKind, text: &str) -> bool {
 
 fn hidden_timeline_entry(store: &SessionStore, block: &BlockView) -> bool {
     match block.kind {
-        BlockKind::ToolResult => true,
         BlockKind::Answer | BlockKind::Reasoning => {
             !has_assistant_text(block.kind, &content_text(store, &block.content))
         }
@@ -2880,7 +2877,6 @@ fn timeline_entry(
             )))
             .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
             .into_any_element(),
-        BlockKind::ToolResult => return None,
     })
 }
 

@@ -118,48 +118,6 @@ impl SessionOwner {
         .await
     }
 
-    pub async fn append_block_with_opaque(
-        &self,
-        block: BlockView,
-        opaque_items: &[serde_json::Value],
-    ) -> Result<(), DbError> {
-        let opaque_text = if opaque_items.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(opaque_items).map_err(|error| {
-                DbError::Corrupt(format!("opaque_items {}: {error}", block.block_id))
-            })?)
-        };
-        self.submit_request(self.block_request_with_text(block, opaque_text)?)
-            .await
-    }
-
-    pub async fn load_opaque_items(
-        &self,
-    ) -> Result<std::collections::HashMap<String, Vec<serde_json::Value>>, DbError> {
-        let session_id = self.session_id.clone();
-        let rows = self
-            .db
-            .read(move |conn| db_store::timeline::load_session_opaque_json(conn, &session_id))
-            .await
-            .map_err(DbError::from)?;
-        let mut out = std::collections::HashMap::with_capacity(rows.len());
-        for (block_id, raw) in rows {
-            match serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
-                Ok(items) if !items.is_empty() => {
-                    out.insert(block_id, items);
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    return Err(DbError::Corrupt(format!(
-                        "opaque_items {block_id}: {error}"
-                    )));
-                }
-            }
-        }
-        Ok(out)
-    }
-
     pub async fn load_content_bytes(
         &self,
         content_id: &str,
@@ -508,7 +466,7 @@ impl SessionOwner {
     }
 }
 
-fn timeline_block(
+pub(super) fn timeline_block(
     session_id: &str,
     block: &BlockView,
 ) -> Result<db_store::timeline::NewBlock, DbError> {
@@ -518,7 +476,6 @@ fn timeline_block(
         (qaqh_protocol::BlockKind::Answer, _) => "answer",
         (qaqh_protocol::BlockKind::Reasoning, _) => "reasoning",
         (qaqh_protocol::BlockKind::ToolCall, _) => "tool_call",
-        (qaqh_protocol::BlockKind::ToolResult, _) => "tool_result",
         (qaqh_protocol::BlockKind::System, _) => "system",
     };
     let payload_json = serde_json::to_string(block)

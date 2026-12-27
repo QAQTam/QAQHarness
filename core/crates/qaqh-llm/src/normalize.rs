@@ -1,6 +1,7 @@
 use crate::error::{Error, Result};
-use crate::types::{ChatRequest, ProviderStateFormat, ToolSpec};
-use crate::model::{Message, ContentPart, Role};
+use crate::types::{ChatRequest, ToolSpec};
+use qaqh_tool_core::model::ProviderStateFormat;
+use qaqh_tool_core::model::{Message, ContentPart, Role};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -622,7 +623,8 @@ impl Normalizer {
                     if self.options.protocol != Protocol::OpenAiResponses {
                         return Err(Error::Unsupported("unsupported_tool_representation: native tool history requires Responses".into()));
                     }
-                    call.validate_completed()?;
+                    call.validate_completed()
+                        .map_err(|code| Error::InvalidRequest(code.into()))?;
                     if !self.seen_call_ids.insert(call.call_id.clone()) {
                         return Err(Error::Normalize(
                             "tool_identity_conflict: duplicate call_id".into(),

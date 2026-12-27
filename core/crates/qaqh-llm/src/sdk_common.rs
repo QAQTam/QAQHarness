@@ -76,7 +76,7 @@ pub(crate) struct StreamState {
     pub text: String,
     pub reasoning: String,
 
-    pub reasoning_kind: Option<crate::model::ReasoningKind>,
+    pub reasoning_kind: Option<qaqh_tool_core::model::ReasoningKind>,
     pub opaque_items: Vec<serde_json::Value>,
     pub tools: HashMap<usize, (String, String, String)>,
     pub usage: Option<ProviderUsage>,
@@ -98,7 +98,7 @@ impl StreamState {
         }
     }
 
-    pub(crate) fn push_reasoning(&mut self, kind: crate::model::ReasoningKind, text: &str) -> bool {
+    pub(crate) fn push_reasoning(&mut self, kind: qaqh_tool_core::model::ReasoningKind, text: &str) -> bool {
         if !kind.is_displayable() {
             return false;
         }

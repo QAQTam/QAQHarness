@@ -24,8 +24,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{ChatRequest, ChatResponse, CustomToolFormat, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningMode, ResponseFormat, ResponseMetadata, ScopedToolDeclaration, ToolCall, ToolChoice, ToolDeclaration, Usage};
-use crate::model::{Message, ContentPart, ReasoningKind, Role};
+use crate::types::{ChatRequest, ChatResponse, CustomToolFormat, ReasoningConfig, ReasoningMode, ResponseFormat, ResponseMetadata, ScopedToolDeclaration, ToolChoice, ToolDeclaration, Usage};
+use qaqh_tool_core::model::{ContentPart, Message, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning, ReasoningKind, Role, ToolCall};
 
 pub struct OpenAIResponses {
     model: String,
@@ -1327,7 +1327,7 @@ fn is_responses_server_item(kind: &str) -> bool {
     )
 }
 
-pub(super) fn responses_server_tool_item(item: &Value) -> crate::model::ServerItem {
+pub(super) fn responses_server_tool_item(item: &Value) -> qaqh_tool_core::model::ServerItem {
     let kind = item.get("type").and_then(Value::as_str);
     let call_id = item
         .get("call_id")
@@ -1338,7 +1338,7 @@ pub(super) fn responses_server_tool_item(item: &Value) -> crate::model::ServerIt
         .get("status")
         .and_then(Value::as_str)
         .map(responses_server_tool_state);
-    crate::model::ServerItem {
+    qaqh_tool_core::model::ServerItem {
         tool: kind.map(|kind| kind.trim_end_matches("_call").to_string()),
         call_id,
         state,
@@ -1351,16 +1351,16 @@ fn server_tool_status_event(item: &Value) -> StreamEvent {
     StreamEvent::ServerToolStatus {
         tool: item.tool.unwrap_or_else(|| "unknown".to_string()),
         call_id: item.call_id,
-        state: item.state.unwrap_or(crate::model::ServerToolState::Unknown),
+        state: item.state.unwrap_or(qaqh_tool_core::model::ServerToolState::Unknown),
     }
 }
 
-fn responses_server_tool_state(status: &str) -> crate::model::ServerToolState {
+fn responses_server_tool_state(status: &str) -> qaqh_tool_core::model::ServerToolState {
     match status {
-        "in_progress" | "searching" | "running" => crate::model::ServerToolState::InProgress,
-        "completed" | "succeeded" => crate::model::ServerToolState::Completed,
-        "failed" | "incomplete" => crate::model::ServerToolState::Failed,
-        _ => crate::model::ServerToolState::Unknown,
+        "in_progress" | "searching" | "running" => qaqh_tool_core::model::ServerToolState::InProgress,
+        "completed" | "succeeded" => qaqh_tool_core::model::ServerToolState::Completed,
+        "failed" | "incomplete" => qaqh_tool_core::model::ServerToolState::Failed,
+        _ => qaqh_tool_core::model::ServerToolState::Unknown,
     }
 }
 
@@ -1550,11 +1550,11 @@ mod tests {
         let mut profile = crate::profile::ProviderProfile::new("test-resp");
         profile.normalize.system_placement = SystemPlacement::FirstToTopRestInPlace;
         let request = crate::types::ChatRequest::new(vec![
-            crate::model::Message::system("base"),
-            crate::model::Message::user("hi"),
-            crate::model::Message::new(
-                crate::model::Role::Developer,
-                vec![crate::model::ContentPart::text("skill body")],
+            qaqh_tool_core::model::Message::system("base"),
+            qaqh_tool_core::model::Message::user("hi"),
+            qaqh_tool_core::model::Message::new(
+                qaqh_tool_core::model::Role::Developer,
+                vec![qaqh_tool_core::model::ContentPart::text("skill body")],
             ),
         ]);
         let (normalized, _report) = super::super::normalize_for_protocol(

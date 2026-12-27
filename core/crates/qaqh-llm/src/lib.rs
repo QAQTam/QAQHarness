@@ -12,7 +12,7 @@ mod gemini_sdk;
 pub mod headers;
 pub mod lenient;
 mod messages_sdk;
-pub mod model;
+pub use qaqh_tool_core::model;
 pub mod models_probe;
 mod native_tool_stream;
 mod normalize;
@@ -76,14 +76,16 @@ pub use sse::{SseError, SseEvent, SseMessage, SseParser, SseUtf8Policy, TailPoli
 pub use stream::{ModelStream, StreamError, StreamReconnectPolicy, collect_stream, next_event};
 pub use transform::RequestTransform;
 pub use transport::RetryPolicy;
-pub use model::{ContentPart, Message, ReasoningKind, Role, ServerItem, ServerToolState};
+pub use qaqh_tool_core::model::{
+    ContentPart, ImageDetail, ImageUrl, Message, NativeToolCall, NativeToolCompletion,
+    NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning,
+    ReasoningKind, Role, ServerItem, ServerToolState, ToolCall,
+};
 pub use models_probe::{ProbedModel, build_models_url, parse_models_payload, probe_models};
 pub use types::{
-    ChatRequest, ChatResponse, CustomToolFormat, ImageDetail, ImageUrl, NativeToolCall,
-    NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat,
-    Reasoning, ReasoningConfig, ReasoningEffort, ReasoningMode, ReasoningSummary, ResponseFormat,
-    ResponseMetadata, ScopedToolDeclaration, ServerTool, ToolCall, ToolChoice, ToolDeclaration,
-    ToolSpec, Usage, validate_tool_declarations,
+    ChatRequest, ChatResponse, CustomToolFormat, ReasoningConfig, ReasoningEffort, ReasoningMode,
+    ReasoningSummary, ResponseFormat, ResponseMetadata, ScopedToolDeclaration, ServerTool,
+    ToolChoice, ToolDeclaration, ToolSpec, Usage, validate_tool_declarations,
 };
 
 use std::sync::Arc;

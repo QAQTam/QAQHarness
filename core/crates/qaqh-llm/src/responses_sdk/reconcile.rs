@@ -1,8 +1,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{ContentPart, Message, ServerItem};
-use crate::types::{Reasoning, ToolCall};
+use qaqh_tool_core::model::{ContentPart, Message, ServerItem};
+use qaqh_tool_core::model::{Reasoning, ToolCall};
 use crate::{ChatResponse, NativeToolCall};
 use qaqh_config_schema::provider::ProviderUsage;
 

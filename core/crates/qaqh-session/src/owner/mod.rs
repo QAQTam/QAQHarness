@@ -6,6 +6,7 @@ use qaqh_protocol::{SessionEvent, SessionEventFrame};
 pub use crate::replay_ring::{AttachResult, ReplaySlice};
 
 mod blocks;
+mod context;
 mod directory;
 mod events;
 mod lifecycle;

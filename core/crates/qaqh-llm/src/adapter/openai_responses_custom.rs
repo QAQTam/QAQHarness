@@ -8,8 +8,9 @@ use super::openai_responses::{
 };
 use crate::error::{Error, Result};
 use crate::native_tool_stream::{CustomToolAccumulator, NativeToolIdentity};
-use crate::types::{ChatResponse, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning, ToolCall};
-use crate::model::{Message, ContentPart, ReasoningKind, Role};
+use crate::types::{ChatResponse};
+use qaqh_tool_core::model::{NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload, ProviderState, ProviderStateFormat, Reasoning, ToolCall};
+use qaqh_tool_core::model::{Message, ContentPart, ReasoningKind, Role};
 
 pub(super) fn find_custom_call_key(
     custom_calls: &BTreeMap<usize, CustomToolAccumulator>,
@@ -136,7 +137,8 @@ pub(super) fn parse_custom_item(item: &Value) -> Result<NativeToolCall> {
             item.clone(),
         )),
     };
-    call.validate_completed()?;
+    call.validate_completed()
+        .map_err(|code| crate::Error::InvalidRequest(code.into()))?;
     Ok(call)
 }
 
@@ -407,8 +409,9 @@ mod tests {
     use crate::error::Result;
     use crate::sse::SseMessage;
     use crate::stream::{SseMapper, StreamEvent};
-    use crate::types::{NativeToolPayload, ResponseMetadata};
-use crate::model::{ContentPart};
+    use crate::types::ResponseMetadata;
+    use qaqh_tool_core::model::NativeToolPayload;
+use qaqh_tool_core::model::{ContentPart};
 
     #[test]
     fn custom_tool_matches_by_identity_when_output_index_differs_from_array_position() {

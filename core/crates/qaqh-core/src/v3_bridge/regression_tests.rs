@@ -132,6 +132,16 @@ async fn real_backend_serves_accounts_dynamic_sessions_direct_attach_and_compact
                     payload_json: compaction_json,
                 },
             )?;
+            qaqh_session::db::context_entries::append_compaction(
+                conn,
+                initial_id,
+                "ctx-compaction-1",
+                &qaqh_session::db::context_entries::CompactionEntry {
+                    covers_through_seq: 0,
+                    blocks_compacted: 1,
+                    summary: "pinned summary".to_string(),
+                },
+            )?;
             Ok::<_, qaqh_session::db::DbError>(())
         })
         .expect("seed blocks");

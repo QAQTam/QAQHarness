@@ -1,6 +1,7 @@
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
 pub mod execution_contract;
+pub mod model;
 pub mod mutation_error;
 pub mod path_util;
 pub mod permission;

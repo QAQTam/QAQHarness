@@ -23,8 +23,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{ChatRequest, ChatResponse, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningMode, ResponseFormat, ResponseMetadata, ToolCall, ToolChoice, Usage};
-use crate::model::{Message, ContentPart, ReasoningKind, Role};
+use crate::types::{ChatRequest, ChatResponse, ReasoningConfig, ReasoningMode, ResponseFormat, ResponseMetadata, ToolChoice, Usage};
+use qaqh_tool_core::model::{ContentPart, Message, ProviderState, ProviderStateFormat, Reasoning, ReasoningKind, Role, ToolCall};
 
 pub struct OpenAI;
 
@@ -1460,11 +1460,11 @@ mod tests {
         let mut profile = crate::profile::ProviderProfile::new("test-chat");
         profile.normalize.system_placement = SystemPlacement::FirstToTopRestInPlace;
         let request = crate::types::ChatRequest::new(vec![
-            crate::model::Message::system("base"),
-            crate::model::Message::user("hi"),
-            crate::model::Message::new(
-                crate::model::Role::Developer,
-                vec![crate::model::ContentPart::text("skill body")],
+            qaqh_tool_core::model::Message::system("base"),
+            qaqh_tool_core::model::Message::user("hi"),
+            qaqh_tool_core::model::Message::new(
+                qaqh_tool_core::model::Role::Developer,
+                vec![qaqh_tool_core::model::ContentPart::text("skill body")],
             ),
         ]);
         let (normalized, _report) =

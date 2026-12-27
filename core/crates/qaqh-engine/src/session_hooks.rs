@@ -77,6 +77,34 @@ impl SessionHooks {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_events_for_test(
+        session_id: &str,
+        events: qaqh_config_schema::hooks::HookEventsConfig,
+        workspace_root: &std::path::Path,
+        trust_path: PathBuf,
+    ) -> Self {
+        let trust = Arc::new(Mutex::new(HookTrustStore::load(trust_path)));
+        let discovery = qaqh_config::hooks::discovery::load(
+            &events,
+            workspace_root,
+            None,
+            Some(workspace_root),
+            &trust.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel::<HookRunNotice>();
+        Self {
+            session_id: session_id.to_string(),
+            registry: discovery.registry,
+            trust,
+            project_root: Some(workspace_root.to_path_buf()),
+            project_digest: discovery.project_digest,
+            project_trusted: AtomicBool::new(true),
+            permission_mode: "workspace-write",
+            notices_tx: tx,
+        }
+    }
+
     pub fn dispatch(&self, cwd: &str) -> Dispatch<'_> {
         Dispatch {
             registry: &self.registry,

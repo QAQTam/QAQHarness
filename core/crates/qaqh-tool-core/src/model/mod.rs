@@ -1,7 +1,13 @@
-use qaqh_tool_core::ToolOutputPayload;
+mod parts;
+
 use serde::{Deserialize, Serialize};
 
-use crate::types::{ImageUrl, NativeToolCall, ProviderState, Reasoning, ToolCall};
+use crate::ToolOutputPayload;
+
+pub use parts::{
+    ImageDetail, ImageUrl, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload,
+    ProviderState, ProviderStateFormat, Reasoning, ToolCall,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,7 +103,7 @@ impl ServerItem {
 
     pub fn responses(item: serde_json::Value) -> Self {
         Self::new(ProviderState::new(
-            crate::types::ProviderStateFormat::OpenAiResponses,
+            ProviderStateFormat::OpenAiResponses,
             item,
         ))
     }
@@ -158,7 +164,7 @@ impl ContentPart {
 
     pub fn text_with_provider_state(
         text: impl Into<String>,
-        format: crate::types::ProviderStateFormat,
+        format: ProviderStateFormat,
         data: serde_json::Value,
     ) -> Self {
         Self::Text {

@@ -123,7 +123,8 @@ impl CustomToolAccumulator {
             completion: NativeToolCompletion::Completed,
             provider_state: None,
         };
-        call.validate_completed()?;
+        call.validate_completed()
+            .map_err(|code| crate::Error::InvalidRequest(code.into()))?;
         Ok(call)
     }
 }
