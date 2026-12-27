@@ -774,6 +774,7 @@ fn apply_exec_env_overlay(config: &qaqh_config::Config) -> bool {
 
 #[cfg(feature = "local-exec")]
 fn apply_exec_shell_paths(config: &qaqh_config::Config) {
+    qaqh_tool_exec::exec::shell::apply_default_shell(config.exec.default_shell.as_deref());
     qaqh_tool_exec::exec::shell::apply_shell_paths(&config.exec.shell_paths);
 }
 

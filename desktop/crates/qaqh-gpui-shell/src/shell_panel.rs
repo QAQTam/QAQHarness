@@ -10,7 +10,7 @@
 //! `RingingV3` `ShellPty` 流,零转换层。
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, px};
+use gpui_kit::{App, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, px};
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::assets::IconName;
 use qaqh_gpui_kit::icons::{render_app_icon, shell_kind_icon};
@@ -20,7 +20,9 @@ use qaqh_gpui_kit::kit::{
 use qaqh_gpui_kit::motion::{live_dot, spring_f32, spring_panel_policy};
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette, terminal_palette};
-use qaqh_gpui_session::terminal_view::TerminalView;
+use qaqh_gpui_session::terminal_view::{
+    TerminalView, compute_terminal_grid, measure_mono_cell_width,
+};
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState, ShellUiStatus};
 use qaqh_protocol::{ShellRequest, ShellView};
 
@@ -29,6 +31,10 @@ use crate::daemon::DaemonStore;
 /// `shell.open` 闭集里暴露给用户的三个档位(electron SHELL_PROFILES 同集;
 /// argv 始终由 daemon 解析,非法名在注册表当场拒绝)。
 const SHELL_KINDS: [&str; 3] = ["pwsh", "bash", "cmd"];
+/// 终端坞目标总高与边框/标签栏开销(保证首次 open 直接命中真实行数，避免 24→12 竞态)。
+const SHELL_DOCK_HEIGHT: f32 = 284.0;
+const SHELL_DOCK_CHROME_H: f32 = 86.0;
+const SHELL_DOCK_CHROME_W: f32 = 38.0;
 
 /// 单个标签的终端实体与状态:切标签不丢屏、不断流。
 pub struct ShellTabState {
@@ -41,6 +47,7 @@ pub struct ShellTabState {
 fn ensure_tab<'a>(
     daemon: &'a mut DaemonStore,
     shell_id: &str,
+    initial_size: Option<(u16, u16)>,
     cx: &mut Context<DaemonStore>,
 ) -> &'a mut ShellTabState {
     if !daemon.shell_tabs.contains_key(shell_id) {
@@ -48,9 +55,18 @@ fn ensure_tab<'a>(
         let req_resize = daemon.requests.clone();
         let in_id = shell_id.to_string();
         let resize_id = shell_id.to_string();
+        let (cols, rows) = initial_size
+            .filter(|&(c, r)| c > 0 && r > 0)
+            .map(|(c, r)| (usize::from(c), usize::from(r)))
+            .unwrap_or((
+                qaqh_gpui_session::terminal::DEFAULT_COLS,
+                qaqh_gpui_session::terminal::DEFAULT_ROWS,
+            ));
         let view = cx.new(|cx| {
             TerminalView::new_interactive(
                 format!("shell-term-{shell_id}"),
+                cols,
+                rows,
                 cx.focus_handle(),
                 move |bytes, _| {
                     let _ = req_in.unbounded_send(BridgeRequest::Shell(ShellRequest::Write {
@@ -133,7 +149,7 @@ fn status_color(status: &ShellUiStatus, t: &Palette) -> Hsla {
 pub fn sync_shells(daemon: &mut DaemonStore, shells: Vec<ShellView>, cx: &mut Context<DaemonStore>) {
     daemon.shells = shells.clone();
     for info in &shells {
-        ensure_tab(daemon, &info.shell_id, cx);
+        ensure_tab(daemon, &info.shell_id, Some((info.cols, info.rows)), cx);
     }
     let active_present = daemon
         .shell_active
@@ -156,7 +172,9 @@ pub fn opened(
     daemon.shell_error = None;
     daemon.shells.retain(|item| item.shell_id != info.shell_id);
     daemon.shells.push(info.clone());
-    let view = ensure_tab(daemon, &info.shell_id, cx).view.clone();
+    let view = ensure_tab(daemon, &info.shell_id, Some((info.cols, info.rows)), cx)
+        .view
+        .clone();
     daemon.shell_active = Some(info.shell_id);
     daemon.shell_dock_open = true;
     if let Some(kind) = SHELL_KINDS.iter().find(|kind| info.shell.starts_with(**kind)) {
@@ -185,7 +203,7 @@ pub fn on_bytes(
     cx: &mut Context<DaemonStore>,
 ) {
     let view = {
-        let tab = ensure_tab(daemon, shell_id, cx);
+        let tab = ensure_tab(daemon, shell_id, None, cx);
         tab.applied += bytes.len() as u64;
         tab.view.clone()
     };
@@ -202,11 +220,12 @@ pub fn on_status(
 ) {
     let is_open = matches!(status, ShellUiStatus::Open);
     let view = {
-        let tab = ensure_tab(daemon, shell_id, cx);
+        let tab = ensure_tab(daemon, shell_id, None, cx);
         tab.status = status;
         tab.view.clone()
     };
-    if is_open {
+    // 仅在已完成真实画布测量后回同步尺寸(如断线重连),避免首帧前抢发未测量默认值。
+    if is_open && view.read(cx).has_measured() {
         let (cols, rows) = view.read(cx).size();
         let _ = daemon
             .requests
@@ -251,8 +270,41 @@ pub fn activate(
     cx.notify();
 }
 
+fn initial_shell_size(daemon: &DaemonStore, window: &mut Window, cx: &App) -> (u16, u16) {
+    if let Some(tab) = daemon
+        .shell_active
+        .as_ref()
+        .and_then(|id| daemon.shell_tabs.get(id))
+        .filter(|tab| tab.view.read(cx).has_measured())
+        .or_else(|| {
+            daemon
+                .shell_tabs
+                .values()
+                .find(|tab| tab.view.read(cx).has_measured())
+        })
+    {
+        return tab.view.read(cx).size();
+    }
+    let font_size = settings::get(cx).typography.code_font_size;
+    let cell_w = measure_mono_cell_width(font_size, window);
+    let sidebar_w = if daemon.sidebar_open {
+        daemon.workbench.sidebar_width.unwrap_or(264.0) + 8.0
+    } else {
+        0.0
+    };
+    let est_w = (f32::from(window.viewport_size().width) - sidebar_w - SHELL_DOCK_CHROME_W).max(120.0);
+    let est_h = (SHELL_DOCK_HEIGHT - SHELL_DOCK_CHROME_H).max(48.0);
+    let (cols, rows) = compute_terminal_grid(est_w, est_h, cell_w, font_size);
+    (cols as u16, rows as u16)
+}
+
 /// 开新终端(cwd = 当前会话工作区;kind 缺省 = 上次用的档位,Windows Terminal 同律)。
-pub fn open(daemon: &mut DaemonStore, kind: &'static str, cx: &mut Context<DaemonStore>) {
+pub fn open(
+    daemon: &mut DaemonStore,
+    kind: &'static str,
+    window: &mut Window,
+    cx: &mut Context<DaemonStore>,
+) {
     let cwd = daemon.current.as_ref().and_then(|current| {
         let seed = current.read(cx).session_id.clone();
         daemon
@@ -261,6 +313,7 @@ pub fn open(daemon: &mut DaemonStore, kind: &'static str, cx: &mut Context<Daemo
             .find(|row| row.id == seed)
             .and_then(|row| row.cwd.clone())
     });
+    let (cols, rows) = initial_shell_size(daemon, window, cx);
     daemon.shell_last_kind = kind;
     daemon.shell_dock_open = true;
     daemon.shell_opening = Some(kind);
@@ -269,8 +322,8 @@ pub fn open(daemon: &mut DaemonStore, kind: &'static str, cx: &mut Context<Daemo
         .requests
         .unbounded_send(BridgeRequest::Shell(ShellRequest::Open {
             session_id: None,
-            cols: qaqh_gpui_session::terminal::DEFAULT_COLS as u16,
-            rows: qaqh_gpui_session::terminal::DEFAULT_ROWS as u16,
+            cols,
+            rows,
             cwd,
             shell: Some(kind.to_string()),
         }));
@@ -328,7 +381,7 @@ pub fn toggle(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Da
 
 /// 终端坞:标签条 + 原生虚拟终端屏 + 状态行。物理弹簧平滑开合,关闭归零后卸载(不断流)。
 pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<DaemonStore>) -> Option<Div> {
-    let full_height = 284.0_f32;
+    let full_height = SHELL_DOCK_HEIGHT;
     let target_height = if daemon.shell_dock_open {
         full_height
     } else {
@@ -456,7 +509,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
                 .cursor_pointer()
                 .text_color(t.dim)
                 .hover(|style| style.text_color(t.text).bg(t.btn_hover))
-                .on_click(cx.listener(move |daemon, _, _, cx| open(daemon, kind, cx)))
+                .on_click(cx.listener(move |daemon, _, window, cx| open(daemon, kind, window, cx)))
                 .children(
                     shell_kind_icon(kind).map(|icon| render_app_icon(icon, 12.0, t.dim)),
                 )
@@ -519,7 +572,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
         .flex()
         .flex_col()
         .h(px(full_height))
-        .min_h_0()
+        .flex_shrink_0()
         .rounded(px(RADIUS_STAGE))
         .bg(t.stage)
         .border_1()
@@ -692,6 +745,8 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
     let ratio = (height / full_height).clamp(0.0, 1.0);
     Some(
         div()
+            .flex()
+            .flex_col()
             .h(px(height))
             .mt(px(8.0 * ratio))
             .opacity(ratio)

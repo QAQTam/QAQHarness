@@ -248,6 +248,73 @@ pub fn duplicate_output(session_id: &str) -> String {
     format!("这一回合已经交接过了（{session_id}），不再重复封箱。")
 }
 
+pub fn aggregate_file_notes<'a>(
+    deltas: impl IntoIterator<Item = &'a qaqh_protocol::CodeDeltaView>,
+) -> Vec<FileNote> {
+    let mut notes: Vec<FileNote> = Vec::new();
+    for delta in deltas {
+        let Some(path) = delta.file.as_ref() else {
+            continue;
+        };
+        let added = usize::try_from(delta.lines_added).unwrap_or(usize::MAX);
+        let removed = usize::try_from(delta.lines_removed).unwrap_or(usize::MAX);
+        match notes.iter_mut().find(|note| &note.path == path) {
+            Some(note) => {
+                note.added = note.added.saturating_add(added);
+                note.removed = note.removed.saturating_add(removed);
+            }
+            None => notes.push(FileNote {
+                path: path.clone(),
+                added,
+                removed,
+            }),
+        }
+    }
+    notes.sort_by(|a, b| a.path.cmp(&b.path));
+    notes
+}
+
+#[must_use]
+pub fn format_successor_message(
+    from_session_id: &str,
+    doc: &str,
+    files: &[FileNote],
+    handoff_path: Option<&str>,
+) -> String {
+    let mut out = format!(
+        "[Session handoff · from `{from_session_id}`]\n\
+         Continuing work from the sealed session above. Verified facts and locked decisions below \
+         are authoritative; do not re-audit completed work unless files changed or tests fail. \
+         System rules and workspace instructions are already loaded fresh in this session.\n\n"
+    );
+    out.push_str(doc.trim());
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !files.is_empty() {
+        out.push_str("\n## Modified files (system-measured)\n");
+        for file in files {
+            out.push_str(&format!(
+                "- `{}` +{}/-{}\n",
+                file.path, file.added, file.removed
+            ));
+        }
+    }
+    if let Some(path) = handoff_path.map(str::trim).filter(|value| !value.is_empty()) {
+        out.push_str(&format!("\nArchive: `{path}`\n"));
+    }
+    out
+}
+
+pub const HANDOFF_TEMPLATE: &str = "\
+Required `handoff_doc` sections:\n\
+1. Goal & Constraints — objective, acceptance criteria, and explicit user rules verbatim (never drop upstream constraints).\n\
+2. Progress & Verification — Done / In Progress / Blocked with exact commands, test names, and results (mark unrun items `unverified`).\n\
+3. Decisions & Pitfalls — locked decisions + rationale, rejected options, errors encountered, and root-cause fixes.\n\
+4. Pending & Next Steps — ordered list starting with the next executable action; carry forward all unresolved upstream items unchanged.\n\
+5. Critical References — branch/worktree/commit, key file paths + lines/symbols, exact error snippets or IDs.\n\
+Omit `AGENTS.md`/system rules (reloaded fresh) and the full modified-file list (kernel attaches it).";
+
 #[must_use]
 pub fn soft_handoff_reminder(
     used_tokens: u32,
@@ -262,7 +329,8 @@ pub fn soft_handoff_reminder(
         return None;
     }
     Some(format!(
-        "[Context notice] Used {}k/{}k tokens ({}%), reaching your soft handoff threshold ({}k). Consider calling `handoff` at the next clean milestone.",
+        "[Context notice] Used {}k/{}k tokens ({}%), reaching your soft handoff threshold ({}k). \
+         Consider calling `handoff` at the next clean milestone.\n{HANDOFF_TEMPLATE}",
         usage.used_tokens / 1000,
         usage.window_tokens / 1000,
         usage.used_pct(),
@@ -294,7 +362,7 @@ pub fn forced_reminder(folded: usize, usage: ContextUsage, threshold_pct: u16) -
         "[SYSTEM · HANDOFF REQUIRED] Context usage reached {}% ({} / {} tokens; threshold {}%).{fold_note} \
          MANDATORY ACTION: Call `handoff` NOW to write the handoff document. \
          Do NOT call any other tool or reply with a prose summary. \
-         Failure to call `handoff` on this turn will immediately terminate the session—the next request will be rejected.",
+         Failure to call `handoff` on this turn will immediately terminate the session—the next request will be rejected.\n{HANDOFF_TEMPLATE}",
         usage.used_pct(),
         usage.used_tokens,
         usage.window_tokens,
@@ -438,6 +506,8 @@ mod tests {
             .expect("must fire once soft threshold is reached");
         assert!(msg.contains("400k/1048k"), "{msg}");
         assert!(msg.contains("handoff"), "{msg}");
+        assert!(msg.contains("Goal & Constraints"), "{msg}");
+        assert!(msg.contains("Pending & Next Steps"), "{msg}");
     }
 
     #[test]
@@ -455,9 +525,74 @@ mod tests {
         assert!(with_fold.contains("80% (800 / 1000 tokens; threshold 75%)"));
         assert!(with_fold.contains("12 prior tool results were folded"));
         assert!(with_fold.contains("MANDATORY ACTION: Call `handoff` NOW"));
+        assert!(with_fold.contains("Decisions & Pitfalls"));
+        assert!(with_fold.contains("Critical References"));
 
         let no_fold = forced_reminder(0, usage, 75);
         assert!(!no_fold.contains("prior tool results were folded"));
+    }
+
+    #[test]
+    fn format_successor_message_uses_neutral_prefix_and_measured_facts() {
+        let files = vec![FileNote {
+            path: "src/main.rs".into(),
+            added: 12,
+            removed: 3,
+        }];
+        let rendered = format_successor_message(
+            "ses_parent",
+            "## Goal\nFinish slice",
+            &files,
+            Some("/tmp/handoff.md"),
+        );
+        assert!(rendered.contains("[Session handoff · from `ses_parent`]"));
+        assert!(!rendered.contains("Another language model"));
+        assert!(rendered.contains("## Goal\nFinish slice"));
+        assert!(rendered.contains("## Modified files (system-measured)"));
+        assert!(rendered.contains("- `src/main.rs` +12/-3"));
+        assert!(rendered.contains("Archive: `/tmp/handoff.md`"));
+    }
+
+    #[test]
+    fn aggregate_file_notes_merges_and_sorts_by_path() {
+        let deltas = [
+            qaqh_protocol::CodeDeltaView {
+                file: Some("b.rs".into()),
+                lines_added: 2,
+                lines_removed: 1,
+                files_created: 0,
+                files_deleted: 0,
+            },
+            qaqh_protocol::CodeDeltaView {
+                file: Some("a.rs".into()),
+                lines_added: 5,
+                lines_removed: 0,
+                files_created: 1,
+                files_deleted: 0,
+            },
+            qaqh_protocol::CodeDeltaView {
+                file: Some("b.rs".into()),
+                lines_added: 3,
+                lines_removed: 4,
+                files_created: 0,
+                files_deleted: 0,
+            },
+        ];
+        assert_eq!(
+            aggregate_file_notes(&deltas),
+            vec![
+                FileNote {
+                    path: "a.rs".into(),
+                    added: 5,
+                    removed: 0,
+                },
+                FileNote {
+                    path: "b.rs".into(),
+                    added: 5,
+                    removed: 5,
+                },
+            ]
+        );
     }
 
     #[test]

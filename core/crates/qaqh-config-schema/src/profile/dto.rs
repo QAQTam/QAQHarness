@@ -181,6 +181,21 @@ pub fn is_configurable_shell_dialect(name: &str) -> bool {
     CONFIGURABLE_SHELL_DIALECTS.contains(&name)
 }
 
+pub const SELECTABLE_DEFAULT_SHELLS: &[&str] = &[
+    "auto",
+    "pwsh",
+    "bash",
+    "bash4windows",
+    "zsh",
+    "sh",
+    "powershell",
+    "cmd",
+];
+
+pub fn is_valid_default_shell(name: &str) -> bool {
+    name.is_empty() || SELECTABLE_DEFAULT_SHELLS.contains(&name)
+}
+
 impl ConfigPatch {
 
     pub fn validate(&self) -> Result<(), String> {
@@ -205,20 +220,28 @@ impl ConfigPatch {
         {
             return Err("goals.maxTokenBudget 必须大于 0（null = 清除上限）".to_string());
         }
-        if let Some(exec) = &self.exec
-            && let Some(paths) = &exec.shell_paths
-        {
-            for (dialect, value) in paths {
-                let key = dialect.trim().to_ascii_lowercase();
-                if !is_configurable_shell_dialect(&key) {
+        if let Some(exec) = &self.exec {
+            if let Some(default_shell) = &exec.default_shell {
+                let key = default_shell.trim().to_ascii_lowercase();
+                if !is_valid_default_shell(&key) {
                     return Err(format!(
-                        "exec.shellPaths 仅支持 pwsh / bash / zsh / sh，收到 '{dialect}'"
+                        "exec.defaultShell 仅支持 auto / pwsh / bash / zsh / sh / powershell / cmd，收到 '{default_shell}'"
                     ));
                 }
-                if let Some(path) = value
-                    && path.contains('\0')
-                {
-                    return Err(format!("exec.shellPaths.{key} 不得包含 NUL 字符"));
+            }
+            if let Some(paths) = &exec.shell_paths {
+                for (dialect, value) in paths {
+                    let key = dialect.trim().to_ascii_lowercase();
+                    if !is_configurable_shell_dialect(&key) {
+                        return Err(format!(
+                            "exec.shellPaths 仅支持 pwsh / bash / zsh / sh，收到 '{dialect}'"
+                        ));
+                    }
+                    if let Some(path) = value
+                        && path.contains('\0')
+                    {
+                        return Err(format!("exec.shellPaths.{key} 不得包含 NUL 字符"));
+                    }
                 }
             }
         }
@@ -421,5 +444,29 @@ mod tests {
             ..Default::default()
         };
         assert!(bad_patch.validate().is_err(), "cmd must be rejected");
+    }
+
+    #[test]
+    fn default_shell_patch_validates_known_values() {
+        for ok in ["", "auto", "AUTO", "pwsh", "Bash", "bash4windows", "zsh", "sh", "powershell", "cmd"] {
+            let patch = ConfigPatch {
+                exec: Some(ExecPatch {
+                    default_shell: Some(ok.to_string()),
+                    shell_paths: None,
+                }),
+                ..Default::default()
+            };
+            assert!(patch.validate().is_ok(), "expected valid default_shell: {ok:?}");
+        }
+        for bad in ["pwshh", "not-a-shell", "node", "python"] {
+            let patch = ConfigPatch {
+                exec: Some(ExecPatch {
+                    default_shell: Some(bad.to_string()),
+                    shell_paths: None,
+                }),
+                ..Default::default()
+            };
+            assert!(patch.validate().is_err(), "expected invalid default_shell: {bad:?}");
+        }
     }
 }

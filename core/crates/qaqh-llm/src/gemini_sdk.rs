@@ -264,6 +264,7 @@ fn build_adapter(
 
 fn build_options(
     provider: &ProviderConfig,
+    user_id: Option<&str>,
     policy: &GateRetryPolicy,
     streaming: bool,
 ) -> RequestOptions {
@@ -273,7 +274,7 @@ fn build_options(
     if streaming {
         options.idle_timeout = Some(policy.idle_timeout);
     }
-    apply_management_headers(provider, None, &mut options, false);
+    apply_management_headers(provider, user_id, &mut options, false);
     options
 }
 
@@ -505,7 +506,7 @@ pub async fn chat_stream_gemini(
     tools: Option<Vec<ToolDef>>,
     max_tokens: u32,
     effort: Option<String>,
-    _user_id: Option<String>,
+    user_id: Option<String>,
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
@@ -519,7 +520,7 @@ pub async fn chat_stream_gemini(
     );
     let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, model, &policy);
-    let options = build_options(provider, &policy, true);
+    let options = build_options(provider, user_id.as_deref(), &policy, true);
     let api_key = provider.api_key.as_str();
 
     let mut attempt = 0u32;
@@ -735,6 +736,26 @@ mod tests {
         assert!(
             reasoning.state.is_none(),
             "signature is not persisted in history"
+        );
+    }
+
+    #[test]
+    fn gemini_build_options_sets_session_id_header_and_respects_custom_override() {
+        let p = ProviderConfig::gemini("http://127.0.0.1:3425/v1beta", "magpie-qaqh", "gemini-2.5-pro", None);
+        let opts = build_options(&p, Some("ses_01GEM"), &GateRetryPolicy::default(), true);
+        assert_eq!(
+            opts.headers.get("x-session-id").and_then(|v| v.to_str().ok()),
+            Some("ses_01GEM")
+        );
+
+        let opts_bad = build_options(&p, Some("bad session id!"), &GateRetryPolicy::default(), true);
+        assert!(opts_bad.headers.get("x-session-id").is_none());
+
+        let custom = p.with_custom_headers(vec![("X-Session-Id".into(), "pinned-id".into())]);
+        let opts_custom = build_options(&custom, Some("ses_01GEM"), &GateRetryPolicy::default(), true);
+        assert_eq!(
+            opts_custom.headers.get("x-session-id").and_then(|v| v.to_str().ok()),
+            Some("pinned-id")
         );
     }
             }

@@ -119,7 +119,11 @@ fn suspicious_path_syntax(raw: &str) -> Option<&'static str> {
     None
 }
 
-pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) -> Option<String> {
+pub fn summarize_permission_action(
+    tool_name: &str,
+    args: &serde_json::Value,
+    default_shell: Option<&str>,
+) -> Option<String> {
     if tool_name == "mcp_call" {
         return summarize_mcp_call(args);
     }
@@ -135,14 +139,18 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
     {
         parts.push(format!("command: {}", json_display(command)));
     }
-    for key in ["shell", "workdir"] {
-        if let Some(value) = args
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
-            parts.push(format!("{key}: {}", json_display(value)));
-        }
+    if let Some(shell) = default_shell
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("auto"))
+    {
+        parts.push(format!("shell: {}", json_display(shell)));
+    }
+    if let Some(workdir) = args
+        .get("workdir")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        parts.push(format!("workdir: {}", json_display(workdir)));
     }
 
     let escalate_reason = args
@@ -161,7 +169,8 @@ pub fn summarize_permission_action(tool_name: &str, args: &serde_json::Value) ->
     }
 
     if tool_name == "exec_command"
-        && let Some(hint) = crate::permission::exec_admission::approval_risk_hint(args)
+        && let Some(hint) =
+            crate::permission::exec_admission::approval_risk_hint(args, default_shell)
     {
         parts.push(hint);
     }

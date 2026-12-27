@@ -532,32 +532,12 @@ impl SessionLoop {
             .snapshot()
             .await
             .map_err(|error| format!("读取会话事实失败: {error}"))?;
-        let mut notes: Vec<crate::handoff::FileNote> = Vec::new();
-        for tool in &state.tool_calls {
-            let Some(delta) = tool.code_delta.as_ref() else {
-                continue;
-            };
-            let Some(path) = delta.file.as_ref() else {
-                continue;
-            };
-            match notes.iter_mut().find(|note| &note.path == path) {
-                Some(note) => {
-                    note.added = note
-                        .added
-                        .saturating_add(usize::try_from(delta.lines_added).unwrap_or(usize::MAX));
-                    note.removed = note.removed.saturating_add(
-                        usize::try_from(delta.lines_removed).unwrap_or(usize::MAX),
-                    );
-                }
-                None => notes.push(crate::handoff::FileNote {
-                    path: path.clone(),
-                    added: usize::try_from(delta.lines_added).unwrap_or(usize::MAX),
-                    removed: usize::try_from(delta.lines_removed).unwrap_or(usize::MAX),
-                }),
-            }
-        }
-        notes.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(notes)
+        Ok(crate::handoff::aggregate_file_notes(
+            state
+                .tool_calls
+                .iter()
+                .filter_map(|tool| tool.code_delta.as_ref()),
+        ))
     }
 
     pub(crate) async fn run_handoff(

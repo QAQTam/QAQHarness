@@ -74,6 +74,7 @@ fn exec_approval_summary_flags_unenforced_sandbox() {
     let summary = summarize_permission_action(
         "exec_command",
         &serde_json::json!({ "cmd": "ls", "workdir": "/repo" }),
+        None,
     )
     .expect("exec_command summary");
     if qaqh_sandbox::SandboxCapabilities::detect().filesystem_write_isolation {
@@ -92,10 +93,10 @@ fn exec_permission_action_summary_shows_command_without_env() {
         "exec_command",
         &serde_json::json!({
             "cmd": "cargo test",
-            "shell": "bash",
             "workdir": "/repo",
             "env": {"API_KEY": "must-not-leak"}
         }),
+        Some("bash"),
     )
     .expect("exec summary");
 
@@ -104,7 +105,7 @@ fn exec_permission_action_summary_shows_command_without_env() {
     assert!(summary.contains(r#"shell: "bash""#), "{summary}");
     assert!(!summary.contains("must-not-leak"), "{summary}");
     assert_eq!(
-        summarize_permission_action("read", &serde_json::json!({})),
+        summarize_permission_action("read", &serde_json::json!({}), None),
         None
     );
 }
@@ -115,6 +116,7 @@ fn exec_permission_action_summary_uses_command_and_is_bounded() {
     let summary = summarize_permission_action(
         "exec_command",
         &serde_json::json!({ "cmd": command, "workdir": "/repo" }),
+        None,
     )
     .expect("command summary");
     assert!(summary.starts_with("command: \"echo echo"), "{summary}");

@@ -23,7 +23,9 @@ pub enum ExecShellKind {
 
 pub fn exec_shell_kind(hint: Option<&str>) -> ExecShellKind {
     match hint.map(str::to_lowercase) {
-        Some(s) if s == "bash" || s == "zsh" || s == "sh" => ExecShellKind::Posix,
+        Some(s) if s == "bash" || s == "bash4windows" || s == "zsh" || s == "sh" => {
+            ExecShellKind::Posix
+        }
         Some(s) if s == "pwsh" || s == "powershell" => ExecShellKind::PowerShell,
         Some(s) if s == "cmd" => ExecShellKind::Cmd,
         _ => default_shell_kind(),
@@ -38,9 +40,9 @@ pub fn default_shell_kind() -> ExecShellKind {
     }
 }
 
-pub fn classify_exec_args(args: &Value) -> ExecCommandClass {
+pub fn classify_exec_args(args: &Value, default_shell: Option<&str>) -> ExecCommandClass {
     let command = args.get("cmd").and_then(Value::as_str).unwrap_or("");
-    let shell = exec_shell_kind(args.get("shell").and_then(Value::as_str));
+    let shell = exec_shell_kind(default_shell);
     classify_exec_command(command, shell)
 }
 
@@ -881,13 +883,20 @@ mod tests {
     #[test]
     fn shell_hint_resolves_kind_and_platform_default() {
         assert_eq!(exec_shell_kind(Some("bash")), ExecShellKind::Posix);
+        assert_eq!(exec_shell_kind(Some("bash4windows")), ExecShellKind::Posix);
         assert_eq!(exec_shell_kind(Some("pwsh")), ExecShellKind::PowerShell);
         assert_eq!(exec_shell_kind(None), default_shell_kind());
 
-        let args = serde_json::json!({ "cmd": "ls", "shell": "pwsh" });
-        assert_eq!(classify_exec_args(&args), ExecCommandClass::Unclassified);
         let args = serde_json::json!({ "cmd": "ls", "shell": "bash" });
-        assert_eq!(classify_exec_args(&args), ExecCommandClass::ReadOnly);
+        assert_eq!(
+            classify_exec_args(&args, Some("pwsh")),
+            ExecCommandClass::Unclassified
+        );
+        let args = serde_json::json!({ "cmd": "ls", "shell": "pwsh" });
+        assert_eq!(
+            classify_exec_args(&args, Some("bash")),
+            ExecCommandClass::ReadOnly
+        );
     }
 
     #[test]

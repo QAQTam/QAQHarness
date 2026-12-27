@@ -279,8 +279,7 @@ fn desktop_system_prompt(
     if present("handoff") {
         prompt.push_str(
             "\n[Context handoff]\n\
-             当系统提示上下文占用接近上限（或达到用户配置的软交接阈值）时，**必须**调用 `handoff` 写自足交接文档\n\
-             （①任务与判据 ②已验证事实 ③待决与坑）以在新会话续跑；调用即终止本会话，口头总结不算交接。\n",
+             When context usage approaches the limit (or reaches the soft handoff threshold), call `handoff` to seal this session and continue in a fresh one. Calling `handoff` terminates this session; a prose summary is not a handoff. Load `qaqh-handoff` via `skill_list` before proactive handoffs.\n",
         );
     }
     let has_team_tools = present("task_create");

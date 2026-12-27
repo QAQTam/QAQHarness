@@ -47,6 +47,23 @@ fn mono_font(weight: FontWeight, style: FontStyle) -> Font {
     }
 }
 
+pub fn terminal_line_height(font_size_f32: f32) -> f32 {
+    (font_size_f32.clamp(8.5, 24.0) * 1.35).round().max(11.0)
+}
+
+pub fn compute_terminal_grid(
+    width: f32,
+    height: f32,
+    cell_width: f32,
+    font_size_f32: f32,
+) -> (usize, usize) {
+    let lh = terminal_line_height(font_size_f32);
+    let cw = cell_width.max(4.0);
+    let cols = ((width / cw).floor() as usize).clamp(20, 500);
+    let rows = ((height / lh).floor() as usize).clamp(4, 200);
+    (cols, rows)
+}
+
 /// 测量等宽字体在指定字号下的单格宽度(10 字符均摊,避免 10px 小字号下钳制 6px 导致列漂移)。
 pub fn measure_mono_cell_width(font_size_px: f32, window: &mut Window) -> f32 {
     let font_size = px(font_size_px.clamp(8.5, 24.0));
@@ -100,6 +117,7 @@ pub struct TerminalView {
     focus_handle: FocusHandle,
     metrics: Rc<Cell<TerminalMetrics>>,
     measured_cw: Option<(u32, f32)>,
+    measured: bool,
     snapshot_cells: Vec<crate::terminal::RenderCell>,
     row_cache: crate::terminal_row_cache::TerminalRowCache,
     marked_text: Option<String>,
@@ -113,19 +131,22 @@ pub struct TerminalView {
 impl TerminalView {
     pub fn new_interactive(
         id: impl Into<SharedString>,
+        cols: usize,
+        rows: usize,
         focus_handle: FocusHandle,
         on_input: impl Fn(Vec<u8>, &mut App) + Send + Sync + 'static,
         on_resize: impl Fn(u16, u16, &mut App) + Send + Sync + 'static,
     ) -> Self {
         Self {
             id: id.into(),
-            emulator: TerminalEmulator::new(DEFAULT_COLS, DEFAULT_ROWS, crate::terminal::SCROLLBACK_HISTORY_INTERACTIVE),
+            emulator: TerminalEmulator::new(cols, rows, crate::terminal::SCROLLBACK_HISTORY_INTERACTIVE),
             interactive: true,
             cols_mode: ColsMode::AutoFit,
             font_size_override: None,
             focus_handle,
             metrics: Rc::new(Cell::new(TerminalMetrics::default())),
             measured_cw: None,
+            measured: false,
             snapshot_cells: Vec::new(),
             row_cache: crate::terminal_row_cache::TerminalRowCache::new(),
             marked_text: None,
@@ -147,6 +168,7 @@ impl TerminalView {
             focus_handle,
             metrics: Rc::new(Cell::new(TerminalMetrics::default())),
             measured_cw: None,
+            measured: false,
             snapshot_cells: Vec::new(),
             row_cache: crate::terminal_row_cache::TerminalRowCache::new(),
             marked_text: None,
@@ -218,6 +240,10 @@ impl TerminalView {
 
     pub fn size(&self) -> (u16, u16) {
         self.emulator.size()
+    }
+
+    pub fn has_measured(&self) -> bool {
+        self.measured
     }
 
     pub fn has_output(&self) -> bool {
@@ -672,7 +698,7 @@ impl Element for TerminalCanvasElement {
         let font_size_f32 = font_override.unwrap_or(ty.code_font_size).clamp(8.5, 24.0);
         let font_size_bits = font_size_f32.to_bits();
         let font_size = px(font_size_f32);
-        let line_height = px((font_size_f32 * 1.35).round()).max(px(11.0));
+        let line_height = px(terminal_line_height(font_size_f32));
         let cw = match cached_cw {
             Some((bits, w)) if bits == font_size_bits => w,
             _ => measure_mono_cell_width(font_size_f32, window),
@@ -685,11 +711,17 @@ impl Element for TerminalCanvasElement {
         let (snapshot, marked_text, scroll_x_px, max_scroll_x, content_w) =
             self.view.update(cx, |view, cx| {
                 view.measured_cw = Some((font_size_bits, cw));
-                let rows = ((f32::from(bounds.size.height) / lh).floor() as usize).clamp(4, 200);
+                let (auto_cols, rows) = compute_terminal_grid(
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                    cw,
+                    font_size_f32,
+                );
                 let can_resize = bounds.size.height >= px(48.0) && (!matches!(view.cols_mode, ColsMode::AutoFit) || bounds.size.width >= px(120.0));
                 if can_resize {
+                    view.measured = true;
                     let (target_cols, target_rows) = match view.cols_mode {
-                        ColsMode::AutoFit => (((f32::from(bounds.size.width) / cw).floor() as usize).clamp(20, 500), rows),
+                        ColsMode::AutoFit => (auto_cols, rows),
                         ColsMode::FixedCols(fixed) => (fixed.clamp(20, 500), rows),
                         ColsMode::FixedGrid(fixed_c, fixed_r) => (fixed_c.clamp(20, 500), fixed_r.clamp(4, 200)),
                     };
@@ -978,5 +1010,18 @@ impl Element for TerminalCanvasElement {
                 window.paint_quad(quad);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_terminal_grid, terminal_line_height};
+
+    #[test]
+    fn compute_terminal_grid_matches_shell_dock_and_clamps() {
+        assert_eq!(terminal_line_height(12.0), 16.0);
+        assert_eq!(compute_terminal_grid(900.0, 198.0, 7.2, 12.0), (125, 12));
+        assert_eq!(compute_terminal_grid(10.0, 10.0, 7.2, 12.0), (20, 4));
+        assert_eq!(compute_terminal_grid(10_000.0, 10_000.0, 4.0, 12.0), (500, 200));
     }
 }

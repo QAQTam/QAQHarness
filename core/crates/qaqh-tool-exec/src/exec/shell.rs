@@ -7,14 +7,52 @@ pub fn bootstrap() -> String {
 }
 
 pub fn default_shell_name() -> &'static str {
-    match Shell::detect() {
-        Shell::Bash => "bash",
-        Shell::Zsh => "zsh",
-        Shell::Sh => "sh",
-        Shell::PowerShell => "pwsh",
-        Shell::WindowsPowerShell => "powershell",
-        Shell::Cmd => "cmd",
+    if let Some(configured) = configured_default_shell() {
+        if let Some(canonical) = canonical_shell_name(&configured) {
+            return canonical;
+        }
     }
+    Shell::detect().canonical_name()
+}
+
+fn normalize_default_shell(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn canonical_shell_name(name: &str) -> Option<&'static str> {
+    match name {
+        "bash" | "bash4windows" => Some("bash"),
+        "zsh" => Some("zsh"),
+        "sh" => Some("sh"),
+        "pwsh" => Some("pwsh"),
+        "powershell" => Some("powershell"),
+        "cmd" => Some("cmd"),
+        _ => None,
+    }
+}
+
+fn default_shell_lock() -> &'static RwLock<Option<String>> {
+    static DEFAULT_SHELL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+    DEFAULT_SHELL.get_or_init(|| RwLock::new(None))
+}
+
+pub fn apply_default_shell(default_shell: Option<&str>) {
+    let next = normalize_default_shell(default_shell);
+    let mut slot = default_shell_lock()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = next;
+}
+
+pub fn configured_default_shell() -> Option<String> {
+    default_shell_lock()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 impl ShellPaths {
@@ -125,6 +163,17 @@ static RESOLVED_SHELL_NAME: [OnceLock<Option<String>>; 6] = [
 ];
 
 impl Shell {
+
+    pub(crate) fn canonical_name(self) -> &'static str {
+        match self {
+            Shell::Bash => "bash",
+            Shell::Zsh => "zsh",
+            Shell::Sh => "sh",
+            Shell::PowerShell => "pwsh",
+            Shell::WindowsPowerShell => "powershell",
+            Shell::Cmd => "cmd",
+        }
+    }
 
     pub(crate) fn detect() -> Self {
         *DETECTED_SHELL.get_or_init(Self::detect_uncached)
@@ -629,5 +678,49 @@ mod shell_paths_tests {
         let resolved = parsed.get(Shell::PowerShell).expect("override present");
         assert_eq!(resolved, fake_exe.to_string_lossy());
         assert!(std::path::Path::new(resolved).is_file());
+    }
+
+    #[test]
+    fn default_shell_normalizes_and_clears_on_auto() {
+        assert_eq!(normalize_default_shell(None), None);
+        assert_eq!(normalize_default_shell(Some("")), None);
+        assert_eq!(normalize_default_shell(Some("   ")), None);
+        assert_eq!(normalize_default_shell(Some("auto")), None);
+        assert_eq!(normalize_default_shell(Some(" AUTO ")), None);
+        assert_eq!(
+            normalize_default_shell(Some(" PwSh ")),
+            Some("pwsh".to_string())
+        );
+        assert_eq!(canonical_shell_name("pwsh"), Some("pwsh"));
+        assert_eq!(canonical_shell_name("bash4windows"), Some("bash"));
+        assert_eq!(canonical_shell_name("cmd"), Some("cmd"));
+        assert_eq!(canonical_shell_name("not-a-shell"), None);
+    }
+
+    #[test]
+    fn apply_default_shell_overrides_name_and_preserves_invalid_for_fail_closed() {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                apply_default_shell(None);
+            }
+        }
+        let _guard = ResetGuard;
+
+        apply_default_shell(None);
+        assert_eq!(configured_default_shell(), None);
+        assert_eq!(default_shell_name(), Shell::detect().canonical_name());
+
+        apply_default_shell(Some(" PwSh "));
+        assert_eq!(configured_default_shell().as_deref(), Some("pwsh"));
+        assert_eq!(default_shell_name(), "pwsh");
+
+        apply_default_shell(Some("not-a-shell"));
+        assert_eq!(configured_default_shell().as_deref(), Some("not-a-shell"));
+        assert_eq!(default_shell_name(), Shell::detect().canonical_name());
+
+        apply_default_shell(Some("auto"));
+        assert_eq!(configured_default_shell(), None);
+        assert_eq!(default_shell_name(), Shell::detect().canonical_name());
     }
 }

@@ -18,6 +18,9 @@ pub(crate) struct ForkSnapshot {
 
     pub(crate) work_summary: String,
 
+    pub(crate) handoff_path: Option<String>,
+    pub(crate) files: Vec<crate::handoff::FileNote>,
+
     pub(crate) cwd: Option<String>,
     pub(crate) model_selection: Option<qaqh_protocol::ModelSelection>,
     pub(crate) tool_mode: Option<String>,
@@ -56,10 +59,25 @@ struct SealingCall {
     turn_id: String,
     doc: String,
     work_summary: String,
+    handoff_path: Option<String>,
+}
+
+fn extract_handoff_path(output_text: Option<&str>) -> Option<String> {
+    let text = output_text?;
+    let start = text.find("```json")?;
+    let body = &text[start + "```json".len()..];
+    let end = body.find("```")?;
+    let payload: serde_json::Value = serde_json::from_str(body[..end].trim()).ok()?;
+    payload
+        .get("handoff_path")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
-    let parse = |trace: &HandoffCallTrace| -> Option<(String, String, String, bool)> {
+    let parse = |trace: &HandoffCallTrace| -> Option<(String, String, String, Option<String>, bool)> {
         let args: serde_json::Value =
             serde_json::from_str(trace.args_json.as_deref().unwrap_or("")).ok()?;
         let doc = args.get("handoff_doc")?.as_str()?.trim().to_string();
@@ -71,12 +89,13 @@ fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string();
+        let handoff_path = extract_handoff_path(trace.output_text.as_deref());
         let completed = trace.status == "succeeded";
-        Some((trace.turn_id.clone(), doc, work_summary, completed))
+        Some((trace.turn_id.clone(), doc, work_summary, handoff_path, completed))
     };
     let mut fallback = None;
     for trace in calls {
-        let Some((turn_id, doc, work_summary, completed)) = parse(trace) else {
+        let Some((turn_id, doc, work_summary, handoff_path, completed)) = parse(trace) else {
             continue;
         };
         if completed {
@@ -84,6 +103,7 @@ fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
                 turn_id,
                 doc,
                 work_summary,
+                handoff_path,
             });
         }
         if fallback.is_none() {
@@ -91,6 +111,7 @@ fn pick_sealing_call(calls: &[HandoffCallTrace]) -> Option<SealingCall> {
                 turn_id,
                 doc,
                 work_summary,
+                handoff_path,
             });
         }
     }
@@ -112,12 +133,13 @@ pub(crate) fn fork_snapshot(
                 };
                 let sealed_flag = handoff::session_handed_off(conn, &sealed)?;
                 let calls = handoff::recent_handoff_calls(conn, &sealed, 8)?;
+                let deltas = qaqh_session::db::tool_calls::session_code_deltas(conn, &sealed)?;
                 let root = handoff::handoff_chain_root(conn, &sealed)?;
-                Ok::<_, qaqh_session::db::DbError>(Some((row, sealed_flag, calls, root)))
+                Ok::<_, qaqh_session::db::DbError>(Some((row, sealed_flag, calls, deltas, root)))
             }
         })
         .map_err(|error| error.to_string())?;
-    let Some((row, sealed_flag, calls, root)) = found else {
+    let Some((row, sealed_flag, calls, deltas, root)) = found else {
         return Ok(None);
     };
     if !sealed_flag {
@@ -130,12 +152,15 @@ pub(crate) fn fork_snapshot(
         );
         return Ok(None);
     };
+    let files = crate::handoff::aggregate_file_notes(&deltas);
     Ok(Some(ForkSnapshot {
         root,
         sealed: sealed_session_id.to_string(),
         turn_id: sealing.turn_id,
         doc: sealing.doc,
         work_summary: sealing.work_summary,
+        handoff_path: sealing.handoff_path,
+        files,
         cwd: row.cwd,
         model_selection: row.model_selection,
         tool_mode: row.tool_mode,
@@ -152,8 +177,20 @@ mod tests {
             call_id: "c".into(),
             turn_id: "t".into(),
             args_json: Some(args.into()),
+            output_text: None,
             status: status.into(),
         }
+    }
+
+    #[test]
+    fn extract_handoff_path_parses_fenced_report_json() {
+        let output = "已封箱交接。\n\n```json\n{\"handoff_path\":\"/data/handoff-1.md\"}\n```";
+        assert_eq!(
+            extract_handoff_path(Some(output)).as_deref(),
+            Some("/data/handoff-1.md")
+        );
+        assert_eq!(extract_handoff_path(Some("plain text")), None);
+        assert_eq!(extract_handoff_path(None), None);
     }
 
     #[test]

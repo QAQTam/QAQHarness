@@ -181,7 +181,11 @@ impl PermissionChallenge {
     }
 
     pub fn action_summary(&self) -> Option<String> {
-        crate::workspace::permission::summarize_permission_action(&self.tool_name, &self.normalized_args)
+        crate::workspace::permission::summarize_permission_action(
+            &self.tool_name,
+            &self.normalized_args,
+            self.context.exec_default_shell.as_deref(),
+        )
     }
 
     pub fn resources(&self) -> &[PathBuf] {

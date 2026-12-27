@@ -520,6 +520,9 @@ fn bundled_policy(name: &str) -> BundledPolicy {
         "qaqh-mcp" => BundledPolicy::Lazy {
             gates: &["mcp_list"],
         },
+        "qaqh-handoff" => BundledPolicy::Lazy {
+            gates: &["handoff"],
+        },
         _ => BundledPolicy::Lazy { gates: &[] },
     }
 }
@@ -921,7 +924,7 @@ mod tests {
             "BETA",
         );
         let catalog = discover_with_home(temp.path(), Some(temp.path()));
-        assert_eq!(catalog.skills.len(), 11, "2 disk skills + 9 bundled");
+        assert_eq!(catalog.skills.len(), 12, "2 disk skills + 10 bundled");
         let alpha = catalog.skills.iter().find(|s| s.name == "alpha").unwrap();
         assert!(alpha.path.to_string_lossy().contains(".qaqh"));
         assert!(
@@ -965,6 +968,7 @@ mod tests {
         assert!(!section.contains("- qaqh-a2ui (bundled):"));
         assert!(!section.contains("- qaqh-apply-patch (bundled):"));
         assert!(!section.contains("- qaqh-tool-search (bundled):"));
+        assert!(!section.contains("- qaqh-handoff (bundled):"));
 
         assert!(!section.contains("### skill:"));
         assert!(!section.contains("# QAQHarness 环境变量缺失的排查与注入"));
@@ -973,6 +977,7 @@ mod tests {
             "apply_patch".to_string(),
             "tool_search".to_string(),
             "exec_command".to_string(),
+            "handoff".to_string(),
         ];
         let with_search =
             dynamic_skills_section_with_home(temp.path(), &tools_with_search, Some(temp.path()));
@@ -980,6 +985,7 @@ mod tests {
         assert!(with_search.contains("- qaqh-a2ui (bundled):"));
         assert!(with_search.contains("- qaqh-apply-patch (bundled):"));
         assert!(with_search.contains("- qaqh-tool-search (bundled):"));
+        assert!(with_search.contains("- qaqh-handoff (bundled):"));
         assert!(!with_search.contains("## ASK v1 grammar"));
         assert!(!with_search.contains("## 14 Catalog Components"));
         assert!(!with_search.contains("# Execution Sessions"));

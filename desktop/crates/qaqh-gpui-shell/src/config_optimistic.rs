@@ -53,7 +53,8 @@ pub(crate) fn apply(config: &mut ConfigDto, patch: &ConfigPatch) {
     }
     if let Some(exec) = &patch.exec {
         if let Some(shell) = &exec.default_shell {
-            config.exec.default_shell = Some(shell.clone());
+            let shell = shell.trim().to_ascii_lowercase();
+            config.exec.default_shell = (!shell.is_empty() && shell != "auto").then_some(shell);
         }
         if let Some(paths) = &exec.shell_paths {
             for (dialect, value) in paths {
@@ -169,6 +170,34 @@ mod tests {
         );
         assert!(!config.exec.shell_paths.contains_key("pwsh"));
         assert!(config.exec.shell_paths.contains_key("bash"));
+    }
+
+    #[test]
+    fn apply_normalizes_and_clears_default_shell() {
+        let mut config = ConfigDto::default();
+        apply(
+            &mut config,
+            &ConfigPatch {
+                exec: Some(qaqh_config_schema::profile::ExecPatch {
+                    default_shell: Some(" Bash ".to_owned()),
+                    shell_paths: None,
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(config.exec.default_shell.as_deref(), Some("bash"));
+
+        apply(
+            &mut config,
+            &ConfigPatch {
+                exec: Some(qaqh_config_schema::profile::ExecPatch {
+                    default_shell: Some("auto".to_owned()),
+                    shell_paths: None,
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(config.exec.default_shell, None);
     }
 
     #[test]

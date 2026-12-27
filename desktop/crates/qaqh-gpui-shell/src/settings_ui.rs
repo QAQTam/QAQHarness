@@ -1680,6 +1680,49 @@ fn inline_input_row(
     setting_row(label, desc, control, t)
 }
 
+fn default_shell_row(
+    config: &qaqh_config_schema::profile::ConfigDto,
+    cx: &mut Context<DaemonStore>,
+    t: &Palette,
+) -> Div {
+    let current = config.exec.default_shell.as_deref();
+    let active_value = current.unwrap_or("auto");
+    let desc = match current {
+        Some(other) if !matches!(other, "bash" | "pwsh") => format!("当前配置: {other}"),
+        _ => String::new(),
+    };
+    let buttons = [("auto", "自动"), ("bash", "Bash"), ("pwsh", "Pwsh")]
+        .into_iter()
+        .map(|(value, label)| {
+            segmented_button(
+                format!("cfg-default-shell-{value}"),
+                label,
+                active_value == value,
+                t,
+                cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
+                    let res = save(
+                        daemon,
+                        ConfigPatch {
+                            exec: Some(ExecPatch {
+                                default_shell: Some(value.to_owned()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    );
+                    report(daemon, res);
+                    cx.notify();
+                }),
+            )
+        });
+    setting_row(
+        "默认 Shell",
+        &desc,
+        div().flex().flex_wrap().gap_1().children(buttons).into_any_element(),
+        t,
+    )
+}
+
 /// 全局策略:全 Switch + 行内输入框即时应用,彻底废除点编辑跳单字段页。
 fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Div {
     let Some(config) = &daemon.config else {
@@ -1807,24 +1850,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
                     })
                 },
             ),
-            inline_input_row(
-                cx,
-                t,
-                "apply-shell",
-                "默认 Shell",
-                "pwsh / bash / cmd，填 auto 自动探测",
-                140.,
-                &daemon.global_inputs.default_shell,
-                |raw| {
-                    Ok(ConfigPatch {
-                        exec: Some(ExecPatch {
-                            default_shell: Some(raw.to_owned()),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    })
-                },
-            ),
+            default_shell_row(config, cx, t),
             inline_input_row(
                 cx,
                 t,

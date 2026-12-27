@@ -19,7 +19,8 @@ pub(crate) mod mxc_support;
 pub(crate) mod mxc_toolchain;
 
 pub use shell::{
-    apply_shell_paths, bootstrap, configured_shell_paths, shell_path_override, user_shell_argv,
+    apply_default_shell, apply_shell_paths, bootstrap, configured_default_shell,
+    configured_shell_paths, shell_path_override, user_shell_argv,
 };
 
 #[cfg(test)]

@@ -208,7 +208,12 @@ impl RootDirectory {
                 move |conn| qaqh_session::db::todos::load(conn, &successor)
             })
             .map_err(|error| format!("load inherited todos for {successor_id}: {error}"))?;
-        let mut text = snapshot.doc.clone();
+        let mut text = crate::handoff::format_successor_message(
+            &snapshot.sealed,
+            &snapshot.doc,
+            &snapshot.files,
+            snapshot.handoff_path.as_deref(),
+        );
         if let Some((items, state)) = inherited_todos
             && !items.is_empty()
             && !state.archived

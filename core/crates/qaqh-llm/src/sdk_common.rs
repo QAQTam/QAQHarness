@@ -613,9 +613,12 @@ pub(crate) fn apply_management_headers(
             insert_header(options, name, value);
         }
     }
+    if let Some(sid) = valid_openrouter_session_id(user_id) {
+        insert_header_if_absent(options, "X-Session-Id", sid);
+    }
     if session_headers && let Some(sid) = user_id.filter(|s| !s.is_empty()) {
-        insert_header(options, "X-Session-Id", sid);
-        insert_header(options, "X-Task-Id", sid);
+        insert_header_if_absent(options, "X-Session-Id", sid);
+        insert_header_if_absent(options, "X-Task-Id", sid);
     }
     if crate::gateway::is_openrouter_endpoint(&provider.base_url) {
         insert_header_if_absent(
@@ -633,9 +636,6 @@ pub(crate) fn apply_management_headers(
             "X-OpenRouter-Categories",
             crate::gateway::OPENROUTER_CATEGORIES,
         );
-        if let Some(sid) = valid_openrouter_session_id(user_id) {
-            insert_header_if_absent(options, "x-session-id", sid);
-        }
     }
     if let Some(h) = &provider.opencode_headers {
         insert_header(options, "x-opencode-session", &h.session_id);

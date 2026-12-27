@@ -161,6 +161,10 @@ nextest-core *args:
     bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{core_target}}" cargo nextest run --locked {{test_jobs_flag}} {{args}}
 
 # ── 构建（前后端独立二进制，默认满核不限速）──────────
+#
+# 发布编译不传 `--locked`（ADR-0093）。协议 crate 版本随发版上跳时，
+# cargo 按 manifest 就地对齐各 workspace 的 Cargo.lock，不把发版卡在手改 lock 上。
+# `check` / `test` / CI 仍使用 `--locked`。
 
 # 1. 编译核心（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]
@@ -174,9 +178,9 @@ build-core profile="release":
     fi
     if [ "{{profile}}" = "release" ]; then
         CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec
+            cargo build --release -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec
     else
-        cargo build --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec
+        cargo build -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec
     fi
 
 # 1b. 本机专属指令集编译（自动对齐当前 CPU：如 Ivy Bridge 启 SSE4.2/AES-NI/ERMS 且零 AVX2 SIGILL 风险）
@@ -219,7 +223,7 @@ pgo-core jobs="2":
 [windows]
 [working-directory: 'core']
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec } else { cargo build --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec } else { cargo build -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec }
 
 # 2. 编译桌面端（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]
@@ -233,15 +237,15 @@ build-desktop profile="release":
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=${QAQH_TARGET_CPU}"
     fi
     if [ "{{profile}}" = "release" ]; then
-        cargo build --release --locked -p qaqh-gpui
+        cargo build --release -p qaqh-gpui
     else
-        cargo build --locked -p qaqh-gpui
+        cargo build -p qaqh-gpui
     fi
 
 [windows]
 [working-directory: 'desktop']
 build-desktop profile="release":
-    python3 scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked -p qaqh-gpui } else { cargo build --locked -p qaqh-gpui }
+    python3 scripts/check-capabilities.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release -p qaqh-gpui } else { cargo build -p qaqh-gpui }
 
 # 2b. 编译 TUI 独立二进制（默认 release；可传 debug）
 #
@@ -256,14 +260,14 @@ build-tui profile="release":
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=${QAQH_TARGET_CPU}"
     fi
     if [ "{{profile}}" = "release" ]; then
-        cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui
+        cargo build --release --manifest-path tui/Cargo.toml --bin qaqh-tui
     else
-        cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui
+        cargo build --manifest-path tui/Cargo.toml --bin qaqh-tui
     fi
 
 [windows]
 build-tui profile="release":
-    $env:CARGO_TARGET_DIR = "{{tui_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked --manifest-path tui/Cargo.toml --bin qaqh-tui } else { cargo build --locked --manifest-path tui/Cargo.toml --bin qaqh-tui }
+    $env:CARGO_TARGET_DIR = "{{tui_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --manifest-path tui/Cargo.toml --bin qaqh-tui } else { cargo build --manifest-path tui/Cargo.toml --bin qaqh-tui }
 
 # 2c. 编译跨平台原生桌宠独立二进制（默认 release；可传 debug）
 [unix]
@@ -272,14 +276,14 @@ build-pet profile="release":
     set -euo pipefail
     export CARGO_TARGET_DIR="{{pet_target}}"
     if [ "{{profile}}" = "release" ]; then
-        cargo build --release --locked --manifest-path pets/Cargo.toml --bin qaqh-pet
+        cargo build --release --manifest-path pets/Cargo.toml --bin qaqh-pet
     else
-        cargo build --locked --manifest-path pets/Cargo.toml --bin qaqh-pet
+        cargo build --manifest-path pets/Cargo.toml --bin qaqh-pet
     fi
 
 [windows]
 build-pet profile="release":
-    $env:CARGO_TARGET_DIR = "{{pet_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked --manifest-path pets/Cargo.toml --bin qaqh-pet } else { cargo build --locked --manifest-path pets/Cargo.toml --bin qaqh-pet }
+    $env:CARGO_TARGET_DIR = "{{pet_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --manifest-path pets/Cargo.toml --bin qaqh-pet } else { cargo build --manifest-path pets/Cargo.toml --bin qaqh-pet }
 
 # 3. 装配安装包到根目录 package/（含 qaqh / qaqh-gpui / qaqh-tui 与平台安装脚本）
 package profile="release":

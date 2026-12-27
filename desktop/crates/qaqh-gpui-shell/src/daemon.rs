@@ -57,7 +57,6 @@ pub struct GlobalConfigInputs {
     pub auto_compact: Entity<InputState>,
     pub soft_handoff: Entity<InputState>,
     pub idle_unload: Entity<InputState>,
-    pub default_shell: Entity<InputState>,
     pub pwsh_path: Entity<InputState>,
     pub bash_path: Entity<InputState>,
     pub goal_budget: Entity<InputState>,
@@ -271,7 +270,6 @@ impl DaemonStore {
             auto_compact: cx.new(|cx| InputState::new(window, cx).placeholder("0.75")),
             soft_handoff: cx.new(|cx| InputState::new(window, cx).placeholder("0（关闭）")),
             idle_unload: cx.new(|cx| InputState::new(window, cx).placeholder("秒，0 为关闭")),
-            default_shell: cx.new(|cx| InputState::new(window, cx).placeholder("auto")),
             pwsh_path: cx.new(|cx| InputState::new(window, cx).placeholder("自动探测")),
             bash_path: cx.new(|cx| InputState::new(window, cx).placeholder("自动探测")),
             goal_budget: cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限")),
@@ -382,12 +380,6 @@ impl DaemonStore {
         let compact = config.auto_compact_threshold.to_string();
         let soft_handoff = config.soft_handoff_tokens.to_string();
         let unload = config.session_idle_unload_secs.to_string();
-        let shell = config
-            .exec
-            .default_shell
-            .as_deref()
-            .unwrap_or("auto")
-            .to_owned();
         let pwsh_path = config
             .exec
             .shell_paths
@@ -417,9 +409,6 @@ impl DaemonStore {
         self.global_inputs
             .idle_unload
             .update(cx, |f, cx| f.set_value(&unload, window, cx));
-        self.global_inputs
-            .default_shell
-            .update(cx, |f, cx| f.set_value(&shell, window, cx));
         self.global_inputs
             .pwsh_path
             .update(cx, |f, cx| f.set_value(&pwsh_path, window, cx));

@@ -437,3 +437,26 @@ pub fn has_unfinished_tool_calls(conn: &Connection, session_id: &str) -> rusqlit
         .optional()?;
     Ok(found.is_some())
 }
+
+pub fn session_code_deltas(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Vec<CodeDeltaView>> {
+    let mut stmt = conn.prepare(
+        "SELECT call_id, code_delta_blob FROM tool_calls
+         WHERE session_id = ?1 AND code_delta_blob IS NOT NULL
+         ORDER BY started_at_ms ASC, rowid ASC",
+    )?;
+    let rows = stmt.query_map([session_id], |row| {
+        let call_id: String = row.get(0)?;
+        let who = format!("tool call {call_id}");
+        blob_field::<CodeDeltaView>(&who, "code_delta", row.get(1)?)
+    })?;
+    let mut deltas = Vec::new();
+    for row in rows {
+        if let Some(delta) = row? {
+            deltas.push(delta);
+        }
+    }
+    Ok(deltas)
+}

@@ -378,6 +378,10 @@ impl WorkspaceToolPort {
             }));
         #[cfg(not(feature = "local-exec"))]
         let exec_host = None;
+        #[cfg(feature = "local-exec")]
+        let exec_default_shell = qaqh_tool_exec::exec::shell::configured_default_shell();
+        #[cfg(not(feature = "local-exec"))]
+        let exec_default_shell = None;
         let context = qaqh_tools::workspace::tool_api::ToolCallContext {
             call_id: request.call_id.clone(),
             session_id: self.session_id.clone(),
@@ -386,7 +390,7 @@ impl WorkspaceToolPort {
             sandbox: policy.sandbox,
 
             sandbox_spec: policy.sandbox_spec.clone(),
-            exec_default_shell: None,
+            exec_default_shell,
             exec_max_output_chars: None,
             timeout: Duration::ZERO,
             cancellation,

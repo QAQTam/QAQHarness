@@ -136,6 +136,7 @@ pub struct HandoffCallTrace {
     pub call_id: String,
     pub turn_id: String,
     pub args_json: Option<String>,
+    pub output_text: Option<String>,
     pub status: String,
 }
 
@@ -145,7 +146,7 @@ pub fn recent_handoff_calls(
     limit: i64,
 ) -> rusqlite::Result<Vec<HandoffCallTrace>> {
     let mut stmt = conn.prepare(
-        "SELECT call_id, turn_id, args_json, status FROM tool_calls
+        "SELECT call_id, turn_id, args_json, output_text, status FROM tool_calls
          WHERE session_id = ?1 AND tool_name = 'handoff' AND status IN ('succeeded', 'running')
          ORDER BY started_at_ms DESC, call_id DESC LIMIT ?2",
     )?;
@@ -154,7 +155,8 @@ pub fn recent_handoff_calls(
             call_id: row.get(0)?,
             turn_id: row.get(1)?,
             args_json: row.get(2)?,
-            status: row.get(3)?,
+            output_text: row.get(3)?,
+            status: row.get(4)?,
         })
     })?;
     rows.collect()

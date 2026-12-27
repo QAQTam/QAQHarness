@@ -1469,13 +1469,31 @@ fn openrouter_custom_headers_override_defaults_and_non_openrouter_stays_clean() 
         build_options_with_user(&non_or, Some("ses_01A"), &GateRetryPolicy::default());
     assert!(non_or_opts.headers.get("http-referer").is_none());
     assert!(non_or_opts.headers.get("x-openrouter-title").is_none());
-    assert!(non_or_opts.headers.get("x-session-id").is_none());
+    assert_eq!(
+        non_or_opts
+            .headers
+            .get("x-session-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("ses_01A")
+    );
     assert_eq!(
         non_or_opts
             .headers
             .get("x-custom")
             .and_then(|v| v.to_str().ok()),
         Some("1")
+    );
+
+    let non_or_override =
+        provider().with_custom_headers(vec![("X-Session-Id".into(), "custom-sid".into())]);
+    let non_or_override_opts =
+        build_options_with_user(&non_or_override, Some("ses_01A"), &GateRetryPolicy::default());
+    assert_eq!(
+        non_or_override_opts
+            .headers
+            .get("x-session-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("custom-sid")
     );
 }
 

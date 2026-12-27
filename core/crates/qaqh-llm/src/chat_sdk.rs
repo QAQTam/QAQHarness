@@ -1299,4 +1299,39 @@ mod tests {
         let opts_plain = build_options(&p, None, &GateRetryPolicy::default(), true);
         assert!(opts_plain.headers.get("x-session-id").is_none());
     }
+
+    #[test]
+    fn gateway_chat_sends_session_id_header_and_respects_custom_override() {
+        let p = ProviderConfig::chat(
+            "http://127.0.0.1:3425/v1",
+            "magpie-qaqh",
+            "work/hy4.1-flash",
+            None,
+            None,
+            ThinkingParamMode::OpenAi,
+            CacheTokenField::PromptCacheHitTokens,
+            false,
+            None,
+        );
+        let opts = build_options(&p, Some("ses_01CHAT"), &GateRetryPolicy::default(), true);
+        assert_eq!(
+            opts.headers.get("x-session-id").and_then(|v| v.to_str().ok()),
+            Some("ses_01CHAT")
+        );
+        assert!(opts.headers.get("http-referer").is_none());
+
+        let opts_bad = build_options(&p, Some("bad session id!"), &GateRetryPolicy::default(), true);
+        assert!(opts_bad.headers.get("x-session-id").is_none());
+
+        let custom = p.with_custom_headers(vec![("X-Session-Id".into(), "pinned-chat".into())]);
+        let opts_custom =
+            build_options(&custom, Some("ses_01CHAT"), &GateRetryPolicy::default(), true);
+        assert_eq!(
+            opts_custom
+                .headers
+                .get("x-session-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("pinned-chat")
+        );
+    }
 }

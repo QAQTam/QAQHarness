@@ -937,4 +937,64 @@ mod tests {
             "selection hit-testing maps top scrollback row accurately"
         );
     }
+
+    #[test]
+    fn pwsh_conpty_stale_24_row_frame_creates_blank_scrollback_while_matched_12_row_does_not() {
+        let palette = test_palette();
+        let make_pwsh_resize_frame = |rows: usize| {
+            let mut buf = Vec::from(
+                b"\x1b[?25l\x1b[2m\x1b[HPowerShell-rs 0.1.20\x1b[22m\x1b[K\x1b[36m\x1b[1m\r\nPS \x1b[mC:\\ws\x1b[32m\x1b[1m> \x1b[m\x1b[K".as_slice(),
+            );
+            for _ in 0..rows.saturating_sub(2) {
+                buf.extend_from_slice(b"\r\n\x1b[K");
+            }
+            buf.extend_from_slice(b"\x1b[2;10H\x1b[?25h");
+            buf
+        };
+
+        let row_text = |snap: &TerminalRenderSnapshot, row: u16| -> String {
+            snap.cells
+                .iter()
+                .filter(|c| c.row == row)
+                .map(|c| c.c)
+                .collect()
+        };
+
+        // 复现: 12 行终端收到滞后的 24 行 ConPTY 重绘帧，尾部空行会把 banner/prompt 和空行一起顶进 scrollback。
+        let mut stale = TerminalEmulator::new(120, 12, SCROLLBACK_HISTORY_INTERACTIVE);
+        stale.feed(&make_pwsh_resize_frame(24));
+        stale.feed(&make_pwsh_resize_frame(12));
+        assert_eq!(stale.history_size(), 12);
+        stale.scroll_display(6);
+        assert_eq!(stale.display_offset(), 6);
+        let stale_snap = stale.render_snapshot(&palette);
+        assert!(
+            (0..6).all(|r| row_text(&stale_snap, r).trim().is_empty()),
+            "rows 0..6 should be blank scrollback lines"
+        );
+        assert!(row_text(&stale_snap, 6).contains("PowerShell-rs"));
+
+        // 匹配尺寸: 以真实 12 行打开并重绘时，不会新增空行 scrollback。
+        // 注: alacritty_terminal 0.26 的 clear_viewport 在全空屏收到 `\x1b[2J` 时会因
+        // topmost_line()==0 算出 positions=1，固定多推 1 行空历史（上游已知行为）。
+        let mut matched = TerminalEmulator::new(120, 12, SCROLLBACK_HISTORY_INTERACTIVE);
+        matched.feed(b"\x1b[?25l\x1b[2J\x1b[m\x1b[2m\x1b[HPowerShell-rs 0.1.20\r\n\x1b[?25h\x1b[22m\x1b[36m\x1b[1mPS \x1b[mC:\\ws\x1b[32m\x1b[1m> \x1b[m\x1b[K");
+        let after_startup = matched.history_size();
+        assert_eq!(after_startup, 1, "alacritty_terminal 0.26 ED 2 on empty grid adds 1 line");
+        matched.feed(&make_pwsh_resize_frame(12));
+        assert_eq!(
+            matched.history_size(),
+            after_startup,
+            "matched 12-row ConPTY resize must not push extra blank scrollback lines"
+        );
+        let matched_snap = matched.render_snapshot(&palette);
+        assert!(row_text(&matched_snap, 0).contains("PowerShell-rs"));
+
+        // 无 `\x1b[2J` 时，匹配 12 行帧完全不产生 scrollback，也无法向上滚到空位置。
+        let mut no_ed2 = TerminalEmulator::new(120, 12, SCROLLBACK_HISTORY_INTERACTIVE);
+        no_ed2.feed(&make_pwsh_resize_frame(12));
+        assert_eq!(no_ed2.history_size(), 0);
+        no_ed2.scroll_display(10);
+        assert_eq!(no_ed2.display_offset(), 0);
+    }
 }

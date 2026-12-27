@@ -151,7 +151,7 @@ pub fn sandbox_classified_auto(
         .get("cmd")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let shell = exec_shell_kind(invocation.args.get("shell").and_then(Value::as_str));
+    let shell = exec_shell_kind(context.exec_default_shell.as_deref());
     sandbox_exec_auto(
         self_admin_hit,
         eligible,
@@ -217,12 +217,12 @@ pub fn exec_hits_self_administration_paths(
 /// - 第②③级 scanner 的命中原因（所有 shell 通用）；
 /// - 旧的非 POSIX 窄黑名单分类器（`classify_exec_command` 的 PowerShell/Cmd 分支）的
 ///   `Risky.reason`，它在本模块中**只被这里读取**，从不进入 `release_class`。
-pub fn approval_risk_hint(args: &Value) -> Option<String> {
+pub fn approval_risk_hint(args: &Value, default_shell: Option<&str>) -> Option<String> {
     let command = args.get("cmd").and_then(Value::as_str)?;
     if command.trim().is_empty() {
         return None;
     }
-    let shell = exec_shell_kind(args.get("shell").and_then(Value::as_str));
+    let shell = exec_shell_kind(default_shell);
     let mut reasons: Vec<String> = Vec::new();
     if let Some(risk) = scan_command_risks(command) {
         reasons.push(risk.reason().to_string());
@@ -392,11 +392,16 @@ mod tests {
             release_class("del /s /q C:\\x", ExecShellKind::Cmd),
             ExecCommandClass::Unclassified
         );
-        let hint = approval_risk_hint(&json!({ "cmd": legacy_risky, "shell": "pwsh" }))
+        let hint = approval_risk_hint(&json!({ "cmd": legacy_risky }), Some("pwsh"))
             .expect("legacy Risky must surface as approval hint text");
         assert!(hint.contains("recursive delete"), "{hint}");
         // 普通 PowerShell 命令没有风险提示；持证时可以自动放行。
-        assert!(approval_risk_hint(&json!({ "cmd": "Get-ChildItem src", "shell": "pwsh" })).is_none());
+        assert!(approval_risk_hint(&json!({ "cmd": "Get-ChildItem src" }), Some("pwsh")).is_none());
+        // 忽略已废弃的 args.shell，严格跟随 default_shell。
+        let hint_from_default =
+            approval_risk_hint(&json!({ "cmd": legacy_risky, "shell": "bash" }), Some("pwsh"))
+                .expect("default_shell must drive approval hint dialect");
+        assert!(hint_from_default.contains("recursive delete"), "{hint_from_default}");
         assert!(auto("Get-ChildItem src", ExecShellKind::PowerShell, covered()));
 
         // handoff A-3 变形样本：不论旧分类器给 Risky 还是 Unclassified，持证仍审批；
@@ -425,7 +430,7 @@ mod tests {
                 !auto(command, kind, covered()),
                 "{shell} `{command}` must still require approval with a covering proof"
             );
-            let hint = approval_risk_hint(&json!({ "cmd": command, "shell": shell }))
+            let hint = approval_risk_hint(&json!({ "cmd": command }), Some(shell))
                 .unwrap_or_else(|| panic!("missing hint for `{command}`"));
             assert!(hint.contains(needle), "hint for `{command}`: {hint}");
         }
@@ -488,5 +493,54 @@ mod tests {
         let mut cwd_invocation = invocation("cat messages.jsonl", None);
         cwd_invocation.args["cwd"] = json!(sessions.display().to_string());
         assert!(exec_hits_self_administration_paths(&cwd_invocation, &ws));
+    }
+
+    #[test]
+    fn sandbox_classified_auto_uses_context_default_shell_not_args() {
+        let ws = std::env::temp_dir().join("qaqh-pkg-a-admission-default-shell");
+        let spec = SandboxSpec::for_permission(ws.clone(), PermissionLevel::WorkspaceWrite, true);
+        let mk_ctx = |default_shell: Option<&str>| ToolCallContext {
+            call_id: "call-default-shell".into(),
+            session_id: "ses-default-shell".into(),
+            workspace_root: ws.clone(),
+            permission_level: PermissionLevel::WorkspaceWrite,
+            sandbox: qaqh_tool_core::tool_api::SandboxMode::default(),
+            sandbox_spec: spec.clone(),
+            exec_default_shell: default_shell.map(str::to_string),
+            exec_max_output_chars: None,
+            timeout: std::time::Duration::ZERO,
+            cancellation: qaqh_tool_core::tool_api::CancellationToken::new(),
+            exec_progress: None,
+            exec_host: None,
+            official_web: None,
+            source: qaqh_tool_core::tool_api::ToolCallSource::Model,
+        };
+        let inv = ToolInvocation {
+            session_id: "ses-default-shell".into(),
+            call_id: "call-default-shell".into(),
+            tool_name: "exec_command".into(),
+            // 故意塞入已废弃的 args.shell；准入层只信 context.exec_default_shell。
+            args: json!({ "cmd": "ls", "shell": "pwsh" }),
+            category: crate::workspace::permission::ToolCategory::Exec,
+        };
+        // lib 单测进程没有 preflight 证明，所以两边都不放行，这里重点验证
+        // exec_shell_kind 与 classify_exec_args 在 Posix/PowerShell 上的实际分流一致。
+        let _ = sandbox_classified_auto(&inv, &mk_ctx(Some("bash")), false, &ws);
+        assert_eq!(
+            crate::permission::command_class::classify_exec_args(&inv.args, Some("bash")),
+            ExecCommandClass::ReadOnly
+        );
+        assert_eq!(
+            crate::permission::command_class::classify_exec_args(&inv.args, Some("pwsh")),
+            ExecCommandClass::Unclassified
+        );
+        assert_eq!(
+            release_class("ls", exec_shell_kind(mk_ctx(Some("bash")).exec_default_shell.as_deref())),
+            ExecCommandClass::ReadOnly
+        );
+        assert_eq!(
+            release_class("ls", exec_shell_kind(mk_ctx(Some("pwsh")).exec_default_shell.as_deref())),
+            ExecCommandClass::Unclassified
+        );
     }
 }
