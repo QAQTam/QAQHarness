@@ -10,6 +10,7 @@ use crate::terminal_view::{ColsMode, TerminalView};
 
 /// 后端 exec 会话当前固定列数(160 列);未来协议透传 `pty_cols` 时由此唯一入口接管。
 pub const BACKEND_EXEC_PTY_COLS: usize = 160;
+pub const BACKEND_EXEC_PTY_ROWS: usize = 24;
 pub(crate) const EXEC_FONT_MIN: f32 = 9.0;
 pub(crate) const EXEC_FONT_MAX: f32 = 14.0;
 
@@ -76,7 +77,10 @@ impl TerminalPanel {
         if self.view.is_none() {
             self.view = Some(cx.new(|cx| {
                 let mut view = TerminalView::new_readonly("exec-terminal-view", cx.focus_handle());
-                view.set_cols_mode(ColsMode::FixedCols(BACKEND_EXEC_PTY_COLS));
+                view.set_cols_mode(ColsMode::FixedGrid(
+                    BACKEND_EXEC_PTY_COLS,
+                    BACKEND_EXEC_PTY_ROWS,
+                ));
                 view.set_font_size(Some(10.0));
                 view
             }));

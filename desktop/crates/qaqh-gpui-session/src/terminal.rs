@@ -8,13 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{
-    Config, RenderableCursor, Term, TermMode, viewport_to_point,
-};
+use alacritty_terminal::term::{Config, RenderableCursor, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use gpui_kit::{Hsla, Keystroke, rgba};
 use qaqh_gpui_kit::theme::TerminalPalette;
@@ -133,6 +131,7 @@ pub struct TerminalRenderSnapshot {
     pub rows: usize,
     pub display_offset: usize,
     pub history_size: usize,
+    pub extra_history: usize,
     pub cursor: RenderableCursor,
     pub cells: Vec<RenderCell>,
 }
@@ -145,6 +144,7 @@ impl TerminalRenderSnapshot {
             rows: 0,
             display_offset: 0,
             history_size: 0,
+            extra_history: 0,
             cursor: RenderableCursor {
                 shape: alacritty_terminal::vte::ansi::CursorShape::Block,
                 point: Point::default(),
@@ -251,18 +251,50 @@ impl TerminalEmulator {
     }
 
     pub fn viewport_point(&self, col: usize, row: usize) -> Point {
+        self.viewport_point_with_extra(col, row, 0)
+    }
+
+    pub fn viewport_point_with_extra(
+        &self,
+        col: usize,
+        row: usize,
+        extra_history: usize,
+    ) -> Point {
         let col = col.min(self.cols.saturating_sub(1));
-        let row = row.min(self.rows.saturating_sub(1));
-        viewport_to_point(self.display_offset(), Point::new(row, Column(col)))
+        let max_row = self.rows.saturating_add(extra_history).saturating_sub(1);
+        let row = row.min(max_row);
+        let line = row as i32 - (self.display_offset() + extra_history) as i32;
+        Point::new(Line(line), Column(col))
     }
 
     pub fn start_selection(&mut self, ty: SelectionType, col: usize, row: usize, side: Side) {
-        let point = self.viewport_point(col, row);
+        self.start_selection_with_extra(ty, col, row, 0, side);
+    }
+
+    pub fn start_selection_with_extra(
+        &mut self,
+        ty: SelectionType,
+        col: usize,
+        row: usize,
+        extra_history: usize,
+        side: Side,
+    ) {
+        let point = self.viewport_point_with_extra(col, row, extra_history);
         self.term.selection = Some(Selection::new(ty, point, side));
     }
 
     pub fn update_selection(&mut self, col: usize, row: usize, side: Side) {
-        let point = self.viewport_point(col, row);
+        self.update_selection_with_extra(col, row, 0, side);
+    }
+
+    pub fn update_selection_with_extra(
+        &mut self,
+        col: usize,
+        row: usize,
+        extra_history: usize,
+        side: Side,
+    ) {
+        let point = self.viewport_point_with_extra(col, row, extra_history);
         if let Some(selection) = self.term.selection.as_mut() {
             selection.update(point, side);
         }
@@ -295,6 +327,17 @@ impl TerminalEmulator {
         palette: &TerminalPalette,
         out: &mut TerminalRenderSnapshot,
     ) {
+        self.render_snapshot_into_viewport(palette, self.rows, out);
+    }
+
+    /// 抽取可见视口单元；当 `viewport_rows > self.rows`（如高窗口回放固定 24 行 ConPTY）时，
+    /// 保持仿真网格高度不变，只在视口上方回填真实 scrollback 历史行，避免光标定位错位与底部留白。
+    pub fn render_snapshot_into_viewport(
+        &self,
+        palette: &TerminalPalette,
+        viewport_rows: usize,
+        out: &mut TerminalRenderSnapshot,
+    ) {
         let content = self.term.renderable_content();
         let display_offset = content.display_offset;
         let selection = content.selection;
@@ -305,52 +348,103 @@ impl TerminalEmulator {
         let default_bg_overridden = colors[NamedColor::Background].is_some();
         let cursor_row_i32 = cursor.point.line.0;
         let cursor_col = cursor.point.column.0;
+        let history_size = self.history_size();
+        let extra_history = viewport_rows.saturating_sub(self.rows).min(history_size);
 
         out.cells.clear();
-        for indexed in content.display_iter {
-            let viewport_row = indexed.point.line.0 + display_offset as i32;
-            if viewport_row < 0 || viewport_row >= self.rows as i32 {
-                continue;
+        if extra_history == 0 {
+            for indexed in content.display_iter {
+                let viewport_row = indexed.point.line.0 + display_offset as i32;
+                if viewport_row < 0 || viewport_row >= self.rows as i32 {
+                    continue;
+                }
+                let selected = selection.is_some_and(|range| {
+                    range.contains_cell(&indexed, cursor.point, cursor.shape)
+                });
+                let c = indexed.cell.c;
+                let flags = indexed.cell.flags;
+                let col = indexed.point.column.0;
+                if !selected
+                    && c == ' '
+                    && flags.is_empty()
+                    && !default_bg_overridden
+                    && matches!(indexed.cell.bg, Color::Named(NamedColor::Background))
+                    && !(viewport_row == cursor_row_i32 && col == cursor_col)
+                {
+                    continue;
+                }
+                let (fg, bg) = resolve_cell_colors(
+                    indexed.cell.fg,
+                    indexed.cell.bg,
+                    flags,
+                    colors,
+                    palette,
+                    &ansi16,
+                    xterm240,
+                );
+                out.cells.push(RenderCell {
+                    col: col as u16,
+                    row: viewport_row as u16,
+                    c,
+                    flags,
+                    selected,
+                    fg,
+                    bg,
+                });
             }
-            let selected = selection.is_some_and(|range| {
-                range.contains_cell(&indexed, cursor.point, cursor.shape)
-            });
-            let c = indexed.cell.c;
-            let flags = indexed.cell.flags;
-            let col = indexed.point.column.0;
-            if !selected
-                && c == ' '
-                && flags.is_empty()
-                && !default_bg_overridden
-                && matches!(indexed.cell.bg, Color::Named(NamedColor::Background))
-                && !(viewport_row == cursor_row_i32 && col == cursor_col)
-            {
-                continue;
+            out.rows = self.rows;
+        } else {
+            let grid = self.term.grid();
+            let start_line = -(display_offset as i32 + extra_history as i32);
+            let visible_rows = self.rows + extra_history;
+            for vr in 0..visible_rows {
+                let line = Line(start_line + vr as i32);
+                let row = &grid[line];
+                for col in 0..self.cols {
+                    let cell = &row[Column(col)];
+                    let point = Point::new(line, Column(col));
+                    let indexed = alacritty_terminal::grid::Indexed { point, cell };
+                    let selected = selection.is_some_and(|range| {
+                        range.contains_cell(&indexed, cursor.point, cursor.shape)
+                    });
+                    let c = cell.c;
+                    let flags = cell.flags;
+                    if !selected
+                        && c == ' '
+                        && flags.is_empty()
+                        && !default_bg_overridden
+                        && matches!(cell.bg, Color::Named(NamedColor::Background))
+                        && !(line.0 == cursor_row_i32 && col == cursor_col)
+                    {
+                        continue;
+                    }
+                    let (fg, bg) = resolve_cell_colors(
+                        cell.fg,
+                        cell.bg,
+                        flags,
+                        colors,
+                        palette,
+                        &ansi16,
+                        xterm240,
+                    );
+                    out.cells.push(RenderCell {
+                        col: col as u16,
+                        row: vr as u16,
+                        c,
+                        flags,
+                        selected,
+                        fg,
+                        bg,
+                    });
+                }
             }
-            let (fg, bg) = resolve_cell_colors(
-                indexed.cell.fg,
-                indexed.cell.bg,
-                flags,
-                colors,
-                palette,
-                &ansi16,
-                xterm240,
-            );
-            out.cells.push(RenderCell {
-                col: col as u16,
-                row: viewport_row as u16,
-                c,
-                flags,
-                selected,
-                fg,
-                bg,
-            });
+            out.rows = visible_rows;
         }
 
         out.cols = self.cols;
-        out.rows = self.rows;
         out.display_offset = display_offset;
-        out.history_size = self.history_size();
+        out.history_size = history_size;
+        out.extra_history = extra_history;
         out.cursor = cursor;
     }
 
@@ -780,6 +874,67 @@ mod tests {
         assert_eq!(
             encode_paste("ls\r\npwd", TermMode::BRACKETED_PASTE),
             b"\x1b[200~ls\rpwd\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
+    fn conpty_24_row_insert_line_frames_misorder_when_resized_to_62_rows() {
+        let mut stream = Vec::new();
+        for i in 1..=23 {
+            stream.extend_from_slice(format!("header-{i}\r\n").as_bytes());
+        }
+        stream.extend_from_slice(b"\x1b[24;1H\x1b[2LDownloaded-304\r\nBuilding 304/626");
+        stream.extend_from_slice(b"\x1b[24;1H\x1b[2LCompiling-478\r\nBuilding 478/626");
+        stream.extend_from_slice(b"\x1b[24;1H\x1b[2LCompiling-620\r\nBuilding 620/626");
+
+        let palette = test_palette();
+        let row_text = |snap: &TerminalRenderSnapshot, row: u16| -> String {
+            let mut line = String::new();
+            for cell in snap.cells.iter().filter(|c| c.row == row) {
+                line.push(cell.c);
+            }
+            line
+        };
+
+        let mut wrong = TerminalEmulator::new(160, 62, SCROLLBACK_HISTORY_READONLY);
+        wrong.feed(&stream);
+        let wrong_snap = wrong.render_snapshot(&palette);
+        let find_row = |snap: &TerminalRenderSnapshot, needle: &str| {
+            (0..snap.rows as u16).find(|&r| row_text(snap, r).contains(needle))
+        };
+        let r620_wrong = find_row(&wrong_snap, "620/626").expect("620");
+        let r478_wrong = find_row(&wrong_snap, "478/626").expect("478");
+        let r304_wrong = find_row(&wrong_snap, "304/626").expect("304");
+        assert!(
+            r620_wrong < r478_wrong && r478_wrong < r304_wrong,
+            "62-row mismatch reproduces exact screenshot inversion: 620@{r620_wrong}, 478@{r478_wrong}, 304@{r304_wrong}"
+        );
+
+        let mut fixed = TerminalEmulator::new(160, 24, SCROLLBACK_HISTORY_READONLY);
+        fixed.feed(&stream);
+        let mut fixed_snap = TerminalRenderSnapshot::with_cells(Vec::new());
+        fixed.render_snapshot_into_viewport(&palette, 62, &mut fixed_snap);
+        assert!(
+            find_row(&fixed_snap, "620/626").is_some(),
+            "24-row grid keeps latest 620/626 frame on screen"
+        );
+        assert!(
+            find_row(&fixed_snap, "478/626").is_none()
+                && find_row(&fixed_snap, "304/626").is_none(),
+            "24-row grid must not wedge older ConPTY frames below row 24"
+        );
+        assert!(
+            fixed_snap.extra_history > 0 && find_row(&fixed_snap, "header-1").is_some(),
+            "tall viewport fills extra rows above active screen with real scrollback"
+        );
+        assert_eq!(fixed_snap.rows, 24 + fixed_snap.extra_history);
+        let r_h1 = find_row(&fixed_snap, "header-1").expect("header-1 in scrollback");
+        let r_620 = find_row(&fixed_snap, "620/626").expect("620/626 at bottom");
+        assert!(r_h1 < r_620, "scrollback header-1 ({r_h1}) must precede 620/626 ({r_620})");
+        assert_eq!(
+            fixed.viewport_point_with_extra(0, 0, fixed_snap.extra_history),
+            Point::new(Line(-(fixed_snap.extra_history as i32)), Column(0)),
+            "selection hit-testing maps top scrollback row accurately"
         );
     }
 }

@@ -35,10 +35,7 @@ use crate::terminal::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ColsMode {
-    AutoFit,
-    FixedCols(usize),
-}
+pub enum ColsMode { AutoFit, FixedCols(usize), FixedGrid(usize, usize) }
 
 fn mono_font(weight: FontWeight, style: FontStyle) -> Font {
     Font {
@@ -82,24 +79,14 @@ struct TerminalMetrics {
     line_height: f32,
     cols: usize,
     rows: usize,
+    extra_history: usize,
     cursor_col: usize,
     cursor_row: usize,
 }
 
 impl Default for TerminalMetrics {
     fn default() -> Self {
-        Self {
-            origin_x: 0.0,
-            origin_y: 0.0,
-            viewport_width: 640.0,
-            scroll_x_px: 0.0,
-            cell_width: 8.0,
-            line_height: 18.0,
-            cols: DEFAULT_COLS,
-            rows: DEFAULT_ROWS,
-            cursor_col: 0,
-            cursor_row: 0,
-        }
+        Self { origin_x: 0.0, origin_y: 0.0, viewport_width: 640.0, scroll_x_px: 0.0, cell_width: 8.0, line_height: 18.0, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, extra_history: 0, cursor_col: 0, cursor_row: 0 }
     }
 }
 
@@ -172,13 +159,12 @@ impl TerminalView {
     }
 
     pub fn set_cols_mode(&mut self, mode: ColsMode) {
-        if self.cols_mode == mode {
-            return;
-        }
+        if self.cols_mode == mode { return; }
         self.cols_mode = mode;
-        if let ColsMode::FixedCols(cols) = mode {
-            let rows = self.emulator.size().1 as usize;
-            self.emulator.resize(cols, rows);
+        match mode {
+            ColsMode::FixedCols(cols) => { let rows = self.emulator.size().1 as usize; self.emulator.resize(cols, rows); }
+            ColsMode::FixedGrid(cols, rows) => { self.emulator.resize(cols, rows); }
+            ColsMode::AutoFit => {}
         }
     }
 
@@ -445,7 +431,7 @@ impl Render for TerminalView {
                         _ if event.modifiers.alt => SelectionType::Block,
                         _ => SelectionType::Simple,
                     };
-                    this.emulator.start_selection(ty, col, row, side);
+                    this.emulator.start_selection_with_extra(ty, col, row, this.metrics.get().extra_history, side);
                     this.selecting = true;
                     cx.stop_propagation();
                     cx.notify();
@@ -456,7 +442,7 @@ impl Render for TerminalView {
                     return;
                 }
                 let (col, row, side) = this.point_to_cell(event.position);
-                this.emulator.update_selection(col, row, side);
+                this.emulator.update_selection_with_extra(col, row, this.metrics.get().extra_history, side);
                 cx.notify();
             }))
             .on_mouse_up(
@@ -700,45 +686,26 @@ impl Element for TerminalCanvasElement {
             self.view.update(cx, |view, cx| {
                 view.measured_cw = Some((font_size_bits, cw));
                 let rows = ((f32::from(bounds.size.height) / lh).floor() as usize).clamp(4, 200);
-                let can_resize = bounds.size.height >= px(48.0)
-                    && (matches!(view.cols_mode, ColsMode::FixedCols(_))
-                        || bounds.size.width >= px(120.0));
+                let can_resize = bounds.size.height >= px(48.0) && (!matches!(view.cols_mode, ColsMode::AutoFit) || bounds.size.width >= px(120.0));
                 if can_resize {
-                    let cols = match view.cols_mode {
-                        ColsMode::AutoFit => {
-                            ((f32::from(bounds.size.width) / cw).floor() as usize).clamp(20, 500)
-                        }
-                        ColsMode::FixedCols(fixed) => fixed.clamp(20, 500),
+                    let (target_cols, target_rows) = match view.cols_mode {
+                        ColsMode::AutoFit => (((f32::from(bounds.size.width) / cw).floor() as usize).clamp(20, 500), rows),
+                        ColsMode::FixedCols(fixed) => (fixed.clamp(20, 500), rows),
+                        ColsMode::FixedGrid(fixed_c, fixed_r) => (fixed_c.clamp(20, 500), fixed_r.clamp(4, 200)),
                     };
-                    if view.emulator.resize(cols, rows)
-                        && let Some(on_resize) = view.on_resize.clone()
-                    {
-                        cx.defer(move |cx| on_resize(cols as u16, rows as u16, cx));
+                    if view.emulator.resize(target_cols, target_rows) && let Some(on_resize) = view.on_resize.clone() {
+                        cx.defer(move |cx| on_resize(target_cols as u16, target_rows as u16, cx));
                     }
                 }
-                let mut snapshot =
-                    crate::terminal::TerminalRenderSnapshot::with_cells(std::mem::take(&mut view.snapshot_cells));
-                view.emulator.render_snapshot_into(&term, &mut snapshot);
+                let mut snapshot = crate::terminal::TerminalRenderSnapshot::with_cells(std::mem::take(&mut view.snapshot_cells));
+                view.emulator.render_snapshot_into_viewport(&term, rows, &mut snapshot);
                 let content_w = snapshot.cols as f32 * cw;
                 let max_scroll_x = (content_w - viewport_w).max(0.0);
                 view.scroll_x_px = view.scroll_x_px.clamp(0.0, max_scroll_x);
                 let scroll_x_px = view.scroll_x_px;
-                let cursor_col =
-                    (snapshot.cursor.point.column.0).min(snapshot.cols.saturating_sub(1));
-                let cursor_row = (snapshot.cursor.point.line.0.max(0) as usize)
-                    .min(snapshot.rows.saturating_sub(1));
-                view.metrics.set(TerminalMetrics {
-                    origin_x: ox,
-                    origin_y: oy,
-                    viewport_width: viewport_w,
-                    scroll_x_px,
-                    cell_width: cw,
-                    line_height: lh,
-                    cols: snapshot.cols,
-                    rows: snapshot.rows,
-                    cursor_col,
-                    cursor_row,
-                });
+                let cursor_col = (snapshot.cursor.point.column.0).min(snapshot.cols.saturating_sub(1));
+                let cursor_row = (snapshot.cursor.point.line.0.max(0) as usize).min(snapshot.rows.saturating_sub(1));
+                view.metrics.set(TerminalMetrics { origin_x: ox, origin_y: oy, viewport_width: viewport_w, scroll_x_px, cell_width: cw, line_height: lh, cols: snapshot.cols, rows: snapshot.rows, extra_history: snapshot.extra_history, cursor_col, cursor_row });
                 (
                     snapshot,
                     view.marked_text.clone(),
@@ -909,16 +876,12 @@ impl Element for TerminalCanvasElement {
         }
 
         // 5. 右侧轻量回滚滑块(存在 scrollback 时才绘)。
-        let scrollbar_quad = if snapshot.history_size > 0 && snapshot.rows > 0 {
-            let total = (snapshot.history_size + snapshot.rows) as f32;
+        let scrollbar_quad = if snapshot.history_size > snapshot.extra_history && snapshot.rows > 0 {
+            let max_offset = snapshot.history_size.saturating_sub(snapshot.extra_history) as f32;
+            let total = max_offset + snapshot.rows as f32;
             let track_h = f32::from(bounds.size.height);
             let thumb_h = ((snapshot.rows as f32 / total) * track_h).clamp(18.0, track_h);
-            let max_offset = snapshot.history_size as f32;
-            let progress = if max_offset > 0.0 {
-                1.0 - (snapshot.display_offset as f32 / max_offset).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
+            let progress = if max_offset > 0.0 { 1.0 - (snapshot.display_offset as f32 / max_offset).clamp(0.0, 1.0) } else { 1.0 };
             let thumb_y = oy + (track_h - thumb_h) * progress;
             let thumb_alpha = if snapshot.display_offset > 0 { 0.48 } else { 0.16 };
             Some(fill(

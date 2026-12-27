@@ -35,15 +35,13 @@ use qaqh_protocol::{ExecOutcomeView, ExecSessionSnapshot, ExecSessionStateView};
 
 use crate::store::SessionStore;
 use crate::terminal_panel_state::{EXEC_FONT_MAX, EXEC_FONT_MIN, PanelMode};
-pub use crate::terminal_panel_state::{ActiveTerminal, BACKEND_EXEC_PTY_COLS, TerminalPanel};
+pub use crate::terminal_panel_state::{ActiveTerminal, BACKEND_EXEC_PTY_COLS, BACKEND_EXEC_PTY_ROWS, TerminalPanel};
 use crate::terminal_view::ColsMode;
 
 /// 终态同步标记:终态权威 output 只 rehydrate 一次,此后屏面静态。
 const FINAL_END: u64 = u64::MAX;
 
-fn backend_cols_for(_session: Option<&ExecSessionSnapshot>) -> usize {
-    BACKEND_EXEC_PTY_COLS
-}
+fn backend_cols_for(_session: Option<&ExecSessionSnapshot>) -> usize { BACKEND_EXEC_PTY_COLS }
 
 fn state_code(state: &ExecSessionStateView) -> u8 {
     match state {
@@ -225,7 +223,9 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
         .typography
         .exec_font_size
         .clamp(EXEC_FONT_MIN, EXEC_FONT_MAX);
-    let cols_mode = if session.tty || !store.terminal_panel.expanded {
+    let cols_mode = if session.tty {
+        ColsMode::FixedGrid(backend_cols_for(Some(session)), BACKEND_EXEC_PTY_ROWS)
+    } else if !store.terminal_panel.expanded {
         ColsMode::FixedCols(backend_cols_for(Some(session)))
     } else {
         ColsMode::AutoFit
