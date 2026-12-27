@@ -138,9 +138,10 @@ def build_notes(tag: str, repo: str, prev_tag: str | None) -> str:
     parts.append(
         "<details>\n"
         "<summary>📦 安装包与校验说明</summary>\n\n"
-        f"QAQHarness {tag} 发布产物（当前含 Windows / Linux；macOS 暂因 GitHub hosted arm64 runner 容量不足跳过）：\n\n"
+        f"QAQHarness {tag} 发布产物（Windows / Linux / macOS）：\n\n"
         "- **Windows**：`qaqh-gpui-*-setup.exe` — NSIS 安装包，含 `qaqh` / `qaqh-sandbox-exec` / `qaqh-gpui` / `qaqh-tui` / `qaqh-pet` 五个原生二进制\n"
         "- **Linux**：`qaqharness-*-*.tar.gz` — 含 `qaqh` / `qaqh-sandbox-exec` / `qaqh-gpui` / `qaqh-tui` 四个原生二进制与安装/卸载脚本\n"
+        "- **macOS** (arm64)：`qaqharness-*-macos-arm64.tar.gz` — 含 `qaqh` / `qaqh-sandbox-exec` / `qaqh-gpui` / `qaqh-tui` 四个原生二进制与安装/卸载脚本\n"
         "- **签名公钥（如启用 CI 签名）**：`qaqh-codesign-public.cer` — 仅用于可选的签名来源核验，**安装包不会自动将其写入系统根证书库**\n"
         "- 每个产物附同名 `.sha256` 校验文件\n\n"
         "产物均来自根目录 `package/`，与本地 `just release` 完全同口径。\n"

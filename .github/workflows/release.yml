@@ -86,20 +86,8 @@ jobs:
             component: tui
             workspace: tui
             bin_path: tui/target/release/qaqh-tui
-          # 2026-12-22: 临时摘出 macos-latest 避免 GitHub hosted macOS arm64 容量不足
-          # 阻塞已通过的 Windows / Linux 发版；后续恢复时建议合并为单 runner 顺序编译或拆至独立 workflow。
-          # - os: macos-latest
-          #   component: core
-          #   workspace: core
-          #   bin_path: core/target/release/qaqh
-          # - os: macos-latest
-          #   component: desktop
-          #   workspace: desktop
-          #   bin_path: desktop/target/release/qaqh-gpui
-          # - os: macos-latest
-          #   component: tui
-          #   workspace: tui
-          #   bin_path: tui/target/release/qaqh-tui
+          # macOS 不进这张并行矩阵：hosted arm64 容量不够同时开 3 台。
+          # 见下方 build-macos（同一台 runner 顺序编 core / desktop / tui）。
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
@@ -125,17 +113,62 @@ jobs:
           path: ${{ matrix.bin_path }}
           if-no-files-found: error
 
+  # macOS：一台 hosted arm64 runner 顺序编译，避免三组件并行占满容量。
+  # 产物名与 build-bins 对齐，package 矩阵按 os 下载。
+  build-macos:
+    needs: verify-version
+    name: build (macos-latest / sequential)
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            desktop
+            tui
+      - uses: extractions/setup-just@v4
+
+      - name: Build core, desktop, tui (release, sequential)
+        run: |
+          python3 scripts/ci-build-progress.py just build-core release
+          python3 scripts/ci-build-progress.py just build-desktop release
+          python3 scripts/ci-build-progress.py just build-tui release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-macos-latest-core
+          path: |
+            core/target/release/qaqh
+            core/target/release/qaqh-sandbox-exec
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-macos-latest-desktop
+          path: desktop/target/release/qaqh-gpui
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-macos-latest-tui
+          path: tui/target/release/qaqh-tui
+          if-no-files-found: error
+
   # 阶段 2（Fan-in）：拉取各平台并行编译好的二进制，统一签名并打包到 package/。
   # 签名 Secrets 仅在 Windows package job 中使用，不暴露给并行编译 job。
   package:
     name: package (${{ matrix.os }})
-    needs: build-bins
+    needs: [build-bins, build-macos]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # 2026-12-22: macOS 暂因 hosted arm64 runner 容量不足跳过，待恢复后加回 `macos-latest`。
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
       - uses: extractions/setup-just@v4
