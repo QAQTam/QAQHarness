@@ -9,7 +9,7 @@ use std::time::Instant;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, DragMoveEvent, Entity,
-    FollowMode, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     div, list, px, relative,
 };
@@ -3141,25 +3141,9 @@ impl Render for SessionStore {
         }
         crate::a2ui::host::sync_surfaces(self, window, cx);
 
+        let follow = self.overlay.read(cx).is_following_tail(settings.behavior.stream_follow);
+        crate::timeline_scroll::sync_timeline_list(&self.timeline_list, display_items.len(), follow);
         let list_state = self.timeline_list.clone();
-        let target_count = display_items.len() + 1;
-        let current_count = list_state.item_count();
-        if current_count != target_count {
-            let old_history = current_count.saturating_sub(1);
-            let new_history = display_items.len();
-            let start = old_history.min(new_history);
-            list_state.splice(start..old_history, new_history - start);
-        }
-
-        let follow = settings.behavior.stream_follow;
-        if self.timeline_follow_setting != Some(follow) {
-            list_state.set_follow_mode(if follow {
-                FollowMode::Tail
-            } else {
-                FollowMode::Normal
-            });
-            self.timeline_follow_setting = Some(follow);
-        }
 
         // 仅在非运行态挂载底部「复制此条回复」图标按钮，避免执行中途在过程旁白下误显。
         let last_assistant = (!self.is_running()).then(|| {
@@ -3203,7 +3187,10 @@ impl Render for SessionStore {
         let items_for_list = display_items.clone();
         let completed_key_for_list = completed_todo_trace_key.clone();
         let timeline_list_el = list(list_state, move |index, window, cx| {
-            let row = div().w_full().when(index == 0, |row| row.pt_4());
+            let row = crate::timeline_scroll::bind_wheel(
+                entity.clone(),
+                div().w_full().when(index == 0, |row| row.pt_4()),
+            );
             let gap = px((10.0 + ty.density_shift).max(4.));
             let top_banner = (index == 0)
                 .then(|| timeline_top_banners(entity.read(cx), &entity, &t, &ty))
@@ -3469,11 +3456,13 @@ impl Render for SessionStore {
                     .into_any_element()
             });
 
-            div()
-                .w_full()
-                .when(index == 0, |row| row.pt_4())
-                .pb_6()
-                .flex()
+            crate::timeline_scroll::bind_wheel(
+                entity.clone(),
+                div()
+                    .w_full()
+                    .when(index == 0, |row| row.pt_4())
+                    .pb(gap)
+                    .flex()
                 .flex_col()
                 .gap(gap)
                 .children(top_banner)
@@ -3507,8 +3496,9 @@ impl Render for SessionStore {
                                 .unwrap_or("未命名"),
                         )));
                     prose_rail(&ty).child(row).into_any_element()
-                }))
-                .into_any_element()
+                })),
+            )
+            .into_any_element()
         })
         .flex_1()
         .min_h_0()

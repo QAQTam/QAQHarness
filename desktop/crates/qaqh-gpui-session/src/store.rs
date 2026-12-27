@@ -327,7 +327,6 @@ pub struct SessionStore {
     pub dock: Entity<crate::composer_dock::ComposerDock>,
     pub(crate) timeline_items: Arc<Vec<crate::timeline::TimelineItem>>,
     pub(crate) timeline_cache: Option<crate::timeline_cache::TimelineProjectionCache>,
-    pub timeline_follow_setting: Option<bool>,
     pub settings: Option<SessionSummary>,
     pub settings_pending: bool,
     pub telemetry_state: crate::telemetry::TelemetryState,
@@ -418,7 +417,7 @@ impl SessionStore {
         });
         let timeline_list = ListState::new(1, ListAlignment::Top, px(200.));
         // 滚动帧只把「是否远离底部」这一布尔延迟推给覆盖层;布尔不翻转则零重绘。
-        crate::timeline_overlay::bind_scroll_handler(&timeline_list, &overlay);
+        crate::timeline_scroll::bind_scroll_handler(&timeline_list, &overlay);
         Self {
             backend: qaqh_protocol::MemberBackend::NativeSession,
             acp_options: None,
@@ -500,7 +499,6 @@ provider_retry: None,
             dock,
             timeline_items: Arc::new(Vec::new()), timeline_cache: None,
             terminal_panel: crate::terminal_panel::TerminalPanel::new(cx),
-            timeline_follow_setting: None,
             settings: None,
             settings_pending: false,
             telemetry_state: crate::telemetry::TelemetryState::default(),

@@ -55,6 +55,9 @@ pub(crate) fn composer_send(
         return Some("草稿未能保存，消息尚未发送");
     }
     store.retry_message();
+    store
+        .overlay
+        .update(cx, |overlay, cx| overlay.resume_tail(cx));
     None
 }
 

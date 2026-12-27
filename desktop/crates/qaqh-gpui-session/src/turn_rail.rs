@@ -236,7 +236,9 @@ impl TurnRail {
             return;
         };
         store.update(cx, |store, cx| {
-            store.timeline_list.pause_following_tail();
+            store
+                .overlay
+                .update(cx, |overlay, cx| overlay.pause_for_navigation(cx));
             store.timeline_list.scroll_to(ListOffset {
                 item_ix: display_index,
                 offset_in_item: px(0.),

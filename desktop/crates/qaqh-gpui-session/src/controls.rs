@@ -127,6 +127,9 @@ pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gp
                             store.expanded_traces.insert(key.clone());
                             cx.notify();
                         }
+                        store
+                            .overlay
+                            .update(cx, |overlay, cx| overlay.pause_for_navigation(cx));
                         store.timeline_list.scroll_to_reveal_item(target_index)
                     }))
             }))
