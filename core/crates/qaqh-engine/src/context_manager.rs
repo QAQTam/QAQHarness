@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 
 use qaqh_protocol::ContentRef;
-use qaqh_protocol::{BlockKind, ImageRefView, SessionSnapshot};
-use qaqh_llm::{ContentPart, Message};
+use qaqh_protocol::{BlockKind, BlockView, ImageRefView};
+use qaqh_session::db::context_entries::{ActiveContext, ContentRefLink};
+use qaqh_tool_core::model::{ContentPart, Message, Role};
 
 use crate::handoff;
 use crate::provider_job::ProviderRequestSpec;
-use qaqh_llm::Role;
 
 pub(crate) const WIDGET_STATE_NAME: &str = "qaqh_widget_state";
 
@@ -92,16 +92,14 @@ pub(crate) fn hook_context_messages(contexts: &[String]) -> Vec<Message> {
 pub(crate) const MAX_ATTACHMENT_CONTEXT_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_TURN_ATTACHMENTS_CONTEXT_BYTES: usize = 256 * 1024;
 
-pub(crate) fn collect_attachment_blob_hashes(snapshot: &SessionSnapshot) -> Vec<String> {
+pub(crate) fn collect_block_attachment_blob_hashes(block: &BlockView) -> Vec<String> {
+    if block.kind != BlockKind::User {
+        return Vec::new();
+    }
     let mut hashes = Vec::new();
-    for block in &snapshot.tail_blocks {
-        if block.kind != BlockKind::User {
-            continue;
-        }
-        for attachment in &block.attachments {
-            if let ContentRef::Blob { hash, .. } = attachment {
-                hashes.push(hash.to_hex());
-            }
+    for attachment in &block.attachments {
+        if let ContentRef::Blob { hash, .. } = attachment {
+            hashes.push(hash.to_hex());
         }
     }
     hashes
@@ -129,226 +127,156 @@ fn format_attachment_block(source: &str, text: &str, remaining_budget: usize) ->
     (formatted, slice.len())
 }
 
-#[cfg(test)]
-pub(crate) fn assemble_messages_with_opaque(
+pub(crate) fn user_message_from_block(
     session_id: &str,
-    snapshot: &SessionSnapshot,
-    opaque_by_block: &HashMap<String, Vec<serde_json::Value>>,
-) -> Vec<Message> {
-    assemble_messages_with_resources(session_id, snapshot, opaque_by_block, &HashMap::new())
+    block: &BlockView,
+    attachment_texts: &HashMap<String, String>,
+) -> (Message, Vec<ContentRefLink>) {
+    let text = match &block.content {
+        ContentRef::Inline { text } => text.as_str(),
+        other => {
+            log::error!(
+                "[loop] {} input block {} is not inline text ({other:?}); skip body (fail-closed)",
+                session_id,
+                block.block_id
+            );
+            ""
+        }
+    };
+    let mut parts = Vec::new();
+    let mut refs = Vec::new();
+    if !text.is_empty() {
+        parts.push(ContentPart::Text {
+            text: text.to_string(),
+            provider_state: None,
+        });
+    }
+    for image in &block.images {
+        let hex = image.hash.to_hex();
+        refs.push(ContentRefLink::general(hex.clone()));
+        parts.push(ContentPart::ImageRef {
+            sha256: hex,
+            mime_type: image.mime_type.clone(),
+            bytes_len: image.len as usize,
+        });
+    }
+    let mut remaining_attachment_budget = MAX_TURN_ATTACHMENTS_CONTEXT_BYTES;
+    for attachment in &block.attachments {
+        if remaining_attachment_budget == 0 {
+            parts.push(ContentPart::Text {
+                text: "<attachment truncated=\"true\">attachment budget exhausted</attachment>"
+                    .to_string(),
+                provider_state: None,
+            });
+            break;
+        }
+        match attachment {
+            ContentRef::Inline { text } => {
+                let (formatted, consumed) =
+                    format_attachment_block("inline", text, remaining_attachment_budget);
+                remaining_attachment_budget = remaining_attachment_budget.saturating_sub(consumed);
+                parts.push(ContentPart::Text {
+                    text: formatted,
+                    provider_state: None,
+                });
+            }
+            ContentRef::Windowed {
+                preview,
+                total_bytes,
+                ..
+            } => {
+                let source = format!("windowed:{total_bytes}B");
+                let (formatted, consumed) =
+                    format_attachment_block(&source, preview, remaining_attachment_budget);
+                remaining_attachment_budget = remaining_attachment_budget.saturating_sub(consumed);
+                parts.push(ContentPart::Text {
+                    text: formatted,
+                    provider_state: None,
+                });
+            }
+            ContentRef::Blob { hash, .. } => {
+                let hex = hash.to_hex();
+                if let Some(text) = attachment_texts.get(&hex) {
+                    refs.push(ContentRefLink::general(hex.clone()));
+                    let source = format!("blob:{}", &hex[..hex.len().min(12)]);
+                    let (formatted, consumed) =
+                        format_attachment_block(&source, text, remaining_attachment_budget);
+                    remaining_attachment_budget =
+                        remaining_attachment_budget.saturating_sub(consumed);
+                    parts.push(ContentPart::Text {
+                        text: formatted,
+                        provider_state: None,
+                    });
+                } else {
+                    log::error!(
+                        "[loop] {} input attachment {} reload failed (fail-closed skip)",
+                        session_id,
+                        hex
+                    );
+                }
+            }
+        }
+    }
+    let _name = is_widget_state(text).then(|| WIDGET_STATE_NAME.to_string());
+    (
+        Message {
+            msg_id: None,
+            role: Role::User,
+            name: None,
+            parts,
+        },
+        refs,
+    )
 }
 
-pub(crate) fn assemble_messages_with_resources(
-    session_id: &str,
-    snapshot: &SessionSnapshot,
-    opaque_by_block: &HashMap<String, Vec<serde_json::Value>>,
-    attachment_texts: &HashMap<String, String>,
-) -> Vec<Message> {
-
+pub(crate) fn hydrate_context_messages(session_id: &str, active: ActiveContext) -> Vec<Message> {
     qaqh_tool_fs::read_image::reset_images(session_id);
-    let tools_by_id: HashMap<String, &qaqh_protocol::ToolCallView> = snapshot
-        .tool_calls
-        .iter()
-        .map(|tool| (tool.tool_call_id.as_str().to_string(), tool))
-        .collect();
-    let mut messages: Vec<Message> = Vec::new();
-    let mut group: Option<Message> = None;
-    for block in &snapshot.tail_blocks {
-        match block.kind {
-            BlockKind::User => {
-                flush_assistant(&mut messages, group.take());
-                let ContentRef::Inline { text } = &block.content else {
-                    log::error!(
-                        "[loop] {} input block {} is not inline text; skip (fail-closed)",
-                        session_id,
-                        block.block_id
-                    );
-                    continue;
-                };
-                let mut content_blocks = Vec::new();
-                if !text.is_empty() {
-                    content_blocks.push(ContentPart::Text { text: text.clone(), provider_state: None });
-                }
-                for image in &block.images {
-                    match qaqh_config_schema::image_store::load_image_b64(
-                        &image.hash.to_hex(),
-                        &image.mime_type,
-                    ) {
+    let mut messages = Vec::with_capacity(
+        active.messages.len() + usize::from(active.compaction.is_some()),
+    );
+    if let Some((_, compaction)) = active.compaction {
+        messages.push(Message::system(format!(
+            "[Compacted prior context summary]\n{}",
+            compaction.summary
+        )));
+    }
+    for mut message in active.messages {
+        if message.role == Role::User {
+            let mut hydrated = Vec::with_capacity(message.parts.len());
+            for part in message.parts {
+                match part {
+                    ContentPart::ImageRef {
+                        sha256,
+                        mime_type,
+                        bytes_len: _,
+                    } => match qaqh_config_schema::image_store::load_image_b64(&sha256, &mime_type) {
                         Ok(data) => {
                             qaqh_tool_fs::read_image::register_image_ref(
                                 session_id,
-                                &image.mime_type,
-                                &image.hash.to_hex(),
+                                &mime_type,
+                                &sha256,
                             );
-                            content_blocks.push(ContentPart::Image {
-                                mime_type: image.mime_type.clone(),
-                                data,
-                            });
+                            hydrated.push(ContentPart::Image { mime_type, data });
                         }
                         Err(error) => {
                             log::error!(
                                 "[loop] {} input image {} reload failed: {error} (fail-closed skip)",
                                 session_id,
-                                image.hash
+                                sha256
                             );
                         }
-                    }
-                }
-                let mut remaining_attachment_budget = MAX_TURN_ATTACHMENTS_CONTEXT_BYTES;
-                for attachment in &block.attachments {
-                    if remaining_attachment_budget == 0 {
-                        content_blocks.push(ContentPart::Text {
-                            text: "<attachment truncated=\"true\">attachment budget exhausted</attachment>"
-                                .to_string(),
-                            provider_state: None,
-                        });
-                        break;
-                    }
-                    match attachment {
-                        ContentRef::Inline { text } => {
-                            let (formatted, consumed) = format_attachment_block(
-                                "inline",
-                                text,
-                                remaining_attachment_budget,
-                            );
-                            remaining_attachment_budget =
-                                remaining_attachment_budget.saturating_sub(consumed);
-                            content_blocks.push(ContentPart::Text {
-                                text: formatted,
-                                provider_state: None,
-                            });
-                        }
-                        ContentRef::Windowed {
-                            preview,
-                            total_bytes,
-                            ..
-                        } => {
-                            let source = format!("windowed:{total_bytes}B");
-                            let (formatted, consumed) = format_attachment_block(
-                                &source,
-                                preview,
-                                remaining_attachment_budget,
-                            );
-                            remaining_attachment_budget =
-                                remaining_attachment_budget.saturating_sub(consumed);
-                            content_blocks.push(ContentPart::Text {
-                                text: formatted,
-                                provider_state: None,
-                            });
-                        }
-                        ContentRef::Blob { hash, .. } => {
-                            let hex = hash.to_hex();
-                            if let Some(text) = attachment_texts.get(&hex) {
-                                let source = format!("blob:{}", &hex[..hex.len().min(12)]);
-                                let (formatted, consumed) = format_attachment_block(
-                                    &source,
-                                    text,
-                                    remaining_attachment_budget,
-                                );
-                                remaining_attachment_budget =
-                                    remaining_attachment_budget.saturating_sub(consumed);
-                                content_blocks.push(ContentPart::Text {
-                                    text: formatted,
-                                    provider_state: None,
-                                });
-                            } else {
-                                log::error!(
-                                    "[loop] {} input attachment {} reload failed (fail-closed skip)",
-                                    session_id,
-                                    hex
-                                );
-                            }
-                        }
-                    }
-                }
-                if !content_blocks.is_empty() {
-
-                    let _name = is_widget_state(text).then(|| WIDGET_STATE_NAME.to_string());
-                    messages.push(Message {
-                        msg_id: None,
-                        role: Role::User,
-                        name: None,
-    parts: content_blocks,
-});
+                    },
+                    other => hydrated.push(other),
                 }
             }
-            BlockKind::Answer | BlockKind::Reasoning | BlockKind::ToolCall => {
-                let message = group.get_or_insert_with(crate::session_persist::empty_assistant);
-                if let Some(items) = opaque_by_block.get(block.block_id.as_str()) {
-                    for item in items {
-                        message.parts.push(ContentPart::ServerItem(qaqh_llm::ServerItem::responses(item.clone())));
-                    }
-                }
-                if let ContentRef::Inline { text } = &block.content
-                    && !text.is_empty()
-                {
-                    match block.kind {
-                        BlockKind::Reasoning => {
-                            message.parts.push(ContentPart::reasoning_with_kind(text.clone(), None));
-                        }
-
-                        _ => message.parts.push(ContentPart::Text { text: text.clone(), provider_state: None }),
-                    }
-                }
-                if let Some(call_id) = &block.tool_call_id {
-
-                    let (name, args) = tools_by_id
-                        .get(call_id.as_str())
-                        .map(|tool| (tool.tool_name.clone(), tool.args.clone()))
-                        .unwrap_or_default();
-                    let input = match args {
-                        Some(ContentRef::Inline { text }) => serde_json::from_str(&text)
-                            .unwrap_or(serde_json::Value::Null),
-                        Some(_) => {
-                            log::error!(
-                                "[loop] {} tool call {} args are not inline; model sees null input (fail-closed)",
-                                session_id,
-                                call_id
-                            );
-                            serde_json::Value::Null
-                        }
-                        None => serde_json::Value::Null,
-                    };
-                    message.parts.push(ContentPart::tool_use(call_id.as_str(), name, input));
-                }
-            }
-            BlockKind::ToolResult => {
-                flush_assistant(&mut messages, group.take());
-                let Some(call_id) = &block.tool_call_id else {
-                    log::error!(
-                        "[loop] {} tool result block {} has no call id; skip (fail-closed)",
-                        session_id,
-                        block.block_id
-                    );
-                    continue;
-                };
-
-                let ok = tools_by_id
-                    .get(call_id.as_str())
-                    .map(|tool| matches!(tool.status, qaqh_protocol::ToolCallStatus::Succeeded))
-                    .unwrap_or(false);
-                let text = match &block.content {
-                    ContentRef::Inline { text } => text.clone(),
-                    other => {
-                        log::error!(
-                            "[loop] {} tool result for {call_id} is {other:?}; model sees empty output (fail-closed)",
-                            session_id
-                        );
-                        String::new()
-                    }
-                };
-
-                messages.push(tool_result_message(call_id.as_str(), &text, ok, &block.images));
-            }
-
-            BlockKind::System => {
-                flush_assistant(&mut messages, group.take());
-            }
+            message.parts = hydrated;
+        }
+        if !message.parts.is_empty() {
+            messages.push(message);
         }
     }
-    flush_assistant(&mut messages, group.take());
     messages
-                    }
+}
 
 pub(crate) fn assistant_text(message: &Message) -> String {
     message
@@ -360,14 +288,6 @@ pub(crate) fn assistant_text(message: &Message) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-pub(crate) fn flush_assistant(messages: &mut Vec<Message>, group: Option<Message>) {
-    if let Some(message) = group
-        && !message.parts.is_empty()
-    {
-        messages.push(message);
-    }
 }
 
 pub(crate) fn fold_tool_results(messages: &mut [Message]) -> usize {
@@ -415,11 +335,6 @@ pub(crate) fn tool_result_message(
     }
 
 #[cfg(test)]
-pub(crate) fn assemble_messages(session_id: &str, snapshot: &SessionSnapshot) -> Vec<Message> {
-    assemble_messages_with_opaque(session_id, snapshot, &HashMap::new())
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::turn_engine::input::ContextPressure;
@@ -446,68 +361,42 @@ mod tests {
 
         let hash = ContentHash::from_bytes([0xab; 32]);
         let oversized = "你好世界".repeat(20_000);
-        let snapshot = SessionSnapshot {
-            session_id: qaqh_protocol::SessionId::new("s1").expect("session id"),
-            title: None,
-            workspace_id: None,
-            cwd: None,
-            archived: false,
-            settings_revision: 0,
-            model_selection: None,
-            activity: qaqh_protocol::ActivityState::Idle,
-            timeline_epoch: 0,
-            seq: 0,
-            turns: Vec::new(),
-            tail_blocks: vec![BlockView {
-                block_id: BlockId::new("blk-attach-1").expect("block id"),
-                turn_id: None,
-                ord: 1,
-                kind: BlockKind::User,
-                content: ContentRef::Inline {
-                    text: String::new(),
-                },
-                tool_call_id: None,
-                created_at_ms: 0,
-                actor: Some(qaqh_protocol::BlockActor::User),
-                purpose: Some(qaqh_protocol::InputPurpose::TriggerTurn),
-                model: None,
-                usage: None,
-                generated_ms: None,
-                images: Vec::new(),
-                attachments: vec![
-                    ContentRef::Blob {
-                        hash,
-                        len: oversized.len() as u64,
-                    },
-                    ContentRef::Inline {
-                        text: "inline-note".to_string(),
-                    },
-                ],
-                inter_agent: None,
-                subagent_terminal: None,
-            }],
-            tool_calls: Vec::new(),
-            pending_interactions: Vec::new(),
-            exec_sessions: Vec::new(),
-            subagents: Vec::new(),
-            goal: None,
-            pinned_compaction: None,
-            tool_mode: qaqh_protocol::ToolMode::Standard,
-            custom_tools: Vec::new(),
-            handoff_from: None,
+        let block = BlockView {
+            block_id: BlockId::new("blk-attach-1").expect("block id"),
+            turn_id: None,
+            ord: 1,
+            kind: BlockKind::User,
+            content: ContentRef::Inline {
+                text: String::new(),
+            },
+            tool_call_id: None,
             created_at_ms: 0,
-            surfaces: Vec::new(),
-            backend: qaqh_protocol::MemberBackend::NativeSession,
-            acp_options: None,
+            actor: Some(qaqh_protocol::BlockActor::User),
+            purpose: Some(qaqh_protocol::InputPurpose::TriggerTurn),
+            model: None,
+            usage: None,
+            generated_ms: None,
+            images: Vec::new(),
+            attachments: vec![
+                ContentRef::Blob {
+                    hash,
+                    len: oversized.len() as u64,
+                },
+                ContentRef::Inline {
+                    text: "inline-note".to_string(),
+                },
+            ],
+            inter_agent: None,
+            subagent_terminal: None,
         };
         let mut blobs = HashMap::new();
         blobs.insert(hash.to_hex(), oversized);
 
-        let messages =
-            assemble_messages_with_resources("s1", &snapshot, &HashMap::new(), &blobs);
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].parts.len(), 2);
-        match &messages[0].parts[0] {
+        let (message, refs) = user_message_from_block("s1", &block, &blobs);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].content_id, hash.to_hex());
+        assert_eq!(message.parts.len(), 2);
+        match &message.parts[0] {
             ContentPart::Text { text, .. } => {
                 assert!(text.contains("source=\"blob:abababababab\""));
                 assert!(text.contains("truncated=\"true\""));
@@ -515,12 +404,33 @@ mod tests {
             }
             other => panic!("expected text part, got {other:?}"),
         }
-        match &messages[0].parts[1] {
+        match &message.parts[1] {
             ContentPart::Text { text, .. } => {
                 assert!(text.contains("source=\"inline\""));
                 assert!(text.contains("inline-note"));
             }
             other => panic!("expected text part, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn compaction_watermark_summary_is_prepended_during_hydration() {
+        let active = ActiveContext {
+            compaction: Some((
+                3,
+                qaqh_session::db::context_entries::CompactionEntry {
+                    covers_through_seq: 2,
+                    blocks_compacted: 2,
+                    summary: "prior work done".to_string(),
+                },
+            )),
+            messages: vec![Message::user("next task")],
+        };
+        let hydrated = hydrate_context_messages("s1", active);
+        assert_eq!(hydrated.len(), 2);
+        assert_eq!(hydrated[0].role, Role::System);
+        assert!(hydrated[0].text_content().contains("prior work done"));
+        assert_eq!(hydrated[1].role, Role::User);
+        assert_eq!(hydrated[1].text_content(), "next task");
     }
 }

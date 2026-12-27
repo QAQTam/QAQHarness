@@ -1,7 +1,7 @@
 
 pub use crate::ErrorKind;
 
-use crate::model::{Message, ReasoningKind};
+use qaqh_tool_core::model::{Message, ReasoningKind};
 use qaqh_config_schema::provider::{CacheTokenField, ThinkingParamMode};
 
 pub const EFFORT_LADDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];

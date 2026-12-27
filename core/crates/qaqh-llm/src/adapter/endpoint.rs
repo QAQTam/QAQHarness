@@ -34,7 +34,7 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::stream::ModelStream;
 use crate::types::{ChatRequest, ChatResponse, ResponseMetadata};
-use crate::model::{ContentPart};
+use qaqh_tool_core::model::{ContentPart};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -779,7 +779,7 @@ mod tests {
     fn system_placement_policy_is_ignored_outside_openai_protocols() {
         use crate::normalize::{ExternalRole, Protocol, SystemPlacement};
         use crate::types::{ChatRequest};
-use crate::model::{Message, ContentPart, Role};
+use qaqh_tool_core::model::{Message, ContentPart, Role};
         let mut profile = ProviderProfile::new("gating");
         profile.normalize.system_placement = SystemPlacement::FirstToTopRestInPlace;
         let request = ChatRequest::new(vec![
@@ -812,7 +812,7 @@ use crate::model::{Message, ContentPart, Role};
     use super::*;
     use crate::profile::{Capabilities, ModelMatcher, ProfileSelector, ProviderProfile};
     use crate::types::{ToolSpec};
-use crate::model::{Message, Role};
+use qaqh_tool_core::model::{Message, Role};
 
     fn endpoint(profile: ProviderProfile) -> EndpointSpec {
         EndpointSpec::new(
@@ -930,8 +930,8 @@ use crate::model::{Message, Role};
         let request = ChatRequest::new([Message::new(
             Role::Assistant,
             vec![ContentPart::reasoning(
-                crate::types::Reasoning::text("private").with_state(
-                    crate::types::ProviderStateFormat::AnthropicMessages,
+                qaqh_tool_core::model::Reasoning::text("private").with_state(
+                    qaqh_tool_core::model::ProviderStateFormat::AnthropicMessages,
                     json!({"type": "thinking"}),
                 ),
             )],

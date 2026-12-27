@@ -10,7 +10,6 @@ pub fn block_kind_column(kind: &qaqh_protocol::BlockKind) -> &'static str {
         qaqh_protocol::BlockKind::Answer => "answer",
         qaqh_protocol::BlockKind::Reasoning => "reasoning",
         qaqh_protocol::BlockKind::ToolCall => "tool_call",
-        qaqh_protocol::BlockKind::ToolResult => "tool_result",
         qaqh_protocol::BlockKind::System => "system",
     }
 }
@@ -37,7 +36,7 @@ pub struct NewBlock {
     pub payload_json: String,
 }
 
-pub fn append_block(conn: &mut Connection, block: &NewBlock) -> rusqlite::Result<i64> {
+pub fn append_block(conn: &Connection, block: &NewBlock) -> rusqlite::Result<i64> {
     let ord = next_block_ord(conn, &block.session_id)?;
     conn.execute(
         "INSERT INTO blocks (block_id, session_id, turn_id, ord, kind, text, call_id, payload_json, created_at_ms)
@@ -245,7 +244,13 @@ pub fn truncate_from_turn(
         |row| row.get(0),
     )?;
 
-    let dangling = super::maintenance::collect_dangling_candidates(&tx, session_id, target_seq)?;
+    let mut dangling = super::maintenance::collect_dangling_candidates(&tx, session_id, target_seq)?;
+    dangling.extend(super::context_entries::delete_from_turn_cutoff(
+        &tx,
+        session_id,
+        doomed,
+        target_seq,
+    )?);
     tx.execute(
         &format!("DELETE FROM tool_calls WHERE session_id = ?1 AND turn_id IN {doomed}"),
         params![session_id, target_seq],
@@ -281,32 +286,4 @@ pub fn truncate_from_turn(
         )?;
     tx.commit()?;
     Ok((removed, epoch))
-}
-
-pub fn set_block_opaque_json(
-    conn: &Connection,
-    session_id: &str,
-    block_id: &str,
-    opaque_json: &str,
-) -> rusqlite::Result<usize> {
-    conn.execute(
-        "UPDATE blocks SET text = ?3 WHERE session_id = ?1 AND block_id = ?2",
-        params![session_id, block_id, opaque_json],
-    )
-}
-
-pub fn load_session_opaque_json(
-    conn: &Connection,
-    session_id: &str,
-) -> rusqlite::Result<Vec<(String, String)>> {
-    let mut stmt = conn.prepare(
-        "SELECT block_id, text
-         FROM blocks
-         WHERE session_id = ?1 AND text IS NOT NULL
-         ORDER BY ord ASC",
-    )?;
-    let rows = stmt.query_map([session_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    rows.collect()
 }

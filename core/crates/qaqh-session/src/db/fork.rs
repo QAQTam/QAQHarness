@@ -254,6 +254,16 @@ pub fn fork_session_prefix(
         )?;
     }
 
+    for content_id in super::context_entries::fork_prefix(
+        conn,
+        parent_session_id,
+        child_session_id,
+        &turn_map,
+        &call_map,
+    )? {
+        content_refs.insert(content_id);
+    }
+
     for content_id in &content_refs {
         super::copy_session_content(conn, parent_session_id, child_session_id, content_id)?;
     }

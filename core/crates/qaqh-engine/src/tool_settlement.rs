@@ -1,8 +1,23 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
-use qaqh_protocol::{CodeDeltaView, ToolArtifactView, ToolEffectView, ToolFailureView, ToolMetricsView};
-use qaqh_protocol::SessionId;
+use qaqh_protocol::{
+    CodeDeltaView, ImageRefView, SessionId, ToolArtifactView, ToolEffectView, ToolFailureView,
+    ToolMetricsView, TurnId,
+};
 use qaqh_session::owner::{ToolRun, ToolSettlement};
+
+pub(crate) async fn persist_tool_result(
+    owner: &qaqh_session::owner::SessionOwner,
+    turn: &TurnId,
+    call_id: &str,
+    ok: bool,
+    text: String,
+    images: Vec<ImageRefView>,
+) -> Result<(), qaqh_session::db::DbError> {
+    owner
+        .append_tool_result_entry(turn.as_str(), call_id, ok, text, images)
+        .await
+}
 use qaqh_tool_core::v2::{ErrorDetail, ErrorStage, ToolErrorCode, project_v3_failure};
 
 pub(crate) fn outcome_status_and_failure(
@@ -59,7 +74,7 @@ pub(crate) fn exec_error_terminal(
     let mut settlement = failed_settlement(
         &code,
         &result.content,
-        Some(result.content.clone()),
+        None,
         Some(run_metrics(run)),
     );
     if let Some(failure) = result.failure.clone() {

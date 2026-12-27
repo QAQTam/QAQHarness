@@ -2,8 +2,7 @@
 
 use std::collections::HashMap;
 
-use qaqh_protocol::{BlockId, ContentRef, ToolCallId, TurnId};
-use qaqh_protocol::{BlockKind, BlockView, ImageRefView};
+use qaqh_protocol::{ToolCallId, TurnId};
 #[cfg(test)]
 use qaqh_config_schema::provider::ProviderUsage;
 #[cfg(test)]
@@ -17,6 +16,7 @@ use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
 use crate::control_plane::{capabilities_of, control_plane_tool};
 use qaqh_tool_core::v2::ControlPlaneKind;
 use crate::tool_job::{ToolAdmission, ToolRequest};
+use crate::tool_settlement::persist_tool_result;
 
 type DispatchResult = crate::tool_dispatch::DispatchOutcome;
 
@@ -31,36 +31,6 @@ pub(crate) struct SuspendedBatch {
     pub hook_asks: HashMap<String, String>,
     pub partial: crate::ports::ToolBatchOutcome,
     pub cancel: watch::Receiver<bool>,
-}
-
-pub(crate) fn tool_result_block(
-    call_id: &str,
-    turn: &TurnId,
-    text: String,
-    images: Vec<ImageRefView>,
-) -> BlockView {
-    BlockView {
-        block_id: BlockId::new(format!("block_{}", ulid::Ulid::generate()))
-            .expect("block id is kernel-generated ulid text"),
-        turn_id: Some(turn.clone()),
-        ord: 0,
-        kind: BlockKind::ToolResult,
-        content: ContentRef::Inline { text },
-        tool_call_id: Some(
-            ToolCallId::new(call_id.to_string())
-                .expect("tool call id is caller-supplied non-empty text"),
-        ),
-        created_at_ms: qaqh_session::db::util::now_ms().max(0) as u64,
-        actor: None,
-        purpose: None,
-        model: None,
-        usage: None,
-        generated_ms: None,
-        images,
-        attachments: Vec::new(),
-        inter_agent: None,
-        subagent_terminal: None,
-    }
 }
 
 #[cfg(test)]
@@ -211,10 +181,9 @@ impl SessionLoop {
                     &skip_text,
                 );
                 let text = skip_text;
-                if let Err(error) = self
-                    .owner
-                    .append_block(tool_result_block(call_id, turn, text.clone(), Vec::new()))
-                    .await
+                if let Err(error) =
+                    persist_tool_result(&self.owner, turn, call_id, false, text.clone(), Vec::new())
+                        .await
                 {
                     let message = error.to_string();
                     log::error!(
@@ -631,10 +600,9 @@ impl SessionLoop {
         } else {
             text
         };
-        if let Err(error) = self
-            .owner
-            .append_block(tool_result_block(call_id, turn, text.clone(), image_refs.clone()))
-            .await
+        if let Err(error) =
+            persist_tool_result(&self.owner, turn, call_id, ok, text.clone(), image_refs.clone())
+                .await
         {
             let message = error.to_string();
             log::error!(

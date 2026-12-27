@@ -6,8 +6,9 @@ use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose as V3InputPur
 use crate::loop_provider::push_user_message;
 use crate::ports::{BoxFuture, SessionSink};
 use crate::context_manager::{
-    assemble_messages_with_resources, collect_attachment_blob_hashes, fold_tool_results,
-    hook_context_messages, pressure_reminder, pressure_threshold_pct, system_prompt_message,
+    collect_block_attachment_blob_hashes, fold_tool_results, hook_context_messages,
+    hydrate_context_messages, pressure_reminder, pressure_threshold_pct, system_prompt_message,
+    user_message_from_block,
 };
 use crate::session_loop::SessionLoop;
 use crate::session_persist::{RESPONSE_PERSIST_FAILED, persist_failure_message};
@@ -51,32 +52,8 @@ impl SessionLoop {
             log::error!("[loop] {} start turn failed: {error}", self.session_id());
             return Next::Abort;
         }
-        if let Err(error) = sink.append_block(crate::session_input::owner_input_block(turn_id, &queued)).await {
-            log::error!("[loop] {} append input failed: {error}", self.session_id());
-            sink.interrupt_turn(turn_id, crate::session_persist::InterruptReason::Crash).await;
-            return Next::Abort;
-        }
-
-        let widget_context = queued.widget_context.clone();
-
-        let snapshot = match sink.snapshot().await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                log::error!("[loop] {} context assembly failed: {error}", self.session_id());
-                return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
-            }
-        };
-        let opaque_map = match sink.load_opaque_items().await {
-            Ok(map) => map,
-            Err(error) => {
-                log::error!(
-                    "[loop] {} opaque items assembly failed: {error}",
-                    self.session_id()
-                );
-                return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
-            }
-        };
-        let attachment_hashes = collect_attachment_blob_hashes(&snapshot);
+        let input_block = crate::session_input::owner_input_block(turn_id, &queued);
+        let attachment_hashes = collect_block_attachment_blob_hashes(&input_block);
         let attachment_texts = if attachment_hashes.is_empty() {
             std::collections::HashMap::new()
         } else {
@@ -87,16 +64,29 @@ impl SessionLoop {
                         "[loop] {} attachment assembly failed: {error}",
                         self.session_id()
                     );
-                    return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
+                    sink.interrupt_turn(turn_id, crate::session_persist::InterruptReason::Crash).await;
+                    return Next::Abort;
                 }
             }
         };
-        let mut messages = assemble_messages_with_resources(
-            &self.session_id(),
-            &snapshot,
-            &opaque_map,
-            &attachment_texts,
-        );
+        let (user_message, content_refs) =
+            user_message_from_block(&self.session_id(), &input_block, &attachment_texts);
+        if let Err(error) = sink.append_user_turn(input_block, user_message, content_refs).await {
+            log::error!("[loop] {} append input failed: {error}", self.session_id());
+            sink.interrupt_turn(turn_id, crate::session_persist::InterruptReason::Crash).await;
+            return Next::Abort;
+        }
+
+        let widget_context = queued.widget_context.clone();
+
+        let active = match sink.load_active_context().await {
+            Ok(active) => active,
+            Err(error) => {
+                log::error!("[loop] {} context assembly failed: {error}", self.session_id());
+                return Next::FailTurn("context_assembly_failed".to_string(), error.to_string());
+            }
+        };
+        let mut messages = hydrate_context_messages(&self.session_id(), active);
 
         let carried = self.last_context();
         if carried.is_some() {
@@ -203,38 +193,7 @@ impl SessionLoop {
                 use_
             })
             .collect();
-        let pending_opaque: Vec<serde_json::Value> = {
-            let runtime = self.runtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            runtime
-                .as_ref()
-                .and_then(|rt| rt.pending_assistant.as_ref())
-                .filter(|assistant| {
-                    !assistant.parts.iter().any(|block| {
-                        matches!(
-                            block,
-                            qaqh_llm::model::ContentPart::Text { text, .. } if !text.is_empty()
-                        ) || matches!(
-                            block,
-                            qaqh_llm::model::ContentPart::Reasoning(reasoning) if reasoning.display_text().is_some_and(|t| !t.is_empty())
-                        )
-                    })
-                })
-                .map(|assistant| {
-                    assistant
-                        .parts
-                        .iter()
-                        .filter_map(|block| match block {
-                            qaqh_llm::model::ContentPart::ServerItem(qaqh_llm::ServerItem { provider_state: qaqh_llm::ProviderState { format: qaqh_llm::ProviderStateFormat::OpenAiResponses, data: item }, .. }) => Some(item.clone()),
-                            _ => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        if let Err(error) = sink
-            .declare_tool_calls(turn_id, &effective_uses, &pending_opaque)
-            .await
-        {
+        if let Err(error) = sink.declare_tool_calls(turn_id, &effective_uses).await {
             return Next::FailTurn(
                 RESPONSE_PERSIST_FAILED.to_string(),
                 persist_failure_message(&error),
@@ -303,7 +262,10 @@ impl SessionLoop {
             inter_agent: None,
             subagent_terminal: None,
         };
-        if let Err(error) = sink.append_block(block).await {
+        if let Err(error) = sink
+            .append_user_turn(block, qaqh_tool_core::model::Message::user(text.clone()), Vec::new())
+            .await
+        {
             log::error!("[loop] {} watchdog input persist failed: {error}", self.session_id());
         }
         push_user_message(self, turn_id, text, None).await;

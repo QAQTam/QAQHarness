@@ -27,7 +27,7 @@ use crate::ToolCall as WireToolCall;
 
 use reqwest::header::HeaderValue;
 
-use crate::model::Message;
+use qaqh_tool_core::model::Message;
 use crate::stream::StreamEvent as SdkEvent;
 
 use crate::usage;
@@ -506,7 +506,7 @@ struct Resps {
     text: String,
     reasoning: String,
 
-    reasoning_kind: Option<crate::model::ReasoningKind>,
+    reasoning_kind: Option<qaqh_tool_core::model::ReasoningKind>,
     tools: HashMap<usize, (String, String, String)>,
 
     tool_progress: HashMap<usize, usize>,

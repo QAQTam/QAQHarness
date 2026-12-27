@@ -6,6 +6,7 @@ use rusqlite::{Connection, OpenFlags};
 use tokio::sync::oneshot;
 
 pub mod contents;
+pub mod context_entries;
 pub mod exec_sessions;
 pub mod fork;
 pub mod handoff;

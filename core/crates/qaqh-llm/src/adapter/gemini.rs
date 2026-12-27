@@ -17,8 +17,9 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{ChatRequest, ChatResponse, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningEffort, ReasoningMode, ResponseFormat, ResponseMetadata, ToolCall, ToolChoice, Usage};
-use crate::model::{Message, ContentPart, ReasoningKind, Role};
+use crate::types::{ChatRequest, ChatResponse, ReasoningConfig, ReasoningEffort, ReasoningMode, ResponseFormat, ResponseMetadata, ToolChoice, Usage};
+use qaqh_tool_core::model::{ProviderState, ProviderStateFormat, Reasoning, ToolCall};
+use qaqh_tool_core::model::{Message, ContentPart, ReasoningKind, Role};
 
 pub struct Gemini;
 

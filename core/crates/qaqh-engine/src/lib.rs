@@ -4,6 +4,8 @@ pub mod activity;
 pub mod actors;
 pub mod agent;
 pub(crate) mod context_manager;
+#[cfg(test)]
+mod context_truth_tests;
 pub(crate) mod control_plane;
 pub mod error;
 #[cfg(feature = "gitx")]

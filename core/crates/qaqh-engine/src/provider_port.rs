@@ -14,7 +14,6 @@ pub(crate) fn clone_outcome(outcome: &ProviderOutcome) -> ProviderOutcome {
     ProviderOutcome {
         evidence: outcome.evidence,
         message: outcome.message.clone(),
-        opaque_items: outcome.opaque_items.clone(),
         usage: outcome.usage.clone(),
         generated_ms: outcome.generated_ms,
         stop_reason: outcome.stop_reason.clone(),

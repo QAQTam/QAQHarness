@@ -19,8 +19,8 @@ use crate::report::CompletionReport;
 use crate::retry::{RetryPolicy, RetryProvider};
 use crate::sse::SseMessage;
 use crate::stream::{ModelStream, SseMapper, StreamEvent};
-use crate::types::{ChatRequest, ChatResponse, ProviderState, ProviderStateFormat, Reasoning, ReasoningConfig, ReasoningMode, ResponseMetadata, ToolCall, ToolChoice, Usage};
-use crate::model::{Message, ContentPart, ReasoningKind, Role};
+use crate::types::{ChatRequest, ChatResponse, ReasoningConfig, ReasoningMode, ResponseMetadata, ToolChoice, Usage};
+use qaqh_tool_core::model::{ContentPart, Message, ProviderState, ProviderStateFormat, Reasoning, ReasoningKind, Role, ToolCall};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;

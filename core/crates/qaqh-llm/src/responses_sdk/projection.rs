@@ -1,7 +1,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{ContentPart, Message};
+use qaqh_tool_core::model::{ContentPart, Message};
 use crate::{
     Message as WireMessage, NativeToolCall, NativeToolCompletion, NativeToolKind, NativeToolPayload,
     ProviderState, ProviderStateFormat, Role, ToolCall as WireToolCall,

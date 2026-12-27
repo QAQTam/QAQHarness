@@ -86,7 +86,10 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
             inter_agent: None,
             subagent_terminal: None,
         };
-        match sink.append_block(block).await {
+        match sink
+            .append_user_turn(block, Message::user(text.clone()), Vec::new())
+            .await
+        {
             Ok(()) => {
                 push_widget_message(loop_, turn_id, text).await;
             }
@@ -280,35 +283,8 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
                                 tool_uses: Vec::new(),
                             })
                         } else {
-                            let mut assistant =
+                            let assistant =
                                 outcome.message.clone().unwrap_or_else(crate::session_persist::empty_assistant);
-                            if !outcome.opaque_items.is_empty() {
-                                let has_answer = assistant.parts.iter().any(|block| {
-                                    matches!(block, qaqh_llm::model::ContentPart::Text { text, .. } if !text.is_empty())
-                                });
-                                let has_reasoning = assistant.parts.iter().any(|block| {
-                                    matches!(block, qaqh_llm::model::ContentPart::Reasoning(reasoning) if reasoning.display_text().is_some_and(|t| !t.is_empty()))
-                                });
-                                let insert_at = if has_answer {
-                                    assistant
-                                        .parts
-                                        .iter()
-                                        .position(|block| matches!(block, qaqh_llm::model::ContentPart::Text { text, .. } if !text.is_empty()))
-                                        .unwrap_or(assistant.parts.len())
-                                } else if has_reasoning {
-                                    assistant
-                                        .parts
-                                        .iter()
-                                        .position(|block| matches!(block, qaqh_llm::model::ContentPart::Reasoning(reasoning) if reasoning.display_text().is_some_and(|t| !t.is_empty())))
-                                        .unwrap_or(0)
-                                } else {
-                                    0
-                                };
-                                let opaque_blocks = outcome.opaque_items.iter().cloned().map(|item| {
-                                    qaqh_llm::model::ContentPart::ServerItem(qaqh_llm::ServerItem { tool: None, call_id: None, state: None, provider_state: qaqh_llm::ProviderState { format: qaqh_llm::ProviderStateFormat::OpenAiResponses, data: item } })
-                                });
-                                assistant.parts.splice(insert_at..insert_at, opaque_blocks);
-                            }
                             {
                                 let mut runtime = loop_.runtime
                                     .lock()

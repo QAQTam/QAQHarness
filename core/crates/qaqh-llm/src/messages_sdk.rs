@@ -9,7 +9,7 @@ use crate::{
     RequestOptions, ToolSpec, TransportConfig, Usage as WireUsage,
     stream::StreamEvent as SdkEvent, usage,
 };
-use crate::model::{Message, Role};
+use qaqh_tool_core::model::{Message, Role};
 use qaqh_config_schema::provider::{CacheUsageSemantics, ProviderUsage};
 use qaqh_tool_core::ToolDef;
 use reqwest::header::{HeaderName, HeaderValue};
@@ -902,7 +902,7 @@ mod tests {
     }
 
     fn wire_tool_call(id: Option<&str>, name: &str, arguments: serde_json::Value) -> ContentPart {
-        ContentPart::ToolCall(crate::types::ToolCall {
+        ContentPart::ToolCall(qaqh_tool_core::model::ToolCall {
             id: id.map(str::to_string),
             name: name.to_string(),
             arguments,
@@ -1375,7 +1375,7 @@ mod tests {
             qa_msg(
                 "assistant",
                 vec![
-                    ContentPart::reasoning_with_kind("hm hm".to_string(), Some(crate::model::ReasoningKind::Text)),
+                    ContentPart::reasoning_with_kind("hm hm".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text)),
                     ContentPart::text("done"),
                 ],
             ),
@@ -1520,7 +1520,7 @@ mod tests {
 
     #[test]
     fn tool_result_pairs_by_id_even_when_name_is_blank() {
-        let mut call = crate::types::ToolCall::new("lookup".to_string(), serde_json::json!({}));
+        let mut call = qaqh_tool_core::model::ToolCall::new("lookup".to_string(), serde_json::json!({}));
         call.id = Some("call_1".to_string());
         let result = ContentPart::ToolResult {
             tool_use_id: "call_1".to_string(),
@@ -1677,7 +1677,7 @@ mod tests {
                 "assistant",
                 vec![
                     ContentPart::ServerItem(crate::ServerItem::responses(extracted[0].clone())),
-                    ContentPart::reasoning_with_kind("摘要内容".to_string(), Some(crate::model::ReasoningKind::Summary)),
+                    ContentPart::reasoning_with_kind("摘要内容".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Summary)),
                     ContentPart::text("a1"),
                 ],
             ),
@@ -1685,7 +1685,7 @@ mod tests {
             qa_msg(
                 "assistant",
                 vec![
-                    ContentPart::reasoning_with_kind("仅摘要无密文".to_string(), Some(crate::model::ReasoningKind::Summary)),
+                    ContentPart::reasoning_with_kind("仅摘要无密文".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Summary)),
                     ContentPart::text("a2"),
                 ],
             ),

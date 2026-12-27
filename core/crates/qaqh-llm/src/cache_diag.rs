@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::model::{ContentPart, Message};
+use qaqh_tool_core::model::{ContentPart, Message};
 use qaqh_tool_core::ToolDef;
 use qaqh_config_schema::provider::ProviderUsage;
 
@@ -587,7 +587,7 @@ mod tests {
     fn sys_msg(text: &str) -> Message {
         Message {
             msg_id: None,
-            role: crate::model::Role::System,
+            role: qaqh_tool_core::model::Role::System,
             name: None,
             parts: vec![ContentPart::Text { text: text.into(), provider_state: None }],
         }
@@ -602,10 +602,10 @@ mod tests {
             Message::user("hi"),
             Message {
     msg_id: None,
-    role: crate::model::Role::Assistant,
+    role: qaqh_tool_core::model::Role::Assistant,
     name: None,
     parts: vec![
-                    ContentPart::reasoning_with_kind("think".to_string(), Some(crate::model::ReasoningKind::Text)),
+                    ContentPart::reasoning_with_kind("think".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text)),
                     ContentPart::Text { text: "hello".into(), provider_state: None },
                 ],
 },
@@ -615,7 +615,7 @@ mod tests {
             Message::user("hi"),
             Message {
     msg_id: None,
-    role: crate::model::Role::Assistant,
+    role: qaqh_tool_core::model::Role::Assistant,
     name: None,
     parts: vec![
                     ContentPart::reasoning_with_kind("think".to_string(), None),

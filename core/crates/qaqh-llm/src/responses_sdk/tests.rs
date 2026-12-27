@@ -100,7 +100,7 @@ fn diag_replay_real_session_pairing() {
 }
 
 fn qa_msg(role: &str, content: Vec<ContentPart>) -> Message {
-    Message::new(crate::model::Role::from_name(role), content)
+    Message::new(qaqh_tool_core::model::Role::from_name(role), content)
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn echo_gating_drops_reasoning_items_and_bodies() {
             "assistant",
             vec![
                 ContentPart::ServerItem(crate::ServerItem::responses(serde_json::json!({"type": "reasoning", "summary": []}))),
-                ContentPart::reasoning_with_kind("text".to_string(), Some(crate::model::ReasoningKind::Text)),
+                ContentPart::reasoning_with_kind("text".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text)),
             ],
         ),
     ];
@@ -645,7 +645,7 @@ fn siwc_plan_replayed_reasoning_items_carry_no_content() {
         ),
         qa_msg(
             "assistant",
-            vec![ContentPart::reasoning_with_kind("derived".to_string(), Some(crate::model::ReasoningKind::Text))],
+            vec![ContentPart::reasoning_with_kind("derived".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text))],
         ),
     ];
     let projected = project_responses_messages(&history, &p.responses_compat);
@@ -716,7 +716,7 @@ fn non_plan_endpoints_keep_replayed_reasoning_content() {
         Message::user("go"),
         qa_msg(
             "assistant",
-            vec![ContentPart::reasoning_with_kind("cot".to_string(), Some(crate::model::ReasoningKind::Text))],
+            vec![ContentPart::reasoning_with_kind("cot".to_string(), Some(qaqh_tool_core::model::ReasoningKind::Text))],
         ),
     ];
     let request = build_request(

@@ -107,7 +107,6 @@ mod tests {
         ProviderOutcome {
             evidence,
             message: None,
-            opaque_items: Vec::new(),
             usage: None,
             generated_ms: None,
             stop_reason: None,

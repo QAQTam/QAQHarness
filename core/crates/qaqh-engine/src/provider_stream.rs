@@ -264,20 +264,7 @@ pub(crate) async fn stream_once(
         return failed_after_start("provider response role is not assistant", None);
     }
 
-    let mut neutral_blocks = Vec::with_capacity(raw_message.parts.len());
-    let mut opaque_items = Vec::new();
-    for block in raw_message.parts {
-        match block {
-            ContentPart::ServerItem(qaqh_llm::ServerItem { provider_state: qaqh_llm::ProviderState { format: qaqh_llm::ProviderStateFormat::OpenAiResponses, data: item }, .. }) => opaque_items.push(item),
-            other => neutral_blocks.push(other),
-        }
-    }
-    let mut message = Message {
-    msg_id: raw_message.msg_id,
-    role: raw_message.role,
-    name: raw_message.name,
-    parts: neutral_blocks,
-};
+    let mut message = raw_message;
     if !seed.is_empty() {
 
         match message
@@ -301,7 +288,6 @@ pub(crate) async fn stream_once(
     ProviderOutcome {
         evidence: Evidence::Terminal,
         message: Some(message),
-        opaque_items,
         usage: done_usage.or(stream_usage),
         generated_ms: output_window_ms(first_output_at, last_output_at),
         stop_reason,

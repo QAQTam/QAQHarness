@@ -92,6 +92,7 @@ pub fn delete_session_tree(conn: &mut Connection, root: &str) -> Result<Vec<Stri
     }
     for id in &ids {
         for table in [
+            "context_entries",
             "blocks",
             "tool_calls",
             "exec_sessions",

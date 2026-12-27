@@ -268,20 +268,15 @@ pub fn latest_compaction(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<CompactionSummary>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT payload_json, created_at_ms FROM blocks
-         WHERE session_id = ?1 AND kind = 'compaction'
-         ORDER BY ord DESC LIMIT 1",
-    )?;
-    let row: Option<(Option<String>, i64)> = stmt
-        .query_row([session_id], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    let Some((Some(payload), created_at_ms)) = row else {
+    let Some((_, created_at_ms, entry)) = super::context_entries::latest_compaction(conn, session_id)?
+    else {
         return Ok(None);
     };
-    let mut summary: CompactionSummary = parse_typed("compaction", "payload", &payload)?;
-    summary.pinned_at_ms = ms(created_at_ms);
-    Ok(Some(summary))
+    Ok(Some(CompactionSummary {
+        pinned_at_ms: ms(created_at_ms),
+        blocks_compacted: entry.blocks_compacted,
+        summary: entry.summary,
+    }))
 }
 
 pub fn tool_mode_column(

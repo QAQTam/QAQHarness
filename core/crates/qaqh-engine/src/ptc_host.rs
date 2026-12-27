@@ -719,7 +719,7 @@ mod enabled {
         };
         let mut settlement: ToolSettlement = if ok {
             let mut base = base_settlement(call_id, qaqh_tool_core::PTC_TOOL_NAME, "succeeded");
-            base.output_text = Some(text.clone());
+            base.output_text = None;
             base.metrics = Some(run_metrics(&run));
             base.view = Some(ToolArtifactView::ControlAck {
                 tool: qaqh_tool_core::PTC_TOOL_NAME.to_string(),
@@ -730,7 +730,7 @@ mod enabled {
             failed_settlement(
                 "run_code_failed",
                 &text,
-                Some(text.clone()),
+                None,
                 Some(run_metrics(&run)),
             )
         };
