@@ -1819,6 +1819,55 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
                     Ok(ConfigPatch {
                         exec: Some(ExecPatch {
                             default_shell: Some(raw.to_owned()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                },
+            ),
+            inline_input_row(
+                cx,
+                t,
+                "apply-pwsh-path",
+                "pwsh 路径",
+                "留空自动探测；用于指定自定义 pwsh 或 pwsh-rs.exe",
+                280.,
+                &daemon.global_inputs.pwsh_path,
+                |raw| {
+                    let mut paths = std::collections::BTreeMap::new();
+                    let val = raw.trim();
+                    paths.insert(
+                        "pwsh".to_owned(),
+                        (!val.is_empty()).then(|| val.to_owned()),
+                    );
+                    Ok(ConfigPatch {
+                        exec: Some(ExecPatch {
+                            shell_paths: Some(paths),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                },
+            ),
+            inline_input_row(
+                cx,
+                t,
+                "apply-bash-path",
+                "bash 路径",
+                "留空自动探测；用于指定自定义 bash 可执行文件",
+                280.,
+                &daemon.global_inputs.bash_path,
+                |raw| {
+                    let mut paths = std::collections::BTreeMap::new();
+                    let val = raw.trim();
+                    paths.insert(
+                        "bash".to_owned(),
+                        (!val.is_empty()).then(|| val.to_owned()),
+                    );
+                    Ok(ConfigPatch {
+                        exec: Some(ExecPatch {
+                            shell_paths: Some(paths),
+                            ..Default::default()
                         }),
                         ..Default::default()
                     })

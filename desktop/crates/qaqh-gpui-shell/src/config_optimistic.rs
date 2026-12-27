@@ -51,10 +51,23 @@ pub(crate) fn apply(config: &mut ConfigDto, patch: &ConfigPatch) {
             config.goals.max_token_budget = budget;
         }
     }
-    if let Some(exec) = &patch.exec
-        && let Some(shell) = &exec.default_shell
-    {
-        config.exec.default_shell = Some(shell.clone());
+    if let Some(exec) = &patch.exec {
+        if let Some(shell) = &exec.default_shell {
+            config.exec.default_shell = Some(shell.clone());
+        }
+        if let Some(paths) = &exec.shell_paths {
+            for (dialect, value) in paths {
+                let key = dialect.trim().to_ascii_lowercase();
+                match value.as_deref().map(str::trim) {
+                    Some(path) if !path.is_empty() => {
+                        config.exec.shell_paths.insert(key, path.to_string());
+                    }
+                    _ => {
+                        config.exec.shell_paths.remove(&key);
+                    }
+                }
+            }
+        }
     }
     if let Some(mcp) = &patch.mcp {
         if let Some(enabled) = mcp.enabled {
@@ -115,6 +128,47 @@ mod tests {
         assert!(config.mcp.enabled);
         assert!(!config.mcp.import_external);
         assert_eq!(config.mcp.idle_shutdown_secs, 600);
+    }
+
+    #[test]
+    fn apply_projects_and_clears_exec_shell_paths() {
+        let mut config = ConfigDto::default();
+        let mut paths = std::collections::BTreeMap::new();
+        paths.insert("PWSH".to_owned(), Some(r"D:\tools\pwsh-rs.exe".to_owned()));
+        paths.insert("bash".to_owned(), Some(r"C:\Git\bin\bash.exe".to_owned()));
+        apply(
+            &mut config,
+            &ConfigPatch {
+                exec: Some(qaqh_config_schema::profile::ExecPatch {
+                    default_shell: None,
+                    shell_paths: Some(paths),
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            config.exec.shell_paths.get("pwsh").map(String::as_str),
+            Some(r"D:\tools\pwsh-rs.exe")
+        );
+        assert_eq!(
+            config.exec.shell_paths.get("bash").map(String::as_str),
+            Some(r"C:\Git\bin\bash.exe")
+        );
+
+        let mut clear = std::collections::BTreeMap::new();
+        clear.insert("pwsh".to_owned(), None);
+        apply(
+            &mut config,
+            &ConfigPatch {
+                exec: Some(qaqh_config_schema::profile::ExecPatch {
+                    default_shell: None,
+                    shell_paths: Some(clear),
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(!config.exec.shell_paths.contains_key("pwsh"));
+        assert!(config.exec.shell_paths.contains_key("bash"));
     }
 
     #[test]

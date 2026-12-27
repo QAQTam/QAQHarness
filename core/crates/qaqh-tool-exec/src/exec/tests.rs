@@ -257,7 +257,7 @@ fn resolved_shell_paths_are_absolute_when_available() {
         }
         let path = shell.path();
         assert!(
-            std::path::Path::new(path).is_absolute(),
+            std::path::Path::new(&path).is_absolute(),
             "{path:?} resolved for an available shell must be absolute"
         );
     }
@@ -1100,7 +1100,7 @@ fn shell_detect_finds_available_shell() {
     let shell = Shell::detect();
     let path = shell.path();
 
-    let status = std::process::Command::new(path)
+    let status = std::process::Command::new(&path)
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -118,6 +118,7 @@ package() {{
 
     install -dm755 "$pkgdir/usr/lib/qaqharness" "$pkgdir/usr/bin"
     install -Dm755 "$src/qaqh" "$pkgdir/usr/lib/qaqharness/qaqh"
+    install -Dm755 "$src/qaqh-sandbox-exec" "$pkgdir/usr/lib/qaqharness/qaqh-sandbox-exec"
     install -Dm755 "$src/qaqh-gpui" "$pkgdir/usr/lib/qaqharness/qaqh-gpui"
     install -Dm755 "$src/qaqh-tui" "$pkgdir/usr/lib/qaqharness/qaqh-tui"
     if [ -f "$src/manifest.json" ]; then
@@ -178,7 +179,7 @@ def main() -> None:
     suffix = "" if args.profile == "release" else f"-{args.profile}"
     bundle_name = f"qaqharness-{core_version}-linux-{bundle_arch}{suffix}"
     bundle_dir = out_root / bundle_name
-    for required in ("qaqh", "qaqh-gpui", "qaqh-tui", "LICENSE-MIT", "LICENSE-APACHE"):
+    for required in ("qaqh", "qaqh-sandbox-exec", "qaqh-gpui", "qaqh-tui", "LICENSE-MIT", "LICENSE-APACHE"):
         if not (bundle_dir / required).is_file():
             raise SystemExit(
                 f"FAIL: missing '{required}' in {bundle_dir}\n"

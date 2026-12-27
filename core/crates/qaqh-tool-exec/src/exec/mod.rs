@@ -18,7 +18,9 @@ pub(crate) mod mxc_support;
 #[cfg(windows)]
 pub(crate) mod mxc_toolchain;
 
-pub use shell::{bootstrap, register_shell, user_shell_argv};
+pub use shell::{
+    apply_shell_paths, bootstrap, configured_shell_paths, shell_path_override, user_shell_argv,
+};
 
 #[cfg(test)]
 pub(crate) use direct::{direct_exec, reader_eof_warning};

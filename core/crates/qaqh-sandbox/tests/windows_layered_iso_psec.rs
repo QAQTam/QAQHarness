@@ -935,6 +935,76 @@ fn psec_learning_mode_deny_and_record_captures_file_and_network_denials() {
     );
 }
 
+#[test]
+fn layered_wait_for_exit_distinguishes_nonzero_exit_from_timeout() {
+    if !is_available() {
+        eprintln!("skipping layered_wait_for_exit test: IsolationSession unavailable");
+        return;
+    }
+
+    let base = tempfile::tempdir().expect("tempdir");
+    let ws = base.path().join("ws");
+    let scratch = base.path().join("scratch");
+    let bin_dir = base.path().join("bin");
+    let wal = base.path().join("iso-wal.json");
+    std::fs::create_dir_all(&ws).expect("create ws");
+    std::fs::create_dir_all(&scratch).expect("create scratch");
+    std::fs::create_dir_all(&bin_dir).expect("create bin");
+    let helper_dst = bin_dir.join("qaqh-sandbox-exec.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_qaqh-sandbox-exec"), &helper_dst).expect("copy helper");
+
+    let session = SessionShutdownGuard::new(
+        LayeredAgentSession::create(wal, &[ws.clone(), scratch.clone()], &[bin_dir])
+            .expect("create LayeredAgentSession"),
+    );
+
+    // 1. Non-zero exit code must be reported as Ok(Some(7)), NOT misclassified as timeout (Ok(None)).
+    let env_nz = SandboxEnvironment::windows_default(&scratch).expect("env");
+    let req_nz = MxcRunRequest::new(
+        SandboxSpec::workspace_write(ws.clone()),
+        vec![
+            r"C:\Windows\System32\cmd.exe".into(),
+            "/c".into(),
+            "exit".into(),
+            "7".into(),
+        ],
+        ws.clone(),
+        env_nz,
+    )
+    .with_scratch(scratch.clone())
+    .with_timeout(Duration::from_secs(15));
+    let proc_nz = spawn_layered_pty(session.get(), &helper_dst, &scratch, req_nz, 80, 24)
+        .expect("spawn exit 7");
+    let waited_nz = proc_nz.wait_for_exit(15_000).expect("wait exit 7");
+    assert_eq!(waited_nz, Some(7), "non-zero exit must not be masked as timeout");
+    drop(proc_nz);
+
+    // 2. Real timeout must return Ok(None).
+    let env_to = SandboxEnvironment::windows_default(&scratch).expect("env");
+    let req_to = MxcRunRequest::new(
+        SandboxSpec::workspace_write(ws.clone()),
+        vec![
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            "Start-Sleep -Seconds 6; exit 0".into(),
+        ],
+        ws,
+        env_to,
+    )
+    .with_scratch(scratch.clone())
+    .with_timeout(Duration::from_secs(10));
+    let proc_to = spawn_layered_pty(session.get(), &helper_dst, &scratch, req_to, 80, 24)
+        .expect("spawn sleeping process");
+    let waited_to = proc_to.wait_for_exit(500).expect("wait timeout");
+    assert_eq!(waited_to, None, "still-running process must return Ok(None)");
+    let _ = proc_to.terminate();
+    drop(proc_to);
+
+    session.shutdown().expect("clean shutdown");
+}
+
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);

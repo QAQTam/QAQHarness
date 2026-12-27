@@ -11,7 +11,9 @@
 
 mod acl_ledger;
 mod learning_trace;
+mod psec_api;
 mod psec_fb;
+mod psec_policy_result;
 mod psec_pty;
 mod session;
 mod winrt_ops;
@@ -25,6 +27,7 @@ pub use learning_trace::{
     FileDenialEvent, LearningModeSupport, NetworkDenialEvent, PsecDiagnosticRun,
     SandboxDenialReport, query_learning_mode_support, run_psec_diagnostic_command,
 };
+pub use psec_api::{PsecSupport, PsecVersion, query_psec_support};
 pub use psec_pty::{ISO_PSEC_PTY_SUBCOMMAND, iso_psec_pty_main};
 pub use session::{APP_ID, LayeredAgentSession, recover_orphans};
 pub use winrt_ops::IsoProcessHandle;
@@ -42,6 +45,7 @@ pub enum IsoErrorCode {
     WinRtError,
     ProcessError,
     PsecError,
+    EnterprisePolicyBlocked,
 }
 
 /// Structured diagnostic payload populated from `IIsoSessionError` and
@@ -258,6 +262,7 @@ pub(crate) fn probe_layered_conpty_psec(helper_exe: &Path) -> Result<String, Iso
                 format!("prepare layered preflight dirs: {err}"),
             )
         })?;
+    let t_copy = std::time::Instant::now();
     let helper_dst = bin_dir.join("qaqh-iso-probe-helper.exe");
     std::fs::copy(helper_exe, &helper_dst).map_err(|err| {
         IsoError::new(
@@ -265,12 +270,15 @@ pub(crate) fn probe_layered_conpty_psec(helper_exe: &Path) -> Result<String, Iso
             format!("stage helper binary for layered preflight: {err}"),
         )
     })?;
+    let copy_ms = t_copy.elapsed().as_millis();
 
+    let t_session = std::time::Instant::now();
     let session = LayeredAgentSession::create(
         wal,
         &[ws.clone(), scratch.clone()],
         &[bin_dir],
     )?;
+    let session_ms = t_session.elapsed().as_millis();
     let probe_file = ws.join("probe.txt");
     let ok_file = ws.join("ok.txt");
     let git_pwn = git_dir.join("pwn.txt");
@@ -318,23 +326,70 @@ pub(crate) fn probe_layered_conpty_psec(helper_exe: &Path) -> Result<String, Iso
     .with_scratch(scratch.clone())
     .with_timeout(Duration::from_secs(20));
 
+    let t_spawn = std::time::Instant::now();
     let proc = spawn_layered_pty(&session, &helper_dst, &scratch, req, 100, 30)?;
+    let spawn_ms = t_spawn.elapsed().as_millis();
     let mut stdout_reader = proc.clone_stdout()?;
+    let captured_bytes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let captured_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let bytes_ref = std::sync::Arc::clone(&captured_bytes);
+    let tail_ref = std::sync::Arc::clone(&captured_tail);
     let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_reader.read_to_end(&mut buf);
-        buf.len()
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stdout_reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    bytes_ref.fetch_add(n, Ordering::Relaxed);
+                    if let Ok(mut tail) = tail_ref.lock() {
+                        tail.extend_from_slice(&chunk[..n]);
+                        if tail.len() > 2048 {
+                            let drop_len = tail.len() - 2048;
+                            tail.drain(..drop_len);
+                        }
+                    }
+                }
+            }
+        }
     });
-    let exit_code = proc.wait_for_exit(20_000)?.ok_or_else(|| {
-        let _ = proc.terminate();
-        IsoError::new(IsoErrorCode::ProcessError, "layered preflight probe timed out")
-    })?;
+
+    let t_wait = std::time::Instant::now();
+    let wait_res = proc.wait_for_exit(20_000);
+    let wait_ms = t_wait.elapsed().as_millis();
+    let exit_code = match wait_res {
+        Ok(Some(code)) => code,
+        Ok(None) => {
+            let _ = proc.terminate();
+            drop(proc);
+            let t_down = std::time::Instant::now();
+            let _ = session.shutdown();
+            let shutdown_ms = t_down.elapsed().as_millis();
+            let _ = reader.join();
+            let tail = format_output_tail(&captured_tail, captured_bytes.load(Ordering::Relaxed));
+            return Err(IsoError::new(
+                IsoErrorCode::ProcessError,
+                format!(
+                    "layered preflight probe timed out (copy={copy_ms}ms session={session_ms}ms spawn={spawn_ms}ms wait={wait_ms}ms shutdown={shutdown_ms}ms; {tail})"
+                ),
+            ));
+        }
+        Err(err) => {
+            let _ = proc.terminate();
+            drop(proc);
+            let _ = session.shutdown();
+            let _ = reader.join();
+            return Err(err);
+        }
+    };
     drop(proc);
-    let conpty_bytes = reader.join().unwrap_or(0);
+    let _ = reader.join();
+    let conpty_bytes = captured_bytes.load(Ordering::Relaxed);
     let probe_text = std::fs::read_to_string(&probe_file).unwrap_or_default();
     let ok_written = ok_file.exists();
     let git_escaped = git_pwn.exists();
+    let t_down = std::time::Instant::now();
     session.shutdown()?;
+    let shutdown_ms = t_down.elapsed().as_millis();
 
     let checks = [
         (exit_code == 0, "exit_code==0"),
@@ -360,14 +415,33 @@ pub(crate) fn probe_layered_conpty_psec(helper_exe: &Path) -> Result<String, Iso
         .map(|(_, name)| *name)
         .collect();
     if !failed.is_empty() {
+        let tail = format_output_tail(&captured_tail, conpty_bytes);
         return Err(IsoError::new(
             IsoErrorCode::PsecError,
-            format!("layered ConPTY×PSEC probe failed assertions [{}]", failed.join(", ")),
+            format!(
+                "layered ConPTY×PSEC probe failed assertions [{}] (exit_code={exit_code} copy={copy_ms}ms session={session_ms}ms spawn={spawn_ms}ms wait={wait_ms}ms shutdown={shutdown_ms}ms; {tail})",
+                failed.join(", ")
+            ),
         ));
     }
     Ok(format!(
         "双层 AgentUser (S-1-5-32-586) × PSEC (Low IL) + 原生 ConPTY (100x30, {conpty_bytes}B) 实测通过"
     ))
+}
+
+fn format_output_tail(tail: &std::sync::Mutex<Vec<u8>>, total_bytes: usize) -> String {
+    let raw = tail.lock().map(|g| g.clone()).unwrap_or_default();
+    if raw.is_empty() {
+        return format!("output={total_bytes}B");
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let compact: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = compact.trim();
+    let snippet: String = trimmed.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("output={total_bytes}B tail=\"{snippet}\"")
 }
 
 fn encode_base64(input: &[u8]) -> String {

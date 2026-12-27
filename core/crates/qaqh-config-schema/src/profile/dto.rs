@@ -43,6 +43,9 @@ pub struct GoalsDto {
 pub struct ExecDto {
 
     pub default_shell: Option<String>,
+
+    #[serde(default)]
+    pub shell_paths: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +170,15 @@ pub struct ExecPatch {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_shell: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_paths: Option<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+pub const CONFIGURABLE_SHELL_DIALECTS: &[&str] = &["pwsh", "bash", "zsh", "sh"];
+
+pub fn is_configurable_shell_dialect(name: &str) -> bool {
+    CONFIGURABLE_SHELL_DIALECTS.contains(&name)
 }
 
 impl ConfigPatch {
@@ -192,6 +204,23 @@ impl ConfigPatch {
             && v == 0
         {
             return Err("goals.maxTokenBudget 必须大于 0（null = 清除上限）".to_string());
+        }
+        if let Some(exec) = &self.exec
+            && let Some(paths) = &exec.shell_paths
+        {
+            for (dialect, value) in paths {
+                let key = dialect.trim().to_ascii_lowercase();
+                if !is_configurable_shell_dialect(&key) {
+                    return Err(format!(
+                        "exec.shellPaths 仅支持 pwsh / bash / zsh / sh，收到 '{dialect}'"
+                    ));
+                }
+                if let Some(path) = value
+                    && path.contains('\0')
+                {
+                    return Err(format!("exec.shellPaths.{key} 不得包含 NUL 字符"));
+                }
+            }
         }
         if let Some(mcp) = &self.mcp {
             if mcp.auto_mode == Some(false) {
@@ -276,6 +305,7 @@ mod tests {
         assert!(dto.goals.enabled);
         assert_eq!(dto.goals.max_token_budget, None);
         assert_eq!(dto.exec.default_shell.as_deref(), Some("bash"));
+        assert!(dto.exec.shell_paths.is_empty());
         assert!(dto.sandbox.enabled);
         assert_eq!(dto.session_idle_unload_secs, 900);
         assert!(!dto.mcp.enabled);
@@ -360,5 +390,36 @@ mod tests {
         assert!(good.validate().is_ok());
         assert!(!good.is_empty());
         assert!(ConfigPatch::default().is_empty());
+    }
+
+    #[test]
+    fn shell_paths_patch_validates_dialects_and_roundtrips() {
+        let mut paths = std::collections::BTreeMap::new();
+        paths.insert("pwsh".to_string(), Some(r"D:\tools\pwsh-rs.exe".to_string()));
+        paths.insert("bash".to_string(), None);
+        let patch = ConfigPatch {
+            exec: Some(ExecPatch {
+                default_shell: None,
+                shell_paths: Some(paths),
+            }),
+            ..Default::default()
+        };
+        patch.validate().expect("valid shell_paths patch");
+        let v = serde_json::to_value(&patch).expect("serialize");
+        assert_eq!(v["exec"]["shellPaths"]["pwsh"], json!(r"D:\tools\pwsh-rs.exe"));
+        assert!(v["exec"]["shellPaths"]["bash"].is_null());
+        let back: ConfigPatch = serde_json::from_value(v).expect("deserialize");
+        assert_eq!(back, patch);
+
+        let mut bad = std::collections::BTreeMap::new();
+        bad.insert("cmd".to_string(), Some(r"C:\Windows\System32\cmd.exe".to_string()));
+        let bad_patch = ConfigPatch {
+            exec: Some(ExecPatch {
+                default_shell: None,
+                shell_paths: Some(bad),
+            }),
+            ..Default::default()
+        };
+        assert!(bad_patch.validate().is_err(), "cmd must be rejected");
     }
 }

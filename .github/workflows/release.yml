@@ -57,7 +57,9 @@ jobs:
           - os: windows-latest
             component: core
             workspace: core
-            bin_path: core/target/release/qaqh.exe
+            bin_path: |
+              core/target/release/qaqh.exe
+              core/target/release/qaqh-sandbox-exec.exe
           - os: windows-latest
             component: desktop
             workspace: desktop
@@ -73,7 +75,9 @@ jobs:
           - os: ubuntu-latest
             component: core
             workspace: core
-            bin_path: core/target/release/qaqh
+            bin_path: |
+              core/target/release/qaqh
+              core/target/release/qaqh-sandbox-exec
           - os: ubuntu-latest
             component: desktop
             workspace: desktop
@@ -163,7 +167,7 @@ jobs:
 
       - name: Restore executable permissions (Unix)
         if: runner.os != 'Windows'
-        run: chmod +x core/target/release/qaqh desktop/target/release/qaqh-gpui tui/target/release/qaqh-tui
+        run: chmod +x core/target/release/qaqh core/target/release/qaqh-sandbox-exec desktop/target/release/qaqh-gpui tui/target/release/qaqh-tui
 
       - name: Install Linux runtime libraries for --version check
         if: runner.os == 'Linux'

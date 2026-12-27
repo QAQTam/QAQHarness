@@ -102,6 +102,9 @@ pub struct PersistentExecConfig {
     pub default_shell: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_paths: Option<std::collections::BTreeMap<String, String>>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]

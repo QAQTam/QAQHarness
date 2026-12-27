@@ -58,6 +58,8 @@ pub struct GlobalConfigInputs {
     pub soft_handoff: Entity<InputState>,
     pub idle_unload: Entity<InputState>,
     pub default_shell: Entity<InputState>,
+    pub pwsh_path: Entity<InputState>,
+    pub bash_path: Entity<InputState>,
     pub goal_budget: Entity<InputState>,
     pub seeded: bool,
 }
@@ -270,6 +272,8 @@ impl DaemonStore {
             soft_handoff: cx.new(|cx| InputState::new(window, cx).placeholder("0（关闭）")),
             idle_unload: cx.new(|cx| InputState::new(window, cx).placeholder("秒，0 为关闭")),
             default_shell: cx.new(|cx| InputState::new(window, cx).placeholder("auto")),
+            pwsh_path: cx.new(|cx| InputState::new(window, cx).placeholder("自动探测")),
+            bash_path: cx.new(|cx| InputState::new(window, cx).placeholder("自动探测")),
             goal_budget: cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限")),
             seeded: false,
         };
@@ -384,6 +388,18 @@ impl DaemonStore {
             .as_deref()
             .unwrap_or("auto")
             .to_owned();
+        let pwsh_path = config
+            .exec
+            .shell_paths
+            .get("pwsh")
+            .cloned()
+            .unwrap_or_default();
+        let bash_path = config
+            .exec
+            .shell_paths
+            .get("bash")
+            .cloned()
+            .unwrap_or_default();
         let budget = config
             .goals
             .max_token_budget
@@ -404,6 +420,12 @@ impl DaemonStore {
         self.global_inputs
             .default_shell
             .update(cx, |f, cx| f.set_value(&shell, window, cx));
+        self.global_inputs
+            .pwsh_path
+            .update(cx, |f, cx| f.set_value(&pwsh_path, window, cx));
+        self.global_inputs
+            .bash_path
+            .update(cx, |f, cx| f.set_value(&bash_path, window, cx));
         self.global_inputs
             .goal_budget
             .update(cx, |f, cx| f.set_value(&budget, window, cx));

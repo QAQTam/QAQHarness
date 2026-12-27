@@ -83,7 +83,8 @@ impl IsoPtySession {
         if self.handle.is_running() == Some(true) {
             return Ok(None);
         }
-        match self.handle.wait_for_exit(0) {
+        // IsoSessionProcess::WaitForExit(0) blocks indefinitely; poll with 1ms.
+        match self.handle.wait_for_exit(1) {
             Ok(Some(code)) => {
                 let exit = qaqh_tool_pty::SessionExit { code: Some(code) };
                 self.terminal = Some(exit.clone());

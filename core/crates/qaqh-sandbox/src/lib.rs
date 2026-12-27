@@ -86,6 +86,27 @@ pub struct SandboxLaunch {
 }
 
 #[cfg(feature = "host")]
+const HELPER_BINARY_NAME: &str = if cfg!(windows) {
+    "qaqh-sandbox-exec.exe"
+} else {
+    "qaqh-sandbox-exec"
+};
+
+/// Prefer a dedicated sibling `qaqh-sandbox-exec` binary (small footprint,
+/// no host daemon dependencies) when bundled alongside `current_exe`;
+/// otherwise fall back to `current_exe` (single-binary dev layout).
+#[cfg(feature = "host")]
+fn resolve_helper_exe(current_exe: &std::path::Path) -> PathBuf {
+    if let Some(dir) = current_exe.parent() {
+        let sibling = dir.join(HELPER_BINARY_NAME);
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    current_exe.to_path_buf()
+}
+
+#[cfg(feature = "host")]
 pub fn configure_from_current_exe() -> SandboxCapabilities {
     let capabilities = SandboxCapabilities::detect();
 
@@ -115,7 +136,9 @@ pub fn configure_from_current_exe() -> SandboxCapabilities {
     if register_helper {
         match std::env::current_exe() {
             Ok(current) => {
-                set_helper_path(current);
+                let helper = resolve_helper_exe(&current);
+                log::info!("sandbox: helper executable = {}", helper.display());
+                set_helper_path(helper);
             }
             Err(error) => {
                 log::warn!(
@@ -894,6 +917,21 @@ mod tests {
         .expect("denial");
         assert_eq!(denial.reason, SandboxDenialReason::ReadOnlyFileSystem);
         assert_eq!(denial.backend, SandboxBackend::LinuxBubblewrap);
+    }
+
+    #[test]
+    fn resolve_helper_exe_prefers_sibling_binary_when_present() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon = dir.path().join(if cfg!(windows) { "qaqh.exe" } else { "qaqh" });
+        std::fs::write(&daemon, b"daemon").expect("write daemon");
+
+        // No sibling helper: fall back to current exe.
+        assert_eq!(resolve_helper_exe(&daemon), daemon);
+
+        // Dedicated sibling helper present: prefer it.
+        let helper = dir.path().join(HELPER_BINARY_NAME);
+        std::fs::write(&helper, b"helper").expect("write helper");
+        assert_eq!(resolve_helper_exe(&daemon), helper);
     }
 
     #[test]

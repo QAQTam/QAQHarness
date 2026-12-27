@@ -35,6 +35,7 @@ identifier = "io.github.QAQTam.QAQHarness"
 binaries = [
     { path = "qaqh-gpui", main = true },
     { path = "qaqh" },
+    { path = "qaqh-sandbox-exec" },
     { path = "qaqh-tui" },
     { path = "qaqh-pet" },
 ]
@@ -51,6 +52,8 @@ Section "StopRunningQAQHarness"
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM qaqh-gpui.exe'
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM qaqh.exe'
+  Pop $0
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM qaqh-sandbox-exec.exe'
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM qaqh-tui.exe'
   Pop $0

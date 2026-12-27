@@ -174,9 +174,9 @@ build-core profile="release":
     fi
     if [ "{{profile}}" = "release" ]; then
         CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-            cargo build --release --locked -p qaqh-core --bin qaqh
+            cargo build --release --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec
     else
-        cargo build --locked -p qaqh-core --bin qaqh
+        cargo build --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec
     fi
 
 # 1b. 本机专属指令集编译（自动对齐当前 CPU：如 Ivy Bridge 启 SSE4.2/AES-NI/ERMS 且零 AVX2 SIGILL 风险）
@@ -219,7 +219,7 @@ pgo-core jobs="2":
 [windows]
 [working-directory: 'core']
 build-core profile="release":
-    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked -p qaqh-core --bin qaqh } else { cargo build --locked -p qaqh-core --bin qaqh }
+    $env:CARGO_TARGET_DIR = "{{core_target}}"; if ("{{profile}}" -eq "release") { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"; cargo build --release --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec } else { cargo build --locked -p qaqh-core --bin qaqh -p qaqh-sandbox --bin qaqh-sandbox-exec }
 
 # 2. 编译桌面端（默认 release；可传 debug；设 QAQH_TARGET_CPU=ivybridge/native 开启本机指令集）
 [unix]

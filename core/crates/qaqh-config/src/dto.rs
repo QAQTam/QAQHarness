@@ -50,6 +50,7 @@ pub fn to_dto(cfg: &Config) -> ConfigDto {
         },
         exec: ExecDto {
             default_shell: cfg.exec.default_shell.clone(),
+            shell_paths: cfg.exec.shell_paths.clone(),
         },
         sandbox: SandboxDto {
             enabled: cfg.sandbox.enabled,
@@ -73,12 +74,24 @@ pub fn apply_patch(cfg: &mut Config, patch: &ConfigPatch) -> Result<(), String> 
 
         cfg.permission_level = u8::try_from(v).unwrap_or(1);
     }
-    if let Some(exec) = &patch.exec
-        && let Some(v) = &exec.default_shell
-    {
-
-        let shell = v.trim().to_ascii_lowercase();
-        cfg.exec.default_shell = (!shell.is_empty() && shell != "auto").then_some(shell);
+    if let Some(exec) = &patch.exec {
+        if let Some(v) = &exec.default_shell {
+            let shell = v.trim().to_ascii_lowercase();
+            cfg.exec.default_shell = (!shell.is_empty() && shell != "auto").then_some(shell);
+        }
+        if let Some(paths) = &exec.shell_paths {
+            for (dialect, value) in paths {
+                let key = dialect.trim().to_ascii_lowercase();
+                match value.as_deref().map(str::trim) {
+                    Some(path) if !path.is_empty() => {
+                        cfg.exec.shell_paths.insert(key, path.to_string());
+                    }
+                    _ => {
+                        cfg.exec.shell_paths.remove(&key);
+                    }
+                }
+            }
+        }
     }
     if let Some(v) = patch.session_idle_unload_secs {
         cfg.session_idle_unload_secs = v;
@@ -165,6 +178,10 @@ mod tests {
         let patch = ConfigPatch {
             exec: Some(qaqh_config_schema::profile::ExecPatch {
                 default_shell: Some("Bash".into()),
+                shell_paths: Some(std::collections::BTreeMap::from([(
+                    "PWSH".into(),
+                    Some(r"D:\tools\pwsh-rs.exe".into()),
+                )])),
             }),
             session_idle_unload_secs: Some(900),
             soft_handoff_tokens: Some(300_000),
@@ -173,6 +190,10 @@ mod tests {
         apply_patch(&mut cfg, &patch).expect("apply");
 
         assert_eq!(cfg.exec.default_shell.as_deref(), Some("bash"));
+        assert_eq!(
+            cfg.exec.shell_paths.get("pwsh").map(String::as_str),
+            Some(r"D:\tools\pwsh-rs.exe")
+        );
         assert_eq!(cfg.session_idle_unload_secs, 900);
         assert_eq!(cfg.soft_handoff_tokens, 300_000);
         assert_eq!(to_dto(&cfg).soft_handoff_tokens, 300_000);
@@ -180,6 +201,7 @@ mod tests {
         let auto = ConfigPatch {
             exec: Some(qaqh_config_schema::profile::ExecPatch {
                 default_shell: Some("auto".into()),
+                shell_paths: Some(std::collections::BTreeMap::from([("pwsh".into(), None)])),
             }),
             session_idle_unload_secs: Some(0),
             soft_handoff_tokens: Some(0),
@@ -187,6 +209,7 @@ mod tests {
         };
         apply_patch(&mut cfg, &auto).expect("apply");
         assert_eq!(cfg.exec.default_shell, None);
+        assert!(cfg.exec.shell_paths.is_empty());
         assert_eq!(cfg.session_idle_unload_secs, 0);
         assert_eq!(cfg.soft_handoff_tokens, 0);
     }

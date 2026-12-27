@@ -235,6 +235,11 @@ pub(crate) fn sandbox_argv(
     let Some(program) = argv.first() else {
         return Err(MxcError::invalid_request("sandbox argv must not be empty"));
     };
+    if let Some(configured) = super::shell::shell_path_override("pwsh")
+        && program.eq_ignore_ascii_case(&configured)
+    {
+        return Ok(argv.to_vec());
+    }
     let normalized = program.replace('/', "\\").to_ascii_lowercase();
     let file_name = normalized.rsplit('\\').next().unwrap_or(normalized.as_str());
     let has_separator = normalized.contains('\\');

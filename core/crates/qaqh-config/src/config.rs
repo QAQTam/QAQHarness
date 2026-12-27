@@ -11,6 +11,8 @@ pub struct ExecConfig {
 
     pub default_shell: Option<String>,
 
+    pub shell_paths: std::collections::BTreeMap<String, String>,
+
     pub env: std::collections::BTreeMap<String, String>,
 
     pub resource_guard: qaqh_config_schema::resource_guard::ResourceGuardConfigDto,
@@ -661,6 +663,20 @@ impl Config {
                     let shell = shell.trim().to_ascii_lowercase();
                     (!shell.is_empty() && shell != "auto").then_some(shell)
                 });
+                let mut shell_paths = std::collections::BTreeMap::new();
+                for (dialect, path) in exec.shell_paths.unwrap_or_default() {
+                    let key = dialect.trim().to_ascii_lowercase();
+                    if !qaqh_config_schema::profile::dto::is_configurable_shell_dialect(&key) {
+                        return Err(ConfigError::Invalid(format!(
+                            "[exec.shell_paths] 仅支持 pwsh / bash / zsh / sh，收到 '{dialect}'"
+                        )));
+                    }
+                    let trimmed = path.trim();
+                    if !trimmed.is_empty() {
+                        shell_paths.insert(key, trimmed.to_string());
+                    }
+                }
+                cfg.exec.shell_paths = shell_paths;
                 cfg.exec.env = exec.env.unwrap_or_default();
                 cfg.exec.resource_guard =
                     qaqh_config_schema::resource_guard::from_persistent(exec.resource_guard.as_ref());
@@ -777,6 +793,8 @@ falling back to 1 (read-only)"
                         !shell.is_empty() && !shell.eq_ignore_ascii_case("auto")
                     })
                     .cloned(),
+                shell_paths: (!self.exec.shell_paths.is_empty())
+                    .then(|| self.exec.shell_paths.clone()),
                 env: (!self.exec.env.is_empty()).then(|| self.exec.env.clone()),
                 resource_guard: self.exec.resource_guard.to_persistent(),
             }),
@@ -980,6 +998,7 @@ mod c3_migration_tests {
         let auto = Config {
             exec: ExecConfig {
                 default_shell: Some("auto".into()),
+                shell_paths: Default::default(),
                 env: Default::default(),
                 resource_guard: Default::default(),
             },
@@ -990,6 +1009,35 @@ mod c3_migration_tests {
             Config::load_from_paths_with(store, secrets).expect("reload normalized config");
         assert_eq!(reloaded.exec.default_shell, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exec_shell_paths_load_reject_unknown_and_roundtrip() {
+        let (dir, store, secrets) = setup(
+            "exec-shell-paths",
+            "[exec.shell_paths]\nPWSH = 'D:\\pwsh-rs.exe'\nbash = '  '\n",
+        );
+        let cfg = Config::load_from_paths_with(store.clone(), secrets.clone()).expect("load");
+        assert_eq!(
+            cfg.exec.shell_paths.get("pwsh").map(String::as_str),
+            Some(r"D:\pwsh-rs.exe")
+        );
+        assert!(!cfg.exec.shell_paths.contains_key("bash"));
+
+        cfg.save_with(&store, &secrets).expect("save");
+        let text = std::fs::read_to_string(dir.join("config.toml")).expect("read back");
+        assert!(text.contains("[exec.shell_paths]"), "{text}");
+        assert!(text.contains("pwsh ="), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (bad_dir, bad_store, bad_secrets) = setup(
+            "exec-shell-paths-bad",
+            "[exec.shell_paths]\ncmd = 'C:\\Windows\\System32\\cmd.exe'\n",
+        );
+        let err = Config::load_from_paths_with(bad_store, bad_secrets)
+            .expect_err("unknown shell_paths key must fail closed");
+        assert!(err.to_string().contains("cmd"), "{err}");
+        let _ = std::fs::remove_dir_all(&bad_dir);
     }
 
     #[test]

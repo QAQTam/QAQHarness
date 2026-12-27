@@ -1,5 +1,5 @@
 ﻿# Windows 底层打包实现（cargo-packager NSIS），由统一入口 `just release` 调用。
-# 交付 qaqh / qaqh-gpui / qaqh-tui / qaqh-pet 四个原生二进制，绝不含任何
+# 交付 qaqh / qaqh-sandbox-exec / qaqh-gpui / qaqh-tui / qaqh-pet 五个原生二进制，绝不含任何
 # shell/cmd 过渡包装脚本（ADR-0062 §2.6 / ADR-0063 §2.1）。
 # 产物统一落到根 package/（与 Linux/macOS 的 package.py 同目录），不再写到 desktop/target。
 #
@@ -156,10 +156,11 @@ if (-not $SkipBuild) {
 }
 
 $coreBin = Join-Path $CoreTarget "$Profile/qaqh$Suffix"
+$sandboxBin = Join-Path $CoreTarget "$Profile/qaqh-sandbox-exec$Suffix"
 $desktopBin = Join-Path $DesktopTarget "$Profile/qaqh-gpui$Suffix"
 $tuiBin = Join-Path $TuiTarget "$Profile/qaqh-tui$Suffix"
 $petBin = Join-Path $PetTarget "$Profile/qaqh-pet$Suffix"
-foreach ($bin in @($coreBin, $desktopBin, $tuiBin, $petBin)) {
+foreach ($bin in @($coreBin, $sandboxBin, $desktopBin, $tuiBin, $petBin)) {
     if (-not (Test-Path $bin)) { throw "缺少构建产物：$bin" }
 }
 
@@ -173,8 +174,8 @@ Write-Host "[nsis] 核心自报版本：$reported"
 
 if ($thumb) {
     $signTool = Resolve-SignTool
-    Write-Host "[nsis] 2d/6 Authenticode 三重签名（SHA256 + SHA384 + SHA512）qaqh / qaqh-tui / qaqh-pet"
-    foreach ($bin in @($coreBin, $tuiBin, $petBin)) {
+    Write-Host "[nsis] 2d/6 Authenticode 三重签名（SHA256 + SHA384 + SHA512）qaqh / qaqh-sandbox-exec / qaqh-tui / qaqh-pet"
+    foreach ($bin in @($coreBin, $sandboxBin, $tuiBin, $petBin)) {
         $signArgs = @('sign', '/fd', 'SHA256', '/sha1', $thumb)
         if ($tsaUrl) {
             $signArgs += @('/tr', $tsaUrl, '/td', 'SHA256')
@@ -187,11 +188,12 @@ if ($thumb) {
     }
 }
 
-Write-Host "[nsis] 4/6 暂存 qaqh / qaqh-tui / qaqh-pet 到 desktop target（cargo-packager 从 cargo metadata 派生 binaries_dir）"
+Write-Host "[nsis] 4/6 暂存 qaqh / qaqh-sandbox-exec / qaqh-tui / qaqh-pet 到 desktop target（cargo-packager 从 cargo metadata 派生 binaries_dir）"
 foreach ($pair in @(
-    @{ Src = $coreBin; Dst = (Join-Path $DesktopTarget "$Profile/qaqh$Suffix") },
-    @{ Src = $tuiBin;  Dst = (Join-Path $DesktopTarget "$Profile/qaqh-tui$Suffix") },
-    @{ Src = $petBin;  Dst = (Join-Path $DesktopTarget "$Profile/qaqh-pet$Suffix") }
+    @{ Src = $coreBin;    Dst = (Join-Path $DesktopTarget "$Profile/qaqh$Suffix") },
+    @{ Src = $sandboxBin; Dst = (Join-Path $DesktopTarget "$Profile/qaqh-sandbox-exec$Suffix") },
+    @{ Src = $tuiBin;     Dst = (Join-Path $DesktopTarget "$Profile/qaqh-tui$Suffix") },
+    @{ Src = $petBin;     Dst = (Join-Path $DesktopTarget "$Profile/qaqh-pet$Suffix") }
 )) {
     if ($pair.Dst -ne $pair.Src) {
         Copy-Item -Force $pair.Src $pair.Dst
@@ -233,7 +235,7 @@ if (-not $artifacts) {
     throw "cargo packager 报告成功但未在 $DistDir 下发现 NSIS 安装包（*.exe / setup|install）"
 }
 if ($thumb) {
-    Write-Host "[nsis] 6/6 追加嵌套签名（SHA384 + SHA512）并验签：qaqh-gpui / qaqh / qaqh-tui / qaqh-pet / 安装包"
+    Write-Host "[nsis] 6/6 追加嵌套签名（SHA384 + SHA512）并验签：qaqh-gpui / qaqh / qaqh-sandbox-exec / qaqh-tui / qaqh-pet / 安装包"
     $signTool = Resolve-SignTool
     foreach ($artifact in $artifacts) {
         Invoke-AppendNestedSignatures -SignTool $signTool -Path $artifact.FullName -Thumb $thumb -TsaUrl $tsaUrl
@@ -242,6 +244,7 @@ if ($thumb) {
     foreach ($bin in @(
         $desktopBin,
         (Join-Path $DesktopTarget "$Profile/qaqh$Suffix"),
+        (Join-Path $DesktopTarget "$Profile/qaqh-sandbox-exec$Suffix"),
         (Join-Path $DesktopTarget "$Profile/qaqh-tui$Suffix"),
         (Join-Path $DesktopTarget "$Profile/qaqh-pet$Suffix")
     )) {

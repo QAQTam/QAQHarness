@@ -10,7 +10,7 @@
 //! temp-file cleanup.
 
 use std::collections::HashSet;
-use std::ffi::{OsStr, c_void};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
@@ -26,9 +26,7 @@ use windows::Win32::System::Diagnostics::Etw::{
     PROCESSTRACE_HANDLE, PROPERTY_DATA_DESCRIPTOR, ProcessTrace, TdhGetProperty,
     TdhGetPropertySize,
 };
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows::Win32::System::LibraryLoader::GetProcAddress;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -37,7 +35,8 @@ use windows::Win32::System::Threading::{
 };
 use windows_core::{BOOL, GUID, HRESULT, PCSTR, PCWSTR, PWSTR};
 
-use super::psec_fb::encode_psec_v1_with_learning_log;
+use super::psec_api::{PsecApi, load_processmodel_module};
+use super::psec_fb::encode_psec;
 use super::{IsoError, IsoErrorCode};
 
 const TRACE_SOURCE_ACCESS: i32 = 0x1;
@@ -63,8 +62,6 @@ type PfnStartTraceWithOptions = unsafe extern "system" fn(HANDLE, i32, *mut HAND
 type PfnStartTraceLegacy = unsafe extern "system" fn(HANDLE, *mut HANDLE) -> HRESULT;
 type PfnStopTrace = unsafe extern "system" fn(HANDLE, PCWSTR) -> HRESULT;
 type PfnCloseTrace = unsafe extern "system" fn(HANDLE);
-type PfnCreatePsec = unsafe extern "system" fn(*const c_void, u32, u32, *mut HANDLE) -> HRESULT;
-type PfnClosePsec = unsafe extern "system" fn(HANDLE);
 
 /// Runtime capability snapshot for PSEC Learning Mode tracing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -168,22 +165,6 @@ struct LoadedTraceApi {
     stop: PfnStopTrace,
     close: PfnCloseTrace,
     support: LearningModeSupport,
-}
-
-fn load_processmodel_module() -> Result<HMODULE, IsoError> {
-    let dll: Vec<u16> = OsStr::new("processmodel.dll")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: restricted to System32 via LOAD_LIBRARY_SEARCH_SYSTEM32.
-    unsafe { LoadLibraryExW(PCWSTR(dll.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.map_err(
-        |err| {
-            IsoError::new(
-                IsoErrorCode::PsecError,
-                format!("LoadLibraryExW(processmodel.dll) failed: {err}"),
-            )
-        },
-    )
 }
 
 fn load_trace_api() -> Result<LoadedTraceApi, IsoError> {
@@ -375,57 +356,17 @@ pub fn run_psec_diagnostic_command(
     cwd: &Path,
     timeout_ms: u32,
 ) -> Result<PsecDiagnosticRun, IsoError> {
-    let module = load_processmodel_module()?;
-    let create_raw = unsafe {
-        GetProcAddress(
-            module,
-            PCSTR(c"CreateProcessSecurityEnvironment".as_ptr().cast()),
-        )
-    }
-    .ok_or_else(|| {
-        IsoError::new(
-            IsoErrorCode::PsecError,
-            "processmodel.dll missing CreateProcessSecurityEnvironment",
-        )
-    })?;
-    let close_raw = unsafe {
-        GetProcAddress(
-            module,
-            PCSTR(c"CloseProcessSecurityEnvironment".as_ptr().cast()),
-        )
-    }
-    .ok_or_else(|| {
-        IsoError::new(
-            IsoErrorCode::PsecError,
-            "processmodel.dll missing CloseProcessSecurityEnvironment",
-        )
-    })?;
-    let create_fn: PfnCreatePsec = unsafe { core::mem::transmute(create_raw) };
-    let close_fn: PfnClosePsec = unsafe { core::mem::transmute(close_raw) };
-
-    let fb = encode_psec_v1_with_learning_log(readwrite, readonly, denied, network, true);
-    let mut raw_env = HANDLE::default();
-    let hr = unsafe { create_fn(fb.as_ptr().cast(), fb.len() as u32, 0, &mut raw_env) };
-    if hr.is_err() || raw_env.is_invalid() {
-        return Err(IsoError::new(
-            IsoErrorCode::PsecError,
-            format!(
-                "CreateProcessSecurityEnvironment(learningModeLogging) failed (hr=0x{:08X})",
-                hr.0 as u32
-            ),
-        ));
-    }
-
-    struct PsecGuard(HANDLE, PfnClosePsec);
-    impl Drop for PsecGuard {
-        fn drop(&mut self) {
-            if !self.0.is_invalid() {
-                unsafe { (self.1)(self.0) };
-            }
-        }
-    }
-    let env_guard = PsecGuard(raw_env, close_fn);
-    let trace = PsecLearningTrace::start(env_guard.0)?;
+    let api = PsecApi::load()?;
+    let fb = encode_psec(
+        readwrite,
+        readonly,
+        denied,
+        network,
+        api.support().negotiated_version(),
+        true,
+    );
+    let env_guard = api.create_environment(&fb)?;
+    let trace = PsecLearningTrace::start(env_guard.raw())?;
 
     let mut attr_bytes = 0usize;
     let sized = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut attr_bytes) };
@@ -456,7 +397,7 @@ pub fn run_psec_diagnostic_command(
     }
     let _attr_guard = AttrGuard(attr_list);
 
-    let env_slot = Box::new(env_guard.0);
+    let env_slot = Box::new(env_guard.raw());
     unsafe {
         UpdateProcThreadAttribute(
             attr_list,

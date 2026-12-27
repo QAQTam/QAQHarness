@@ -249,6 +249,17 @@ where
         builder.env("GIT_CONFIG_GLOBAL", &config);
     }
 
+    // ---- Configured custom shell binaries (exec.shell_paths) --------------
+    for configured in super::shell::configured_shell_paths() {
+        let exe = Path::new(&configured);
+        if exe.is_absolute()
+            && exe.is_file()
+            && let Some(parent) = exe.parent()
+        {
+            builder.grant_dir(parent);
+        }
+    }
+
     builder.finish(&host_path)
 }
 

@@ -124,12 +124,12 @@ APPS_DIR="$DATA_DIR/applications"
 ICON_BASE="$DATA_DIR/icons/hicolor"
 
 mkdir -p "$PREFIX" "$BIN_DIR" "$APPS_DIR" "$ICON_BASE"
-for file in qaqh qaqh-gpui qaqh-tui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
+for file in qaqh qaqh-sandbox-exec qaqh-gpui qaqh-tui LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md manifest.json; do
     if [ -f "$SRC_DIR/$file" ]; then
         cp -f "$SRC_DIR/$file" "$PREFIX/$file"
     fi
 done
-chmod +x "$PREFIX/qaqh" "$PREFIX/qaqh-gpui" "$PREFIX/qaqh-tui"
+chmod +x "$PREFIX/qaqh" "$PREFIX/qaqh-sandbox-exec" "$PREFIX/qaqh-gpui" "$PREFIX/qaqh-tui"
 ln -sf "$PREFIX/qaqh" "$BIN_DIR/qaqh"
 ln -sf "$PREFIX/qaqh-gpui" "$BIN_DIR/qaqh-gpui"
 ln -sf "$PREFIX/qaqh-tui" "$BIN_DIR/qaqh-tui"
@@ -204,7 +204,7 @@ $SrcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $InstallDir = if ($env:QAQH_INSTALL_DIR) { $env:QAQH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'QAQHarness' }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-foreach ($file in @('qaqh.exe', 'qaqh-gpui.exe', 'qaqh-tui.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY.md', 'manifest.json')) {
+foreach ($file in @('qaqh.exe', 'qaqh-sandbox-exec.exe', 'qaqh-gpui.exe', 'qaqh-tui.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY.md', 'manifest.json')) {
     $src = Join-Path $SrcDir $file
     if (Test-Path $src) {
         Copy-Item -Force $src (Join-Path $InstallDir $file)
@@ -279,11 +279,13 @@ def main() -> None:
     )
     tui_target = Path(args.tui_target_dir) if args.tui_target_dir else repo_root / "tui/target"
     core_bin = core_target / args.profile / f"qaqh{exe}"
+    sandbox_bin = core_target / args.profile / f"qaqh-sandbox-exec{exe}"
     desktop_bin = desktop_target / args.profile / f"qaqh-gpui{exe}"
     tui_bin = tui_target / args.profile / f"qaqh-tui{exe}"
 
     for label, path in [
         ("core qaqh", core_bin),
+        ("sandbox helper qaqh-sandbox-exec", sandbox_bin),
         ("desktop gpui", desktop_bin),
         ("tui qaqh-tui", tui_bin),
     ]:
@@ -318,6 +320,7 @@ def main() -> None:
     bundle_dir.mkdir(parents=True)
 
     shutil.copy2(core_bin, bundle_dir / core_bin.name)
+    shutil.copy2(sandbox_bin, bundle_dir / sandbox_bin.name)
     shutil.copy2(desktop_bin, bundle_dir / desktop_bin.name)
     shutil.copy2(tui_bin, bundle_dir / tui_bin.name)
 

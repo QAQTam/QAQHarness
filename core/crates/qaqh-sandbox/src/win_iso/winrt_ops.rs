@@ -809,8 +809,12 @@ impl IsoProcessHandle {
         })
     }
 
-    /// Wait up to `timeout_ms` for process exit; returns `Ok(Some(exit_code))`
-    /// if exited or `Ok(None)` if still running.
+    /// Wait up to `timeout_ms` for process exit (`0` means infinite in WinRT
+    /// `IsoSessionProcess::WaitForExit`).
+    ///
+    /// Returns `Ok(Some(exit_code))` when exited or `Ok(None)` when the deadline
+    /// elapsed. Unlike Win32 `WaitForSingleObject`, `WaitForExit` returns the
+    /// child exit code directly and uses `-1` as the timeout sentinel.
     pub fn wait_for_exit(&self, timeout_ms: u32) -> Result<Option<i32>, IsoError> {
         let mut status = 0i32;
         unsafe {
@@ -822,12 +826,7 @@ impl IsoProcessHandle {
         }
         .ok()
         .map_err(|err| IsoError::new(IsoErrorCode::ProcessError, format!("WaitForExit: {err}")))?;
-        // WaitForExit returns 0 (WAIT_OBJECT_0) when exited, 258 (WAIT_TIMEOUT) when still running.
-        if status == 0 {
-            Ok(Some(self.exit_code()?))
-        } else {
-            Ok(None)
-        }
+        classify_wait_result(timeout_ms, status, || self.exit_code())
     }
 
     pub fn exit_code(&self) -> Result<i32, IsoError> {
@@ -889,5 +888,53 @@ impl IsoProcessHandle {
         .ok()
         .map_err(|err| IsoError::new(IsoErrorCode::ProcessError, format!("ErrorHandle: {err}")))?;
         Ok(Box::new(dup_handle_to_file(raw)?))
+    }
+}
+
+const WAIT_FOR_EXIT_TIMEOUT: i32 = -1;
+const STILL_ACTIVE: i32 = 259;
+
+/// Interpret `IIsoSessionProcess::WaitForExit(timeout_ms)` matching
+/// Microsoft's `mxc-sdk` `plan_wait` contract:
+/// - `timeout_ms == 0` is an infinite wait, so `status` is always the exit code.
+/// - Any `status != -1` is the child's exit code (NOT `WAIT_OBJECT_0`).
+/// - `status == -1` is disambiguated via `ExitCode()`: `-1` means legitimate
+///   exit `-1`, while `STILL_ACTIVE (259)` or any other code means timeout.
+fn classify_wait_result(
+    timeout_ms: u32,
+    status: i32,
+    exit_code: impl FnOnce() -> Result<i32, IsoError>,
+) -> Result<Option<i32>, IsoError> {
+    if timeout_ms == 0 || status != WAIT_FOR_EXIT_TIMEOUT {
+        return Ok(Some(status));
+    }
+    match exit_code()? {
+        STILL_ACTIVE => Ok(None),
+        WAIT_FOR_EXIT_TIMEOUT => Ok(Some(WAIT_FOR_EXIT_TIMEOUT)),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_wait_result_matches_isosession_contract() {
+        let never = || -> Result<i32, IsoError> { panic!("exit_code should not be queried") };
+        assert_eq!(classify_wait_result(5_000, 0, never).unwrap(), Some(0));
+        assert_eq!(classify_wait_result(5_000, 1, never).unwrap(), Some(1));
+        assert_eq!(classify_wait_result(5_000, 7, never).unwrap(), Some(7));
+        assert_eq!(classify_wait_result(0, -1, never).unwrap(), Some(-1));
+
+        // Real timeout: sentinel -1 with STILL_ACTIVE (259).
+        assert_eq!(
+            classify_wait_result(5_000, -1, || Ok(STILL_ACTIVE)).unwrap(),
+            None
+        );
+        // Legitimate exit code -1.
+        assert_eq!(classify_wait_result(5_000, -1, || Ok(-1)).unwrap(), Some(-1));
+        // Deadline elapsed right before process exited.
+        assert_eq!(classify_wait_result(5_000, -1, || Ok(0)).unwrap(), None);
     }
 }

@@ -8,25 +8,25 @@
 //! process with `EXTENDED_STARTUPINFO_PRESENT + PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT`
 //! inheriting the `IsoSession` ConPTY (`bInheritHandles=true`, no `CREATE_NO_WINDOW`).
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use qaqh_config_schema::policy::NetworkPolicy;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, HMODULE};
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, WAIT_TIMEOUT,
 };
 use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
-use windows_core::{HRESULT, PCSTR, PCWSTR, PWSTR};
+use windows_core::{PCWSTR, PWSTR};
 
-use super::psec_fb::encode_psec_v1;
+use super::psec_api::PsecApi;
+use super::psec_fb::encode_psec;
 use super::{IsoError, IsoErrorCode};
 
 /// Hidden subcommand dispatched by `qaqh_sandbox::helper_main()`.
@@ -34,15 +34,6 @@ pub const ISO_PSEC_PTY_SUBCOMMAND: &str = "__qaqh-sandbox-iso-psec-pty";
 
 /// `ProcThreadAttributeSecurityEnvironment` (enum value 35 | PROC_THREAD_ATTRIBUTE_INPUT).
 const PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT: usize = 35 | 0x0002_0000;
-
-type PfnCreateProcessSecurityEnvironment = unsafe extern "system" fn(
-    sandbox_specification: *const c_void,
-    sandbox_specification_size: u32,
-    flags: u32,
-    process_security_environment: *mut HANDLE,
-) -> HRESULT;
-
-type PfnCloseProcessSecurityEnvironment = unsafe extern "system" fn(HANDLE);
 
 /// Single-use `postcard` launch spec built strictly from `mxc::plan::PreparedPlan`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +45,7 @@ pub(crate) struct IsoPsecLaunchSpec {
     pub(crate) readonly: Vec<String>,
     pub(crate) denied: Vec<String>,
     pub(crate) allow_network: bool,
+    pub(crate) timeout_ms: Option<u32>,
 }
 
 impl IsoPsecLaunchSpec {
@@ -66,6 +58,7 @@ impl IsoPsecLaunchSpec {
             readonly: plan.readonly.iter().map(|p| p.as_str().to_owned()).collect(),
             denied: plan.denied.iter().map(|p| p.as_str().to_owned()).collect(),
             allow_network: matches!(plan.network, NetworkPolicy::Allow),
+            timeout_ms: plan.timeout_ms,
         }
     }
 }
@@ -105,60 +98,6 @@ pub fn iso_psec_pty_main() -> i32 {
     }
 }
 
-struct PsecHandle {
-    handle: HANDLE,
-    close_fn: PfnCloseProcessSecurityEnvironment,
-}
-
-impl Drop for PsecHandle {
-    fn drop(&mut self) {
-        if !self.handle.is_invalid() {
-            // SAFETY: handle returned by CreateProcessSecurityEnvironment; closed once.
-            unsafe { (self.close_fn)(self.handle) };
-        }
-    }
-}
-
-fn load_psec_api() -> Result<
-    (
-        HMODULE,
-        PfnCreateProcessSecurityEnvironment,
-        PfnCloseProcessSecurityEnvironment,
-    ),
-    IsoError,
-> {
-    let dll: Vec<u16> = OsStr::new("processmodel.dll")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: restricted to System32 via LOAD_LIBRARY_SEARCH_SYSTEM32.
-    let module = unsafe { LoadLibraryExW(PCWSTR(dll.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-        .map_err(|err| {
-            IsoError::new(
-                IsoErrorCode::PsecError,
-                format!("LoadLibraryExW(processmodel.dll) failed: {err}"),
-            )
-        })?;
-    let create_raw = unsafe { GetProcAddress(module, PCSTR(c"CreateProcessSecurityEnvironment".as_ptr().cast())) }
-        .ok_or_else(|| {
-            IsoError::new(
-                IsoErrorCode::PsecError,
-                "processmodel.dll missing CreateProcessSecurityEnvironment",
-            )
-        })?;
-    let close_raw = unsafe { GetProcAddress(module, PCSTR(c"CloseProcessSecurityEnvironment".as_ptr().cast())) }
-        .ok_or_else(|| {
-            IsoError::new(
-                IsoErrorCode::PsecError,
-                "processmodel.dll missing CloseProcessSecurityEnvironment",
-            )
-        })?;
-    // SAFETY: function signatures verified against processmodel.dll & mxc-sdk secenv.rs.
-    let create_fn: PfnCreateProcessSecurityEnvironment = unsafe { core::mem::transmute(create_raw) };
-    let close_fn: PfnCloseProcessSecurityEnvironment = unsafe { core::mem::transmute(close_raw) };
-    Ok((module, create_fn, close_fn))
-}
-
 fn build_unicode_env_block(env: &[(String, String)]) -> Vec<u16> {
     let mut sorted = env.to_vec();
     sorted.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
@@ -177,30 +116,22 @@ fn build_unicode_env_block(env: &[(String, String)]) -> Vec<u16> {
 }
 
 fn run_inherited_conpty_psec(spec: &IsoPsecLaunchSpec) -> Result<i32, IsoError> {
-    let (_module, create_fn, close_fn) = load_psec_api()?;
+    let api = PsecApi::load()?;
     let network = if spec.allow_network {
         NetworkPolicy::Allow
     } else {
         NetworkPolicy::Deny
     };
-    let fb = encode_psec_v1(&spec.readwrite, &spec.readonly, &spec.denied, network);
-
-    let mut raw_env = HANDLE::default();
-    // SAFETY: `fb` is a valid PSEC v1.0 FlatBuffer.
-    let hr = unsafe { create_fn(fb.as_ptr().cast(), fb.len() as u32, 0, &mut raw_env) };
-    if hr.is_err() || raw_env.is_invalid() {
-        return Err(IsoError::new(
-            IsoErrorCode::PsecError,
-            format!(
-                "CreateProcessSecurityEnvironment failed (hr=0x{:08X})",
-                hr.0 as u32
-            ),
-        ));
-    }
-    let sec_env = PsecHandle {
-        handle: raw_env,
-        close_fn,
-    };
+    let version = api.support().negotiated_version();
+    let fb = encode_psec(
+        &spec.readwrite,
+        &spec.readonly,
+        &spec.denied,
+        network,
+        version,
+        false,
+    );
+    let sec_env = api.create_environment(&fb)?;
 
     // Allocate PROC_THREAD_ATTRIBUTE_LIST with 1 attribute: SECURITY_ENVIRONMENT.
     let mut attr_bytes = 0usize;
@@ -230,7 +161,7 @@ fn run_inherited_conpty_psec(spec: &IsoPsecLaunchSpec) -> Result<i32, IsoError> 
     }
     let _attr_guard = AttrListGuard(attr_list);
 
-    let env_handle_slot = Box::new(sec_env.handle);
+    let env_handle_slot = Box::new(sec_env.raw());
     unsafe {
         UpdateProcThreadAttribute(
             attr_list,
@@ -294,9 +225,17 @@ fn run_inherited_conpty_psec(spec: &IsoPsecLaunchSpec) -> Result<i32, IsoError> 
     })?;
 
     unsafe {
-        let _ = WaitForSingleObject(pi.hProcess, INFINITE);
-        let mut exit_code = 1u32;
-        let _ = GetExitCodeProcess(pi.hProcess, &mut exit_code);
+        let wait_ms = spec.timeout_ms.unwrap_or(INFINITE);
+        let wait_res = WaitForSingleObject(pi.hProcess, wait_ms);
+        let exit_code = if wait_res == WAIT_TIMEOUT {
+            let _ = TerminateProcess(pi.hProcess, 124);
+            let _ = WaitForSingleObject(pi.hProcess, 2_000);
+            124u32
+        } else {
+            let mut code = 1u32;
+            let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+            code
+        };
         let _ = CloseHandle(pi.hThread);
         let _ = CloseHandle(pi.hProcess);
         Ok(exit_code as i32)

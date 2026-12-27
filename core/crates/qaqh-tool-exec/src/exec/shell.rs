@@ -1,8 +1,9 @@
 
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{OnceLock, RwLock};
 
 pub fn bootstrap() -> String {
-    Shell::detect().path().to_string()
+    Shell::detect().path()
 }
 
 pub fn default_shell_name() -> &'static str {
@@ -16,18 +17,86 @@ pub fn default_shell_name() -> &'static str {
     }
 }
 
-pub fn register_shell(path: &str) {
-    Shell::register_shell(path);
+impl ShellPaths {
+    fn from_map(paths: &BTreeMap<String, String>) -> Self {
+        let mut next = Self::default();
+        for (dialect, raw_path) in paths {
+            let path = raw_path.trim();
+            if path.is_empty() {
+                continue;
+            }
+            match dialect.trim().to_ascii_lowercase().as_str() {
+                "pwsh" => next.pwsh = Some(path.to_string()),
+                "bash" => next.bash = Some(path.to_string()),
+                "zsh" => next.zsh = Some(path.to_string()),
+                "sh" => next.sh = Some(path.to_string()),
+                _ => {}
+            }
+        }
+        next
+    }
+
+    fn get(&self, shell: Shell) -> Option<&str> {
+        match shell {
+            Shell::PowerShell => self.pwsh.as_deref(),
+            Shell::Bash => self.bash.as_deref(),
+            Shell::Zsh => self.zsh.as_deref(),
+            Shell::Sh => self.sh.as_deref(),
+            Shell::WindowsPowerShell | Shell::Cmd => None,
+        }
+    }
+}
+
+pub fn apply_shell_paths(paths: &BTreeMap<String, String>) {
+    let next = ShellPaths::from_map(paths);
+    let mut slot = shell_paths_lock()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = next;
+}
+
+pub fn shell_path_override(name: &str) -> Option<String> {
+    let slot = shell_paths_lock()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match name.trim().to_ascii_lowercase().as_str() {
+        "pwsh" => slot.pwsh.clone(),
+        "bash" => slot.bash.clone(),
+        "zsh" => slot.zsh.clone(),
+        "sh" => slot.sh.clone(),
+        _ => None,
+    }
+}
+
+pub fn configured_shell_paths() -> Vec<String> {
+    let slot = shell_paths_lock()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    [&slot.pwsh, &slot.bash, &slot.zsh, &slot.sh]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 pub fn user_shell_argv(name: &str) -> Option<(Vec<String>, String)> {
     let shell = Shell::from_name(name)?;
-    let path = shell.path().to_string();
-    let argv = match shell {
-        Shell::PowerShell | Shell::WindowsPowerShell => vec![path.clone()],
-        _ => vec![path.clone()],
-    };
+    let path = shell.path();
+    let argv = vec![path.clone()];
     Some((argv, path))
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ShellPaths {
+    pwsh: Option<String>,
+    bash: Option<String>,
+    zsh: Option<String>,
+    sh: Option<String>,
+}
+
+fn shell_paths_lock() -> &'static RwLock<ShellPaths> {
+    static SHELL_PATHS: OnceLock<RwLock<ShellPaths>> = OnceLock::new();
+    SHELL_PATHS.get_or_init(|| RwLock::new(ShellPaths::default()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +114,6 @@ pub(crate) enum Shell {
 pub(crate) static DETECTED_SHELL: OnceLock<Shell> = OnceLock::new();
 
 pub(crate) static DETECTED_BASH_PATH: OnceLock<String> = OnceLock::new();
-
-pub(crate) static REGISTERED_SHELL_PATH: OnceLock<String> = OnceLock::new();
 
 static RESOLVED_SHELL_NAME: [OnceLock<Option<String>>; 6] = [
     OnceLock::new(),
@@ -130,10 +197,11 @@ impl Shell {
         }
     }
 
-    pub(crate) fn register_shell(path: &str) {
-        if !path.is_empty() {
-            let _ = REGISTERED_SHELL_PATH.set(path.to_string());
-        }
+    fn configured_path(&self) -> Option<String> {
+        let slot = shell_paths_lock()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot.get(*self).map(str::to_string)
     }
 
     fn resolved_shell_name(&self) -> Option<&'static str> {
@@ -209,40 +277,39 @@ impl Shell {
         }
     }
 
-    pub(crate) fn path(&self) -> &str {
-        let registered = REGISTERED_SHELL_PATH.get();
+    pub(crate) fn path(&self) -> String {
+        if let Some(configured) = self.configured_path() {
+            return configured;
+        }
         let resolved = self.resolved_shell_name();
         match self {
-            Shell::Bash => registered
-                .or_else(|| DETECTED_BASH_PATH.get())
+            Shell::Bash => DETECTED_BASH_PATH
+                .get()
                 .map(String::as_str)
                 .or(resolved)
-                .unwrap_or("bash"),
-            Shell::Zsh => registered.map(String::as_str).or(resolved).unwrap_or("zsh"),
-            Shell::Sh => registered
-                .map(String::as_str)
-                .or(resolved)
+                .unwrap_or("bash")
+                .to_string(),
+            Shell::Zsh => resolved.unwrap_or("zsh").to_string(),
+            Shell::Sh => resolved
                 .unwrap_or(if cfg!(target_os = "android") {
                     "/system/bin/sh"
                 } else {
                     "sh"
-                }),
-            Shell::PowerShell => registered
-                .map(String::as_str)
-                .or(resolved)
-                .unwrap_or("pwsh"),
+                })
+                .to_string(),
+            Shell::PowerShell => resolved.unwrap_or("pwsh").to_string(),
             Shell::WindowsPowerShell => {
                 windows_system_shell(&SYSTEM_POWERSHELL_PATH, SYSTEM_POWERSHELL_REL)
                     .as_deref()
-                    .or(registered.map(String::as_str))
                     .or(resolved)
                     .unwrap_or("powershell")
+                    .to_string()
             }
             Shell::Cmd => windows_system_shell(&SYSTEM_CMD_PATH, SYSTEM_CMD_REL)
                 .as_deref()
-                .or(registered.map(String::as_str))
                 .or(resolved)
-                .unwrap_or("cmd"),
+                .unwrap_or("cmd")
+                .to_string(),
         }
     }
 
@@ -258,6 +325,10 @@ impl Shell {
     }
 
     pub(crate) fn available(&self) -> bool {
+        if let Some(configured) = self.configured_path() {
+            // Fail-closed: an explicit path override must exist as a file on disk.
+            return std::path::Path::new(&configured).is_file();
+        }
         #[cfg(windows)]
         if *self == Shell::Bash {
             if let Some(path) = find_bash_on_path() {
@@ -283,11 +354,11 @@ impl Shell {
             }
         }
         let path = self.path();
-        let p = std::path::Path::new(path);
+        let p = std::path::Path::new(&path);
         if p.is_absolute() {
             return p.is_file();
         }
-        executable_on_path(path)
+        executable_on_path(&path)
     }
 
     pub(crate) fn derive_exec_args_with(
@@ -313,7 +384,7 @@ impl Shell {
             Shell::Bash | Shell::Zsh | Shell::Sh => {
 
                 let mut v = vec![
-                    self.path().to_string(),
+                    self.path(),
                     "-c".to_string(),
                     command.to_string(),
                 ];
@@ -331,7 +402,7 @@ impl Shell {
                 if let Some(a) = args.filter(|a| !a.is_empty()) {
 
                     let mut v = vec![
-                        self.path().to_string(),
+                        self.path(),
                         "-NoLogo".to_string(),
                         "-NoProfile".to_string(),
                         "-NonInteractive".to_string(),
@@ -349,7 +420,7 @@ impl Shell {
                 } else {
                     let encoded = ps_encode(&script);
                     vec![
-                        self.path().to_string(),
+                        self.path(),
                         "-NoLogo".to_string(),
                         "-NoProfile".to_string(),
                         "-NonInteractive".to_string(),
@@ -367,7 +438,7 @@ impl Shell {
             }
             Shell::Cmd => {
                 vec![
-                    self.path().to_string(),
+                    self.path(),
                     "/c".to_string(),
                     command.to_string(),
                 ]
@@ -519,4 +590,44 @@ pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
     }
     #[cfg(not(unix))]
     true
+}
+
+#[cfg(test)]
+mod shell_paths_tests {
+    use super::*;
+
+    #[test]
+    fn shell_paths_override_per_dialect_normalizes_and_clears() {
+        let mut map = BTreeMap::new();
+        map.insert("PWSH".to_string(), "  D:\\tools\\pwsh-rs.exe  ".to_string());
+        map.insert("bash".to_string(), "   ".to_string());
+        map.insert("cmd".to_string(), "C:\\Windows\\System32\\cmd.exe".to_string());
+        let parsed = ShellPaths::from_map(&map);
+
+        assert_eq!(parsed.get(Shell::PowerShell), Some("D:\\tools\\pwsh-rs.exe"));
+        assert_eq!(parsed.get(Shell::Bash), None);
+        assert_eq!(parsed.get(Shell::Zsh), None);
+        assert_eq!(parsed.get(Shell::Sh), None);
+        assert_eq!(parsed.get(Shell::WindowsPowerShell), None);
+        assert_eq!(parsed.get(Shell::Cmd), None);
+
+        let cleared = ShellPaths::from_map(&BTreeMap::new());
+        assert_eq!(cleared.get(Shell::PowerShell), None);
+    }
+
+    #[test]
+    fn configured_override_availability_is_fail_closed() {
+        let missing = std::env::temp_dir().join("qaqh-nonexistent-pwsh-override.exe");
+        assert!(!missing.is_file());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake_exe = dir.path().join("pwsh-rs.exe");
+        std::fs::write(&fake_exe, b"stub").expect("write stub");
+
+        let mut map = BTreeMap::new();
+        map.insert("pwsh".to_string(), fake_exe.to_string_lossy().into_owned());
+        let parsed = ShellPaths::from_map(&map);
+        let resolved = parsed.get(Shell::PowerShell).expect("override present");
+        assert_eq!(resolved, fake_exe.to_string_lossy());
+        assert!(std::path::Path::new(resolved).is_file());
+    }
 }
