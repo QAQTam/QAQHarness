@@ -9,6 +9,7 @@
   - `qaqh-tui`        → 独立终端客户端（RingingV3，独立 workspace 构建）
 - 生成各平台用户级安装脚本（Linux `install.sh` / Windows `install.ps1`），安装后全局可用 `qaqh`；
 - 输出至根目录 `package/`（含 `package/latest` 指向最新目录、归档包 `.tar.gz`/`.zip` 及 `.sha256`）。
+- 写完当前归档后删掉同目录里其他 `qaqharness-*` 版本，避免持久化工作区把旧包再传上去。
 """
 
 from __future__ import annotations
@@ -251,6 +252,25 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def remove_stale_bundles(out_root: Path, bundle_name: str) -> None:
+    """Keep only this version's bundle, archive, checksum, and `latest`."""
+    keep = {
+        bundle_name,
+        f"{bundle_name}.tar.gz",
+        f"{bundle_name}.tar.gz.sha256",
+        f"{bundle_name}.zip",
+        f"{bundle_name}.zip.sha256",
+        "latest",
+    }
+    for child in out_root.iterdir():
+        if child.name in keep or not child.name.startswith("qaqharness-"):
+            continue
+        if child.is_symlink() or not child.is_dir():
+            child.unlink()
+        else:
+            shutil.rmtree(child)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Package QAQHarness into root package/")
     parser.add_argument("--profile", choices=["debug", "release"], default="release")
@@ -384,6 +404,7 @@ def main() -> None:
     archive.with_suffix(archive.suffix + ".sha256").write_text(
         f"{checksum}  {archive.name}\n", encoding="utf-8"
     )
+    remove_stale_bundles(out_root, bundle_name)
 
     print(f"[package] version  : {core_version}")
     print(f"[package] bundle   : {bundle_dir}")
