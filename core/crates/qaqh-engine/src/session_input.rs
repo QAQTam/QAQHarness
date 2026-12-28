@@ -97,6 +97,19 @@ pub(crate) fn owner_input_block(turn_id: &TurnId, input: &QueuedTurnInput) -> Bl
     let mut block_images = Vec::new();
     for image in &input.images {
         let image: &InputImage = image;
+        if let Some(blob) = &image.blob {
+            match qaqh_config_schema::image_store::store_image_b64_as(
+                &blob.hash.to_hex(),
+                &image.data,
+                &blob.mime_type,
+            ) {
+                Ok(()) => block_images.push(blob.clone()),
+                Err(error) => {
+                    log::error!("[loop] input image externalize failed: {error}")
+                }
+            }
+            continue;
+        }
         match qaqh_config_schema::image_store::store_image_b64(&image.data, &image.mime_type) {
             Ok(sha256) => {
                 if let Ok(hash) = qaqh_protocol::ContentHash::from_hex(&sha256) {
@@ -144,6 +157,8 @@ pub(crate) fn owner_input_block(turn_id: &TurnId, input: &QueuedTurnInput) -> Bl
 pub struct InputImage {
     pub data: String,
     pub mime_type: String,
+    /// 已上传 blob 的原始身份。时间线必须引用它，不能改记 base64 文本的哈希。
+    pub blob: Option<ImageRefView>,
 }
 
 pub(crate) fn unix_now_ms() -> i64 {
@@ -151,4 +166,48 @@ pub(crate) fn unix_now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qaqh_protocol::TurnId;
+
+    #[test]
+    fn uploaded_blob_keeps_raw_hash_on_the_user_block() {
+        let dir = std::env::temp_dir().join(format!("qaqh-img-block-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp data dir");
+        let _root = qaqh_config_schema::platform::push_data_root(&dir).expect("pin data root");
+        let b64 = "aW1hZ2U=";
+        let hash = qaqh_protocol::ContentHash::from_bytes([9u8; 32]);
+        let blob = ImageRefView {
+            hash,
+            len: 5,
+            mime_type: "image/png".into(),
+        };
+        let queued = queued_turn_input_from(
+            &SessionTurnInput {
+                text: "看图".into(),
+                images: vec![InputImage {
+                    data: b64.to_string(),
+                    mime_type: "image/png".into(),
+                    blob: Some(blob.clone()),
+                }],
+                ..SessionTurnInput::default()
+            },
+            crate::turn_engine::TurnConfig {
+                context_window: 1024,
+                auto_compact_threshold: 0.9,
+            },
+        );
+        let turn = TurnId::new("turn_imgblob").expect("turn id");
+        let block = owner_input_block(&turn, &queued);
+        assert_eq!(block.images, vec![blob]);
+        assert_eq!(
+            qaqh_config_schema::image_store::load_image_b64(&hash.to_hex(), "image/png")
+                .expect("model reload"),
+            b64
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

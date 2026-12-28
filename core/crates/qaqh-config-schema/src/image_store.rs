@@ -13,24 +13,37 @@ pub fn store_image_b64(b64: &str, mime_type: &str) -> Result<String, String> {
         return Err("image payload is empty".to_string());
     }
     let sha = sha256_hex(b64.as_bytes());
+    store_image_b64_as(&sha, b64, mime_type)?;
+    Ok(sha)
+}
+
+/// 把 base64 载荷写到调用方指定的内容哈希下。
+///
+/// 已上传 blob 的时间线引用必须保持原始字节哈希；模型侧仍从该键读出 base64。
+pub fn store_image_b64_as(sha256: &str, b64: &str, mime_type: &str) -> Result<(), String> {
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("image store key must be 64 hex chars".to_string());
+    }
+    if b64.is_empty() {
+        return Err("image payload is empty".to_string());
+    }
     let dir = images_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("image store mkdir: {e}"))?;
-    let path = dir.join(format!("{sha}.{}", ext_for_mime(mime_type)));
-    if !path.exists() {
-
-        let mut temp = tempfile::NamedTempFile::new_in(&dir)
-            .map_err(|e| format!("image store write: {e}"))?;
-        std::io::Write::write_all(&mut temp, b64.as_bytes())
-            .map_err(|e| format!("image store write: {e}"))?;
-        std::io::Write::flush(&mut temp).map_err(|e| format!("image store write: {e}"))?;
-        temp.as_file()
-            .sync_all()
-            .map_err(|e| format!("image store sync: {e}"))?;
-        temp.persist(path.clone())
-            .map(|_| ())
-            .map_err(|e| format!("image store rename: {}", e.error))?;
+    let path = dir.join(format!("{sha256}.{}", ext_for_mime(mime_type)));
+    if path.exists() {
+        return Ok(());
     }
-    Ok(sha)
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)
+        .map_err(|e| format!("image store write: {e}"))?;
+    std::io::Write::write_all(&mut temp, b64.as_bytes())
+        .map_err(|e| format!("image store write: {e}"))?;
+    std::io::Write::flush(&mut temp).map_err(|e| format!("image store write: {e}"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| format!("image store sync: {e}"))?;
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|e| format!("image store rename: {}", e.error))
 }
 
 pub fn load_image_b64(sha256: &str, mime_type: &str) -> Result<String, String> {

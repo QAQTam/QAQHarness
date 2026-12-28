@@ -1396,9 +1396,8 @@ pub fn render(
                 // V3 没有回执查询:受理后等事件流宣告结果;此处只给状态点。
                 toolbar = toolbar.child(status_icon(IconName::ReceiptText, t.accent));
             }
-            DeliveryState::Succeeded => {
-                toolbar = toolbar.child(status_icon(IconName::CircleCheck, t.ok));
-            }
+            // 成功不画状态点：时间线已确认这条消息，工具栏无需常驻勾。
+            DeliveryState::Succeeded => {}
             DeliveryState::Rejected | DeliveryState::Failed => {
                 toolbar = toolbar.child(icon_button(
                     cx,

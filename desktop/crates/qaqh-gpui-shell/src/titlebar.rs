@@ -1,5 +1,5 @@
 //! 融合自定义 TitleBar(42px,透出 Win11 Mica):
-//! 左侧 = 侧栏弹簧切换钮 + 当前会话面包屑(呼吸光点 / 工作区 / 清洗标题 / Goal / 封箱 / tok·s);
+//! 左侧 = 侧栏弹簧切换钮 + 当前会话面包屑(工作区 / 清洗标题 / Goal / 封箱);
 //! 右侧 = 任务板切换胶囊 + 终端切换胶囊 + 主题切换(紧接系统三键)。
 
 use gpui_kit::prelude::*;
@@ -8,11 +8,9 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::assets::IconName;
 use qaqh_gpui_kit::kit::soft;
-use qaqh_gpui_kit::motion::live_dot;
 use qaqh_gpui_kit::primitives::titlebar_pill;
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::{Palette, ThemeMode};
-use qaqh_protocol::ActivityState;
 
 use crate::daemon::{DaemonStore, PrimarySection};
 
@@ -64,17 +62,7 @@ pub(crate) fn render(
         left = left.child(brand_crumb(Some("新对话"), t));
     } else if let Some(session_entity) = &daemon.current {
         let store = session_entity.read(cx);
-        let dot_color = match store.activity {
-            ActivityState::Running => t.accent,
-            ActivityState::WaitingUser | ActivityState::Cancelling => t.warn,
-            ActivityState::Idle => match store.last_turn_tone() {
-                Some(true) => t.ok,
-                Some(false) => t.bad,
-                None => t.dim,
-            },
-        };
         left = left
-            .child(live_dot(dot_color, store.is_running()))
             .children(store.workspace_tail().map(|ws| {
                 div()
                     .flex()
@@ -128,25 +116,7 @@ pub(crate) fn render(
                     )
                     .child(SharedString::from(format!("已封箱 · {}", seal.work_summary)))
                     .into_any_element()
-            }))
-            .children(
-                store
-                    .is_running()
-                    .then(|| store.tok_rate())
-                    .flatten()
-                    .map(|rate| {
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_full()
-                            .bg(t.accent_soft)
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                            .text_xs()
-                            .text_color(t.accent)
-                            .child(SharedString::from(format!("{:.0} tok/s", rate.max(1.))))
-                            .into_any_element()
-                    }),
-            );
+            }));
     } else {
         left = left.child(brand_crumb(None, t));
     }

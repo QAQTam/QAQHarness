@@ -21,6 +21,7 @@ use crate::timeline::{TimelineItem, content_text};
 const RAIL_PILL_W: f32 = 20.0;
 const RAIL_MAX_H: f32 = 320.0;
 const PREVIEW_CARD_W: f32 = 280.0;
+const PREVIEW_GAP: f32 = 8.0;
 
 struct TurnNavItem {
     display_index: usize,
@@ -203,6 +204,7 @@ pub struct TurnRail {
     store: WeakEntity<SessionStore>,
     near_left: bool,
     hovered: bool,
+    card_hovered: bool,
     hovered_idx: Option<usize>,
     last_idx: Option<usize>,
 }
@@ -213,6 +215,7 @@ impl TurnRail {
             store,
             near_left: false,
             hovered: false,
+            card_hovered: false,
             hovered_idx: None,
             last_idx: None,
         }
@@ -313,6 +316,16 @@ impl TurnRail {
                 .flex_col()
                 .gap_1p5()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_hover(cx.listener(|rail, hovered: &bool, _, cx| {
+                    if rail.card_hovered == *hovered {
+                        return;
+                    }
+                    rail.card_hovered = *hovered;
+                    if !*hovered && !rail.hovered {
+                        rail.hovered_idx = None;
+                    }
+                    cx.notify();
+                }))
                 .on_click(cx.listener(move |rail, _, _, cx| {
                     rail.scroll_to_display_index(target_display_index, cx);
                 }))
@@ -351,7 +364,10 @@ impl Render for TurnRail {
             (turns, active)
         };
         let visible = turns.len() >= 2
-            && (self.near_left || self.hovered || self.hovered_idx.is_some());
+            && (self.near_left
+                || self.hovered
+                || self.card_hovered
+                || self.hovered_idx.is_some());
 
         let sample = presence_overlay("timeline-turn-rail", visible, 160, window, cx);
         if !sample.should_render() || turns.len() < 2 {
@@ -398,7 +414,10 @@ impl Render for TurnRail {
                             rail.last_idx = Some(idx);
                             cx.notify();
                         }
-                    } else if rail.hovered_idx == Some(idx) && !rail.hovered {
+                    } else if rail.hovered_idx == Some(idx)
+                        && !rail.hovered
+                        && !rail.card_hovered
+                    {
                         rail.hovered_idx = None;
                         cx.notify();
                     }
@@ -430,26 +449,41 @@ impl Render for TurnRail {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(dots);
 
+        // 预览卡绝对定位，不计入导轨高度。换轮次改高度若参与居中，会把圆点从光标下挪走，进出场互相打断。
+        let preview = self.preview_card(&turns, &t, window, cx);
+        let hover_w = RAIL_PILL_W
+            + if preview.is_some() {
+                PREVIEW_GAP + PREVIEW_CARD_W
+            } else {
+                0.0
+            };
         let cluster = div()
             .id("turn-rail-cluster")
+            .relative()
+            .w(px(hover_w))
             .ml(px(shift_x))
             .opacity(p)
-            .flex()
-            .items_center()
-            .gap_2()
             .on_hover(cx.listener(|rail, hovered: &bool, _, cx| {
-                let mut changed = rail.hovered != *hovered;
+                if rail.hovered == *hovered {
+                    return;
+                }
                 rail.hovered = *hovered;
-                if !*hovered && rail.hovered_idx.is_some() {
+                if !*hovered && !rail.card_hovered {
                     rail.hovered_idx = None;
-                    changed = true;
                 }
-                if changed {
-                    cx.notify();
-                }
+                cx.notify();
             }))
             .child(rail_pill)
-            .children(self.preview_card(&turns, &t, window, cx));
+            .children(preview.map(|card| {
+                div()
+                    .absolute()
+                    .left(px(RAIL_PILL_W + PREVIEW_GAP))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(card)
+            }));
 
         div()
             .absolute()

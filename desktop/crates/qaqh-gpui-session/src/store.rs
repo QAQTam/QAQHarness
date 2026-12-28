@@ -315,9 +315,6 @@ pub struct SessionStore {
     pub md_extensions: Arc<gpui_kit::base::text::MarkdownExtensions>,
     /// 后台执行终端面板(pty 捕获流 → 只读 ANSI 屏)。
     pub terminal_panel: crate::terminal_panel::TerminalPanel,
-    /// 流式吐字速率采样:3s 滑窗,元素 = (到达时刻, 本次净增字符数)。
-    /// 速率为估算(字符/4≈token);封口块由 usage/generated_ms 给权威值。
-    pub tok_samples: std::collections::VecDeque<(std::time::Instant, i64)>,
     /// 流式段落级发布门控:避免逐 token 重绘 Markdown 导致行尾抖动与胶囊闪烁。
     pub(crate) stream_pacer: crate::stream_pacer::StreamPacer,
     pub timeline_list: ListState,
@@ -492,7 +489,6 @@ provider_retry: None,
             exec_output_tail: Vec::new(),
             stream: StreamState::Connecting,
             md_extensions: crate::markdown::extensions(cx.weak_entity()),
-            tok_samples: std::collections::VecDeque::new(),
             stream_pacer: crate::stream_pacer::StreamPacer::default(),
             timeline_list,
             overlay,
@@ -1340,38 +1336,6 @@ provider_retry: None,
             label: self.session_id.as_str().to_owned(),
             after_ms,
         });
-    }
-
-    /// 记录一次流式净增字符(替换语义下 delta 可为负,负数不入样本)。
-    pub fn note_stream_chars(&mut self, delta: i64) {
-        if delta <= 0 {
-            return;
-        }
-        let now = std::time::Instant::now();
-        self.tok_samples.push_back((now, delta));
-        // 3s 滑窗:过期样本出队(electron trackOutputDelta 同口径)。
-        while let Some(&(instant, _)) = self.tok_samples.front() {
-            if now.duration_since(instant).as_secs_f64() <= 3.0 {
-                break;
-            }
-            self.tok_samples.pop_front();
-        }
-    }
-
-    /// 当前估算吐字速率 tok/s(字符/4);样本不足(窗口内 < 0.5s)时返回 None。
-    pub fn tok_rate(&self) -> Option<f64> {
-        let (mut chars, mut first, mut last) = (0i64, None, None);
-        for &(instant, delta) in &self.tok_samples {
-            chars += delta;
-            first = Some(first.unwrap_or(instant));
-            last = Some(instant);
-        }
-        let (first, last) = (first?, last?);
-        let span = last.duration_since(first).as_secs_f64();
-        if span < 0.5 || chars <= 0 {
-            return None;
-        }
-        Some(chars as f64 / 4.0 / span)
     }
 
     /// 侧栏终态着色:本会话最近一回合的权威结果。Finished 无错 = ok(true),

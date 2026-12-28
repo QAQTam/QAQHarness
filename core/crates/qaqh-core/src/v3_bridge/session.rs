@@ -309,6 +309,7 @@ pub(crate) async fn handle_command(
                 image_blocks.push(InputImage {
                     mime_type: detected.to_string(),
                     data: base64::engine::general_purpose::STANDARD.encode(&entry.bytes),
+                    blob: Some(image),
                 });
             }
             dispatch(
