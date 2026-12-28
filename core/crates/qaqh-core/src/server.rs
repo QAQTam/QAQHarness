@@ -9,6 +9,33 @@ pub(crate) fn daemon_channel() -> String {
     crate::runtime::daemon_channel()
 }
 
+/// 平台相关的瞬时 accept 错误判定：EMFILE/ENFILE/ENOBUFS/ECONNABORTED/EINTR。
+/// 判定不到的未知错误一律按致命处理（fail-closed）。
+fn transient_accept_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::RawFd;
+        const EMFILE: RawFd = 24;
+        const ENFILE: RawFd = 23;
+        const ENOBUFS: RawFd = 105;
+        const ECONNABORTED: RawFd = 103;
+        const EINTR: RawFd = 4;
+        matches!(
+            error.raw_os_error(),
+            Some(EMFILE | ENFILE | ENOBUFS | ECONNABORTED | EINTR)
+        )
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_NO_MORE_FILES(18)/ERROR_TOO_MANY_OPEN_FILES(4) 等价 fd 耗尽；
+        // ERROR_OPERATION_ABORTED(995) 为中断。其余（pipe 断开等）按致命。
+        matches!(
+            error.raw_os_error(),
+            Some(18 | 4 | 995)
+        )
+    }
+}
+
 pub async fn run() -> Result<(), String> {
     let runtime = CoreRuntime::boot(BootOptions::serve()).await?;
     let shutdown = runtime.shutdown_token();
@@ -47,9 +74,40 @@ pub async fn run() -> Result<(), String> {
                         }
                     }
                     accepted = listener.accept() => {
-                        let transport = match accepted {
-                            Ok(transport) => transport,
+                        match accepted {
+                            Ok(transport) => {
+                                // 单进程本地 IPC；上限防 fd 泄漏 / 重连风暴耗尽句柄。
+                                const MAX_PEERS: u64 = 64;
+                                if state.peers.load(std::sync::atomic::Ordering::Relaxed) >= MAX_PEERS {
+                                    log::warn!("v3 peer limit {MAX_PEERS} reached; dropping new connection");
+                                    continue;
+                                }
+                                let server = crate::v3_server::V3Server::with_backend(
+                                    transport,
+                                    Arc::clone(&state),
+                                    backend.clone(),
+                                );
+                                connections.spawn(async move {
+                                    if let Err(error) = server.serve().await {
+                                        log::warn!("v3 connection ended: {error}");
+                                    }
+                                });
+                            }
                             Err(error) => {
+                                // 瞬时错误（fd 耗尽 / 中断）：退避重试，绝不因一次 accept 失败
+                                // 停掉整个 daemon（旧实现 send_replace(true) 全机断流）。
+                                let transient = matches!(
+                                    error.kind(),
+                                    std::io::ErrorKind::Interrupted
+                                        | std::io::ErrorKind::OutOfMemory
+                                        | std::io::ErrorKind::ConnectionAborted
+                                ) || transient_accept_error(&error);
+                                if transient {
+                                    log::warn!("v3 local IPC accept transient failure, backing off: {error}");
+                                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                    continue;
+                                }
+                                // 致命错误（endpoint 消失 / 句柄失效）：retire + 停机。
                                 log::error!("v3 local IPC accept failed: {error}");
                                 if let Err(error) = crate::v3_server::endpoint::retire(&data_root) {
                                     log::error!("retire daemon.endpoint after V3 accept failure: {error}");
@@ -57,17 +115,7 @@ pub async fn run() -> Result<(), String> {
                                 v3_shutdown_sender.send_replace(true);
                                 break;
                             }
-                        };
-                        let server = crate::v3_server::V3Server::with_backend(
-                            transport,
-                            Arc::clone(&state),
-                            backend.clone(),
-                        );
-                        connections.spawn(async move {
-                            if let Err(error) = server.serve().await {
-                                log::warn!("v3 connection ended: {error}");
-                            }
-                        });
+                        }
                     }
                 }
             }

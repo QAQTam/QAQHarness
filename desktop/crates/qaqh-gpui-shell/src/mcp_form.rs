@@ -3,8 +3,8 @@
 //! 密钥一律走 `McpSecretInput`:新填的敏感值送 `SecretPlaintext`(后端转存 `SecretStore`),
 //! 原样回填的 `${secret:...}` 占位符送 `KeepSecretRef`(不打断既有引用),明文走 `Plain`。
 
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::Sizable;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px};
 use qaqh_config_schema::profile::{ConfigDto, McpServerDto};
@@ -82,7 +82,12 @@ impl McpDraft {
             args: input(window, cx, "", "参数,空格分隔"),
             cwd: input(window, cx, "", "工作目录(留空继承 daemon)"),
             url: input(window, cx, "", "https://… 或 unix://…"),
-            env: textarea(window, cx, "", "每行 KEY=VALUE(勾选加密则值转存 SecretStore)"),
+            env: textarea(
+                window,
+                cx,
+                "",
+                "每行 KEY=VALUE(勾选加密则值转存 SecretStore)",
+            ),
             headers: textarea(window, cx, "", "每行 Header: value"),
             tools: input(window, cx, "", "工具白名单,逗号分隔(留空 = 放行全部)"),
             timeout: input(window, cx, "300", "秒(1-3600)"),
@@ -91,11 +96,7 @@ impl McpDraft {
     }
 
     /// 由 `config.load` 的 DTO 回填既有服务。
-    pub fn edit(
-        server: &McpServerDto,
-        window: &mut Window,
-        cx: &mut Context<DaemonStore>,
-    ) -> Self {
+    pub fn edit(server: &McpServerDto, window: &mut Window, cx: &mut Context<DaemonStore>) -> Self {
         Self {
             editing: Some(server.name.clone()),
             transport_http: server.transport != "stdio",
@@ -107,8 +108,18 @@ impl McpDraft {
             args: input(window, cx, &server.args.join(" "), "参数,空格分隔"),
             cwd: input(window, cx, &server.cwd, "工作目录"),
             url: input(window, cx, &server.url, "https://…"),
-            env: textarea(window, cx, &entries_text(&server.env, '='), "每行 KEY=VALUE"),
-            headers: textarea(window, cx, &entries_text(&server.headers, ':'), "每行 Header: value"),
+            env: textarea(
+                window,
+                cx,
+                &entries_text(&server.env, '='),
+                "每行 KEY=VALUE",
+            ),
+            headers: textarea(
+                window,
+                cx,
+                &entries_text(&server.headers, ':'),
+                "每行 Header: value",
+            ),
             tools: input(
                 window,
                 cx,
@@ -274,7 +285,11 @@ fn field(t: &Palette, label: &'static str, control: AnyElement) -> Div {
 fn transport_toggle(http: bool, t: &Palette, cx: &mut Context<DaemonStore>) -> AnyElement {
     let stdio = button(
         cx,
-        if http { BtnKind::Soft } else { BtnKind::Primary },
+        if http {
+            BtnKind::Soft
+        } else {
+            BtnKind::Primary
+        },
         "mcp-form-transport-stdio",
         "stdio",
         t,
@@ -287,7 +302,11 @@ fn transport_toggle(http: bool, t: &Palette, cx: &mut Context<DaemonStore>) -> A
     );
     let http_btn = button(
         cx,
-        if http { BtnKind::Primary } else { BtnKind::Soft },
+        if http {
+            BtnKind::Primary
+        } else {
+            BtnKind::Soft
+        },
         "mcp-form-transport-http",
         "http",
         t,
@@ -336,7 +355,11 @@ pub fn render(
                         .child(SharedString::from(title)),
                 )
                 .child(pill(
-                    if draft.transport_http { "http" } else { "stdio" },
+                    if draft.transport_http {
+                        "http"
+                    } else {
+                        "stdio"
+                    },
                     t.dim,
                     t,
                 )),
@@ -351,7 +374,11 @@ pub fn render(
                     .child(SharedString::from(name.clone()))
                     .into_any_element(),
             ),
-            None => field(t, "服务名", Input::new(&draft.name).small().into_any_element()),
+            None => field(
+                t,
+                "服务名",
+                Input::new(&draft.name).small().into_any_element(),
+            ),
         })
         .child(field(
             t,
@@ -360,12 +387,28 @@ pub fn render(
         ));
 
     if draft.transport_http {
-        body = body.child(field(t, "endpoint", Input::new(&draft.url).small().into_any_element()));
+        body = body.child(field(
+            t,
+            "endpoint",
+            Input::new(&draft.url).small().into_any_element(),
+        ));
     } else {
         body = body
-            .child(field(t, "命令", Input::new(&draft.command).small().into_any_element()))
-            .child(field(t, "参数", Input::new(&draft.args).small().into_any_element()))
-            .child(field(t, "工作目录", Input::new(&draft.cwd).small().into_any_element()));
+            .child(field(
+                t,
+                "命令",
+                Input::new(&draft.command).small().into_any_element(),
+            ))
+            .child(field(
+                t,
+                "参数",
+                Input::new(&draft.args).small().into_any_element(),
+            ))
+            .child(field(
+                t,
+                "工作目录",
+                Input::new(&draft.cwd).small().into_any_element(),
+            ));
     }
 
     body = body
@@ -401,7 +444,12 @@ pub fn render(
         );
 
     if let Some(error) = &daemon.last_operation {
-        body = body.child(div().text_xs().text_color(t.bad).child(SharedString::from(error.clone())));
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(t.bad)
+                .child(SharedString::from(error.clone())),
+        );
     }
 
     let save = button(
@@ -429,7 +477,22 @@ pub fn render(
         }),
     );
 
-    body = body.child(div().flex().items_center().gap_2().child(save).child(cancel));
+    body = body.child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(save)
+            .child(cancel),
+    );
 
-    Some(card(t).p_4().flex().flex_col().gap_2().child(body).into_any_element())
+    Some(
+        card(t)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(body)
+            .into_any_element(),
+    )
 }

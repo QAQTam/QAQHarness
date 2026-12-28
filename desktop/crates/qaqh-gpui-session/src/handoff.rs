@@ -143,7 +143,10 @@ pub fn detect_open_source(store: &SessionStore, entry_index: usize) -> Option<Ha
     else {
         return None;
     };
-    if crate::timeline::content_text(store, content).trim().is_empty() {
+    if crate::timeline::content_text(store, content)
+        .trim()
+        .is_empty()
+    {
         return None;
     }
     let turn_input_id = turn_id.as_ref().and_then(|tid| {
@@ -271,7 +274,12 @@ fn paint_vector_box(
     {
         let mut fill_path = PathBuilder::fill();
         fill_path.add_polygon(
-            &[map(4.0, 9.0), map(20.0, 9.0), map(20.0, 21.0), map(4.0, 21.0)],
+            &[
+                map(4.0, 9.0),
+                map(20.0, 9.0),
+                map(20.0, 21.0),
+                map(4.0, 21.0),
+            ],
             true,
         );
         paint_builder(fill_path, fill_color, window);
@@ -280,7 +288,12 @@ fn paint_vector_box(
     // 盒体矩形 (4,9) -> (20,21)
     let mut body = stroke_builder(stroke_px);
     body.add_polygon(
-        &[map(4.0, 9.0), map(20.0, 9.0), map(20.0, 21.0), map(4.0, 21.0)],
+        &[
+            map(4.0, 9.0),
+            map(20.0, 9.0),
+            map(20.0, 21.0),
+            map(4.0, 21.0),
+        ],
         true,
     );
     paint_builder(body, color, window);
@@ -361,12 +374,7 @@ fn paint_paper_sheet(
         point(center.x + px(rx), center.y + px(ry))
     };
 
-    let corners = [
-        map(-hw, -hh),
-        map(hw, -hh),
-        map(hw, hh),
-        map(-hw, hh),
-    ];
+    let corners = [map(-hw, -hh), map(hw, -hh), map(hw, hh), map(-hw, hh)];
     let mut bg = PathBuilder::fill();
     bg.add_polygon(&corners, true);
     paint_builder(bg, soft(t.stage, alpha), window);
@@ -534,7 +542,12 @@ fn seal_ritual_overlay(
             if u < 0.52 {
                 let (paper_alpha, paper_dy, paper_scale, paper_rot) = if u < 0.08 {
                     let k = ease_out_standard(segment_t(u, 0.0, 0.08));
-                    (k, lerp(-34.0, -18.0, k), lerp(0.9, 1.0, k), lerp(-6.0, -2.0, k))
+                    (
+                        k,
+                        lerp(-34.0, -18.0, k),
+                        lerp(0.9, 1.0, k),
+                        lerp(-6.0, -2.0, k),
+                    )
                 } else if u < 0.30 {
                     let k = ease_out_standard(segment_t(u, 0.08, 0.30));
                     (1.0, lerp(-18.0, -12.0, k), 1.0, lerp(-2.0, 0.0, k))
@@ -545,7 +558,12 @@ fn seal_ritual_overlay(
                     } else {
                         1.0
                     };
-                    (a, lerp(-12.0, 24.0, k), lerp(1.0, 0.42, k), lerp(0.0, 7.0, k))
+                    (
+                        a,
+                        lerp(-12.0, 24.0, k),
+                        lerp(1.0, 0.42, k),
+                        lerp(0.0, 7.0, k),
+                    )
                 };
                 paint_paper_sheet(
                     window,
@@ -572,8 +590,12 @@ fn seal_ritual_overlay(
             );
             let inv = 1.0 - fly_t;
             let pos = point(
-                box_rest.x * (inv * inv) + ctrl.x * (2.0 * inv * fly_t) + target.x * (fly_t * fly_t),
-                box_rest.y * (inv * inv) + ctrl.y * (2.0 * inv * fly_t) + target.y * (fly_t * fly_t),
+                box_rest.x * (inv * inv)
+                    + ctrl.x * (2.0 * inv * fly_t)
+                    + target.x * (fly_t * fly_t),
+                box_rest.y * (inv * inv)
+                    + ctrl.y * (2.0 * inv * fly_t)
+                    + target.y * (fly_t * fly_t),
             );
             let cur_size = lerp(64.0, 20.0, fly_t);
             let tilt = -6.0 * (4.0 * fly_t * (1.0 - fly_t));
@@ -657,13 +679,28 @@ fn open_ritual_overlay(
             if u >= 0.46 {
                 let (paper_alpha, paper_dy, paper_scale, paper_rot) = if u < 0.58 {
                     let k = ease_out_standard(segment_t(u, 0.46, 0.58));
-                    (k, lerp(22.0, 4.0, k), lerp(0.42, 0.78, k), lerp(-3.0, 1.0, k))
+                    (
+                        k,
+                        lerp(22.0, 4.0, k),
+                        lerp(0.42, 0.78, k),
+                        lerp(-3.0, 1.0, k),
+                    )
                 } else if u < 0.82 {
                     let k = ease_out_standard(segment_t(u, 0.58, 0.82));
-                    (1.0, lerp(4.0, -24.0, k), lerp(0.78, 1.0, k), lerp(1.0, 2.0, k))
+                    (
+                        1.0,
+                        lerp(4.0, -24.0, k),
+                        lerp(0.78, 1.0, k),
+                        lerp(1.0, 2.0, k),
+                    )
                 } else {
                     let k = ease_out_standard(segment_t(u, 0.82, 1.0));
-                    (1.0 - k, lerp(-24.0, -32.0, k), lerp(1.0, 1.03, k), lerp(2.0, 0.0, k))
+                    (
+                        1.0 - k,
+                        lerp(-24.0, -32.0, k),
+                        lerp(1.0, 1.03, k),
+                        lerp(2.0, 0.0, k),
+                    )
                 };
                 paint_paper_sheet(
                     window,
@@ -841,12 +878,7 @@ pub fn render_seal_card(
                                 }),
                         )
                         .when(has_seal, |el| {
-                            el.child(
-                                div()
-                                    .size_1p5()
-                                    .rounded_full()
-                                    .bg(t.ok),
-                            )
+                            el.child(div().size_1p5().rounded_full().bg(t.ok))
                         }),
                 )
                 .child(div().text_xs().text_color(t.dim).child(if facts.sealed {
@@ -912,7 +944,11 @@ pub fn render_seal_card(
                     .gap_1()
                     .text_xs()
                     .text_color(t.dim)
-                    .child(Icon::new(IconName::GitFork).with_size(Size::XSmall).text_color(t.dim))
+                    .child(
+                        Icon::new(IconName::GitFork)
+                            .with_size(Size::XSmall)
+                            .text_color(t.dim),
+                    )
                     .child(format!("涉及 {} 个文件", facts.modified_files.len())),
             );
         }
@@ -1164,7 +1200,13 @@ pub fn render_open_card(
         .join(" ");
     let short_parent: String = source.parent_session_id.as_str().chars().take(12).collect();
 
-    let mut meta = div().flex().flex_wrap().items_center().gap_2().text_xs().text_color(t.dim);
+    let mut meta = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .text_color(t.dim);
     if source.at_ms > 0 {
         meta = meta.child(format!("封箱于 {}", relative_time(source.at_ms / 1000)));
     }
@@ -1192,7 +1234,11 @@ pub fn render_open_card(
             .flex()
             .items_center()
             .gap_1()
-            .child(Icon::new(IconName::ArrowUpRight).with_size(Size::XSmall).text_color(t.accent))
+            .child(
+                Icon::new(IconName::ArrowUpRight)
+                    .with_size(Size::XSmall)
+                    .text_color(t.accent),
+            )
             .child("去源头"),
     );
 
@@ -1259,23 +1305,20 @@ pub fn render_open_card(
     let body = if open_expanded {
         div().px_4().py_3().child(body_content)
     } else {
-        div()
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .relative()
-                    .max_h(px(168.))
-                    .overflow_hidden()
-                    .child(body_content)
-                    .child(
-                        bottom_fade_mask(t.card, 40.)
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0(),
-                    ),
-            )
+        div().px_4().py_3().child(
+            div()
+                .relative()
+                .max_h(px(168.))
+                .overflow_hidden()
+                .child(body_content)
+                .child(
+                    bottom_fade_mask(t.card, 40.)
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0(),
+                ),
+        )
     };
 
     let weak_exp = entity.downgrade();

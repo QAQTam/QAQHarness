@@ -43,7 +43,10 @@ impl PetController {
     }
 
     pub fn last_error(&self) -> Option<String> {
-        self.last_error.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.last_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -131,17 +134,18 @@ pub(crate) fn settings_row(
     );
     let desc_color = if error.is_some() { t.bad } else { t.dim };
     let entity = cx.entity();
-    let control = gpui_kit::component::switch::Switch::new(SharedString::from("settings-pet-enabled"))
-        .checked(running)
-        .small()
-        .on_change(move |next: &bool, _, cx: &mut App| {
-            let next = *next;
-            entity.update(cx, |daemon, cx| {
-                daemon.pet.set_enabled(next);
-                cx.notify();
-            });
-        })
-        .into_any_element();
+    let control =
+        gpui_kit::component::switch::Switch::new(SharedString::from("settings-pet-enabled"))
+            .checked(running)
+            .small()
+            .on_change(move |next: &bool, _, cx: &mut App| {
+                let next = *next;
+                entity.update(cx, |daemon, cx| {
+                    daemon.pet.set_enabled(next);
+                    cx.notify();
+                });
+            })
+            .into_any_element();
     div()
         .flex()
         .items_center()
@@ -154,7 +158,12 @@ pub(crate) fn settings_row(
                 .flex_col()
                 .gap_0p5()
                 .child(div().text_sm().text_color(t.text).child("启用桌面宠物"))
-                .child(div().text_xs().text_color(desc_color).child(desc.to_owned())),
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(desc_color)
+                        .child(desc.to_owned()),
+                ),
         )
         .child(control)
 }

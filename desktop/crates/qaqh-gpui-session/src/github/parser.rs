@@ -63,10 +63,16 @@ pub fn parse_url(raw: &str) -> Option<GitHubRef> {
             }
             let run_id: u64 = parts.next()?.trim().parse().ok().filter(|&n| n > 0)?;
             let job_id = match parts.next().map(str::trim) {
-                Some("job") => parts.next().and_then(|s| s.trim().parse::<u64>().ok()).filter(|&n| n > 0),
+                Some("job") => parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&n| n > 0),
                 _ => None,
             };
-            (GitHubKind::ActionRun, GitHubTarget::ActionRun { run_id, job_id })
+            (
+                GitHubKind::ActionRun,
+                GitHubTarget::ActionRun { run_id, job_id },
+            )
         }
         "commit" => {
             let sha = parts.next()?.trim();
@@ -83,7 +89,10 @@ pub fn parse_url(raw: &str) -> Option<GitHubRef> {
             if !is_valid_release_tag(tag) {
                 return None;
             }
-            (GitHubKind::Release, GitHubTarget::ReleaseTag(tag.to_owned()))
+            (
+                GitHubKind::Release,
+                GitHubTarget::ReleaseTag(tag.to_owned()),
+            )
         }
         _ => return None,
     };
@@ -156,7 +165,11 @@ fn parse_pull_or_issue(reference: &GitHubRef, value: &Value) -> Result<PullIssue
         PullIssueState::Open
     };
 
-    let state_reason = match (reference.kind, state, value.get("state_reason").and_then(Value::as_str)) {
+    let state_reason = match (
+        reference.kind,
+        state,
+        value.get("state_reason").and_then(Value::as_str),
+    ) {
         (GitHubKind::Issue, PullIssueState::Closed, Some("completed")) => {
             Some(IssueStateReason::Completed)
         }
@@ -197,7 +210,10 @@ fn parse_pull_or_issue(reference: &GitHubRef, value: &Value) -> Result<PullIssue
         .unwrap_or_default();
 
     let comments = value.get("comments").and_then(Value::as_u64);
-    let summary = value.get("body").and_then(Value::as_str).and_then(summarize_body);
+    let summary = value
+        .get("body")
+        .and_then(Value::as_str)
+        .and_then(summarize_body);
 
     Ok(PullIssueMeta {
         reference: reference.clone(),
@@ -237,7 +253,9 @@ fn parse_action_conclusion(raw: Option<&str>) -> Option<ActionConclusion> {
 }
 
 fn parse_action_run(reference: &GitHubRef, value: &Value) -> Result<ActionRunMeta, ()> {
-    let workflow_name = non_empty_str(value, "name").unwrap_or("Workflow").to_owned();
+    let workflow_name = non_empty_str(value, "name")
+        .unwrap_or("Workflow")
+        .to_owned();
     let display_title = non_empty_str(value, "display_title")
         .unwrap_or(&workflow_name)
         .to_owned();
@@ -245,8 +263,7 @@ fn parse_action_run(reference: &GitHubRef, value: &Value) -> Result<ActionRunMet
     let status = parse_action_status(value.get("status").and_then(Value::as_str));
     let conclusion = parse_action_conclusion(value.get("conclusion").and_then(Value::as_str));
     let branch = non_empty_str(value, "head_branch").map(str::to_owned);
-    let head_sha_short = non_empty_str(value, "head_sha")
-        .map(|s| s.chars().take(7).collect());
+    let head_sha_short = non_empty_str(value, "head_sha").map(|s| s.chars().take(7).collect());
     let event = non_empty_str(value, "event").map(str::to_owned);
     let actor = value
         .get("actor")
@@ -287,7 +304,9 @@ pub fn merge_job_payload(meta: &mut ActionRunMeta, value: &Value) {
     if job_status != ActionRunStatus::Other {
         meta.status = job_status;
     }
-    if let Some(conclusion) = parse_action_conclusion(value.get("conclusion").and_then(Value::as_str)) {
+    if let Some(conclusion) =
+        parse_action_conclusion(value.get("conclusion").and_then(Value::as_str))
+    {
         meta.conclusion = Some(conclusion);
     } else if meta.status != ActionRunStatus::Completed {
         meta.conclusion = None;
@@ -334,8 +353,12 @@ fn parse_commit(reference: &GitHubRef, value: &Value) -> Result<CommitMeta, ()> 
         .and_then(|a| non_empty_str(a, "date"))
         .map(format_short_date);
     let stats = value.get("stats");
-    let additions = stats.and_then(|s| s.get("additions")).and_then(Value::as_u64);
-    let deletions = stats.and_then(|s| s.get("deletions")).and_then(Value::as_u64);
+    let additions = stats
+        .and_then(|s| s.get("additions"))
+        .and_then(Value::as_u64);
+    let deletions = stats
+        .and_then(|s| s.get("deletions"))
+        .and_then(Value::as_u64);
     let files_changed = value.get("files").and_then(Value::as_array).map(Vec::len);
 
     Ok(CommitMeta {
@@ -368,7 +391,10 @@ fn parse_release(reference: &GitHubRef, value: &Value) -> Result<ReleaseMeta, ()
     let published_at = non_empty_str(value, "published_at")
         .or_else(|| non_empty_str(value, "created_at"))
         .map(format_short_date);
-    let summary = value.get("body").and_then(Value::as_str).and_then(summarize_body);
+    let summary = value
+        .get("body")
+        .and_then(Value::as_str)
+        .and_then(summarize_body);
 
     Ok(ReleaseMeta {
         reference: reference.clone(),
@@ -486,13 +512,14 @@ mod tests {
 
         let run = parse_url("https://github.com/QAQTam/QAQHarness/actions/runs/98765").unwrap();
         assert_eq!(run.kind, GitHubKind::ActionRun);
-        assert_eq!(run.api_endpoint(), "repos/QAQTam/QAQHarness/actions/runs/98765");
+        assert_eq!(
+            run.api_endpoint(),
+            "repos/QAQTam/QAQHarness/actions/runs/98765"
+        );
         assert!(run.job_api_endpoint().is_none());
 
-        let job = parse_url(
-            "https://github.com/QAQTam/QAQHarness/actions/runs/98765/job/112233",
-        )
-        .unwrap();
+        let job = parse_url("https://github.com/QAQTam/QAQHarness/actions/runs/98765/job/112233")
+            .unwrap();
         assert_eq!(
             job.job_api_endpoint().as_deref(),
             Some("repos/QAQTam/QAQHarness/actions/jobs/112233")
@@ -504,7 +531,10 @@ mod tests {
 
         let rel = parse_url("https://github.com/QAQTam/QAQHarness/releases/tag/v27.4.0").unwrap();
         assert_eq!(rel.kind, GitHubKind::Release);
-        assert_eq!(rel.api_endpoint(), "repos/QAQTam/QAQHarness/releases/tags/v27.4.0");
+        assert_eq!(
+            rel.api_endpoint(),
+            "repos/QAQTam/QAQHarness/releases/tags/v27.4.0"
+        );
 
         assert!(parse_url("https://github.com/../../admin/pull/1").is_none());
         assert!(parse_url("https://github.com/a%2fb/repo/pull/1").is_none());
@@ -549,7 +579,8 @@ mod tests {
         };
         assert_eq!(im.state_reason, Some(IssueStateReason::NotPlanned));
 
-        let run = parse_url("https://github.com/QAQTam/QAQHarness/actions/runs/98765/job/11").unwrap();
+        let run =
+            parse_url("https://github.com/QAQTam/QAQHarness/actions/runs/98765/job/11").unwrap();
         let run_json = serde_json::json!({
             "name": "CI",
             "display_title": "feat: desktop UX",

@@ -3,16 +3,15 @@
 
 pub mod cache;
 pub mod card;
-pub mod discovery;
+pub mod drawer;
 pub mod page;
-pub mod panel;
 pub mod parser;
 pub mod pulse;
 pub mod runner;
 pub mod tracker;
 pub mod types;
 
-pub use cache::{is_due, request_fetch, request_on_hover, snapshot};
+pub use cache::{request_on_hover, snapshot};
 pub use card::render_github_pill;
 pub use parser::parse_url;
 pub use runner::GhAuthStatus;

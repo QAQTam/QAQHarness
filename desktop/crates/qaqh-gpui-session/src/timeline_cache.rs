@@ -43,7 +43,10 @@ impl TimelineProjectionKey {
             tools_len: store.tools.len(),
             turns_len: store.turns.len(),
             surfaces_len: store.surfaces.len(),
-            surfaces_rev_sum: store.surfaces.iter().fold(0u64, |acc, d| acc.wrapping_add(d.revision)),
+            surfaces_rev_sum: store
+                .surfaces
+                .iter()
+                .fold(0u64, |acc, d| acc.wrapping_add(d.revision)),
             streaming_len: store.streaming.len(),
             arg_stream_len: store.arg_stream.len(),
             wanted_blobs_len: store.wanted_blobs.len(),

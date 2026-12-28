@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use futures::channel::mpsc::UnboundedSender;
-use gpui_kit::component::input::InputState;
 use gpui_kit::AppContext as _;
+use gpui_kit::component::input::InputState;
 use gpui_kit::{Entity, Window};
 use qaqh_config_schema::profile::{ConfigPatch, McpPatch};
 use qaqh_gpui_wire::bridge::BridgeRequest;
@@ -376,27 +376,33 @@ impl McpWorkbench {
     }
 
     /// 打开空闲回收行内输入。
-    pub fn open_idle(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<crate::daemon::DaemonStore>) {
+    pub fn open_idle(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<crate::daemon::DaemonStore>,
+    ) {
         let current = self
             .snapshot
             .as_ref()
             .map(|snapshot| snapshot.idle_shutdown_secs)
             .unwrap_or(0);
-        let state = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("秒(0 = 永不回收,上限 86400)")
-        });
+        let state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("秒(0 = 永不回收,上限 86400)"));
         let seed = current.to_string();
         state.update(cx, |state, cx| state.set_value(seed.as_str(), window, cx));
         self.idle = Some(state);
     }
 
     /// 打开市场注册表单。
-    pub fn open_market(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<crate::daemon::DaemonStore>) {
+    pub fn open_market(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<crate::daemon::DaemonStore>,
+    ) {
         self.market_form = Some(MarketDraft {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("市场名(唯一)")),
-            location: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Git URL 或本地目录绝对路径")
-            }),
+            location: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Git URL 或本地目录绝对路径")),
             is_local: false,
         });
     }

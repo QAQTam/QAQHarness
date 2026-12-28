@@ -25,7 +25,10 @@ fn phrase_slot(len: usize) -> usize {
 }
 
 pub(crate) fn tool_description(tool: &ToolCallView) -> Option<&str> {
-    tool.description.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    tool.description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// 从未闭合的工具参数流 JSON 中提前嗅探 `"description": "..."` 字段。
@@ -88,7 +91,10 @@ pub(crate) fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) ->
         "read" | "read_image" | "glob" | "grep" | "search" | "web_fetch" | "tool_search"
     ) {
         "search"
-    } else if matches!(name, "todo" | "todo_write" | "todo_create" | "todo_update" | "todo_list") {
+    } else if matches!(
+        name,
+        "todo" | "todo_write" | "todo_create" | "todo_update" | "todo_list"
+    ) {
         "todo"
     } else if name.starts_with("spawn_")
         || name.ends_with("_agent")
@@ -98,10 +104,7 @@ pub(crate) fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) ->
         || matches!(name, "send_message" | "handoff")
     {
         "agent"
-    } else if name.starts_with("mcp_")
-        || name.starts_with("a2ui_")
-        || name == "visualize"
-    {
+    } else if name.starts_with("mcp_") || name.starts_with("a2ui_") || name == "visualize" {
         "mcp"
     } else {
         "other"
@@ -374,9 +377,7 @@ fn classify_tool_name(name: &str) -> &'static str {
             "agent"
         }
         other
-            if other.starts_with("mcp_")
-                || other.starts_with("a2ui_")
-                || other == "visualize" =>
+            if other.starts_with("mcp_") || other.starts_with("a2ui_") || other == "visualize" =>
         {
             "mcp"
         }
@@ -434,7 +435,10 @@ fn has_unclosed_code_fence(text: &str) -> bool {
         let bytes = trimmed.as_bytes();
         if let Some((ch, len)) = in_fence {
             let count = bytes.iter().take_while(|&&b| b == ch).count();
-            if count >= len && bytes[count..].iter().all(|&b| b == b' ' || b == b'\t' || b == b'\r')
+            if count >= len
+                && bytes[count..]
+                    .iter()
+                    .all(|&b| b == b' ' || b == b'\t' || b == b'\r')
             {
                 in_fence = None;
             }

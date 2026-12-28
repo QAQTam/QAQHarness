@@ -596,7 +596,11 @@ async fn execute<T: MuxTransport, B: V3Backend>(
 }
 
 fn request_fingerprint(request: &ControlRequest) -> String {
-    qaqh_config_schema::image_store::sha256_hex(format!("{request:?}").as_bytes())
+    // postcard 字节哈希：Debug 格式对 Bytes 做逐字节十进制展开（≈4× 膨胀），
+    // 热路径上每次写命令都白付一份格式化 + 更长的 SHA-256 输入。
+    let bytes = postcard::to_allocvec(request)
+        .expect("ControlRequest postcard 序列化不可失败（无映射类型）");
+    qaqh_config_schema::image_store::sha256_hex(&bytes)
 }
 
 #[cfg(test)]
@@ -619,7 +623,7 @@ mod tests {
         assert!(!fingerprint.contains("one-time-secret"));
         assert_eq!(
             fingerprint,
-            qaqh_config_schema::image_store::sha256_hex(format!("{request:?}").as_bytes())
+            request_fingerprint(&request)
         );
     }
 

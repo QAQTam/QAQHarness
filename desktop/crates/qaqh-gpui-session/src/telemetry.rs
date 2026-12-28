@@ -9,9 +9,7 @@
 use std::collections::HashSet;
 
 use qaqh_config_schema::profile::ProfilesDocument;
-use qaqh_protocol::{
-    BlockKind, BlockView, SessionSummary, TurnId, TurnSummary, UsageInfo,
-};
+use qaqh_protocol::{BlockKind, BlockView, SessionSummary, TurnId, TurnSummary, UsageInfo};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheHitStats {
@@ -131,13 +129,11 @@ impl TelemetryState {
         let (latest_model, latest_usage) = self.latest_request.as_ref()?;
         let context_window = resolve_context_window(catalog, settings, latest_model.as_deref());
         let used_tokens = usage_total_input(latest_usage);
-        let used_pct = context_window
-            .filter(|&window| window > 0)
-            .map(|window| {
-                ((used_tokens as f64 / window as f64) * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8
-            });
+        let used_pct = context_window.filter(|&window| window > 0).map(|window| {
+            ((used_tokens as f64 / window as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8
+        });
         let latest_cache = usage_cache_stats(latest_usage);
         let cumulative_cache = (self.cum_total > 0).then(|| CacheHitStats {
             hit_tokens: self.cum_hit,
@@ -227,7 +223,12 @@ mod tests {
 
     use super::{CacheHitStats, TelemetryState, usage_cache_stats, usage_total_input};
 
-    fn block_with_usage(id: &str, turn: &str, kind: BlockKind, usage: Option<UsageInfo>) -> BlockView {
+    fn block_with_usage(
+        id: &str,
+        turn: &str,
+        kind: BlockKind,
+        usage: Option<UsageInfo>,
+    ) -> BlockView {
         BlockView {
             block_id: BlockId::new(id).expect("block id"),
             turn_id: Some(TurnId::new(turn).expect("turn id")),
@@ -309,7 +310,12 @@ mod tests {
         };
         tel.observe_request("ernie-5.5".into(), u1.clone());
         // 紧接着同轮 Reasoning 块落库，不得重复计入 usage_requests
-        tel.observe_block(&block_with_usage("blk_1", "turn_1", BlockKind::Reasoning, Some(u1)));
+        tel.observe_block(&block_with_usage(
+            "blk_1",
+            "turn_1",
+            BlockKind::Reasoning,
+            Some(u1),
+        ));
         let snap1 = tel.snapshot(None, None).expect("snap1");
         assert_eq!(snap1.used_tokens, 20_000);
         assert_eq!(snap1.latest_cache.as_ref().map(|c| c.hit_pct), Some(50));
@@ -340,11 +346,19 @@ mod tests {
         let snap3 = tel.snapshot(None, None).expect("snap3");
         assert_eq!(snap3.used_tokens, 60_000);
         assert_eq!(snap3.input_tokens, 60_000);
-        assert_eq!(snap3.latest_cache.as_ref().map(|c| c.hit_tokens), Some(54_000));
+        assert_eq!(
+            snap3.latest_cache.as_ref().map(|c| c.hit_tokens),
+            Some(54_000)
+        );
         assert_eq!(snap3.usage_requests, 2);
 
         // 历史冷快照重载：即使 blocks 只有 usage=None 且 turns[0].usage=721,352，也不得假报 721,352
-        let legacy_blocks = vec![block_with_usage("blk_old", "turn_1", BlockKind::Reasoning, None)];
+        let legacy_blocks = vec![block_with_usage(
+            "blk_old",
+            "turn_1",
+            BlockKind::Reasoning,
+            None,
+        )];
         let legacy_turns = vec![TurnSummary {
             turn_id,
             input_id: None,

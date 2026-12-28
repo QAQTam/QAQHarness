@@ -245,12 +245,7 @@ fn create_cached_input(
     }
 }
 
-fn sync_existing_input(
-    entry: &mut CachedInput,
-    resolved: &str,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn sync_existing_input(entry: &mut CachedInput, resolved: &str, window: &mut Window, cx: &mut App) {
     match entry {
         CachedInput::SingleLine {
             entity,

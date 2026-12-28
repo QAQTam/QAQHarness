@@ -2,13 +2,13 @@
 //! 语义纪律:取消续跑回合 ≠ 停止目标(要停必须显式 pause);blocked/complete
 //! 是审计声明,用户只控制 active/paused;用量是内核记账权威值,前端不自算。
 
-use gpui_kit::prelude::*;
-use gpui_kit::{Context, Stateful, Div, Hsla, SharedString, Window, div, px};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::component::WindowExt;
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, Div, Hsla, SharedString, Stateful, Window, div, px};
 use qaqh_protocol::GoalStatus;
 use qaqh_protocol::GoalView;
 
@@ -52,7 +52,9 @@ pub fn goal_badge(
         .items_center()
         .gap_1p5()
         .hover(|style| style.bg(qaqh_gpui_kit::kit::soft(color, 0.2)))
-        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation()
+        })
         .on_click(move |_, window: &mut Window, cx: &mut gpui_kit::App| {
             let _ = entity.update(cx, |store, cx| open_dialog(store, window, cx));
         })
@@ -85,13 +87,11 @@ pub fn open_dialog(store: &mut SessionStore, window: &mut Window, cx: &mut Conte
         .and_then(|goal| goal.token_budget)
         .map(|budget| budget.to_string())
         .unwrap_or_default();
-    let objective_field = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("目标描述(留空 = 仅改状态/预算)")
-    });
+    let objective_field =
+        cx.new(|cx| InputState::new(window, cx).placeholder("目标描述(留空 = 仅改状态/预算)"));
     objective_field.update(cx, |field, cx| field.set_value(&objective, window, cx));
-    let budget_field = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("Token 预算(留空 = 不动,0 拒收)")
-    });
+    let budget_field =
+        cx.new(|cx| InputState::new(window, cx).placeholder("Token 预算(留空 = 不动,0 拒收)"));
     budget_field.update(cx, |field, cx| field.set_value(&budget, window, cx));
     store.goal_draft = Some((objective_field, budget_field));
     let entity = cx.entity();
@@ -172,8 +172,18 @@ pub fn goal_dialog(
             );
         }
     }
-    body.push(Input::new(&objective_field).small().w_full().into_any_element());
-    body.push(Input::new(&budget_field).small().w_full().into_any_element());
+    body.push(
+        Input::new(&objective_field)
+            .small()
+            .w_full()
+            .into_any_element(),
+    );
+    body.push(
+        Input::new(&budget_field)
+            .small()
+            .w_full()
+            .into_any_element(),
+    );
 
     // 状态控制:用户主权 = active/paused;complete/blocked 只读展示。
     let status = store.goal.as_ref().map(|goal| goal.status);
@@ -195,7 +205,10 @@ pub fn goal_dialog(
             )));
         }
         if goal_status == GoalStatus::Paused
-            || matches!(goal_status, GoalStatus::Blocked | GoalStatus::UsageLimited | GoalStatus::BudgetLimited)
+            || matches!(
+                goal_status,
+                GoalStatus::Blocked | GoalStatus::UsageLimited | GoalStatus::BudgetLimited
+            )
         {
             footer = footer.child(gpui_kit::AnyElement::from(qaqh_gpui_kit::kit::button(
                 cx,
@@ -225,9 +238,17 @@ pub fn goal_dialog(
     }
     footer = footer.child(gpui_kit::AnyElement::from(qaqh_gpui_kit::kit::button(
         cx,
-        if has_goal { qaqh_gpui_kit::kit::BtnKind::Ghost } else { qaqh_gpui_kit::kit::BtnKind::Primary },
+        if has_goal {
+            qaqh_gpui_kit::kit::BtnKind::Ghost
+        } else {
+            qaqh_gpui_kit::kit::BtnKind::Primary
+        },
         "goal-save",
-        if has_goal { "保存修改" } else { "设定目标" },
+        if has_goal {
+            "保存修改"
+        } else {
+            "设定目标"
+        },
         &t,
         cx.listener(|store, _, window: &mut Window, cx| {
             let objective = store
@@ -242,7 +263,10 @@ pub fn goal_dialog(
                 .and_then(|(_, field)| field.read(cx).value().trim().parse::<u64>().ok());
             // V3 `SetGoal` 是全量写:正文必填,状态沿用当前(新目标默认 Active)。
             if let Some(objective) = objective {
-                let status = store.goal.as_ref().map_or(GoalStatus::Active, |goal| goal.status);
+                let status = store
+                    .goal
+                    .as_ref()
+                    .map_or(GoalStatus::Active, |goal| goal.status);
                 store.goal_set(objective, status, budget);
             }
             window.close_dialog(cx);
@@ -250,8 +274,5 @@ pub fn goal_dialog(
         }),
     )));
 
-    dialog
-        .title("会话目标")
-        .children(body)
-        .footer(footer)
+    dialog.title("会话目标").children(body).footer(footer)
 }

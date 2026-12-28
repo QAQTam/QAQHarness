@@ -1,4 +1,4 @@
-//! Overview 抽屉里的 GitHub 页：当前工作树的 PR 与这条 SHA 的检查。点行选中，不打开浏览器。
+//! 当前工作树的 GitHub 单页：PR 与这条 SHA 的检查。入口在 TitleBar 右侧 GitHub 标，画在独立抽屉里。点行选中，不打开浏览器。
 
 use std::time::Instant;
 
@@ -15,10 +15,11 @@ use qaqh_gpui_kit::theme::Palette;
 use crate::store::SessionStore;
 
 use super::card::action_visual;
-use super::panel::render_auth_notice;
 use super::parser::format_duration;
 use super::pulse::{CheckPulse, JobPulse, PulseSnapshot, ReviewDecision, RunDetail};
 use super::runner::GhAuthStatus;
+
+const LOGIN_CMD: &str = "gh auth login --hostname github.com";
 
 pub fn render(
     store: &mut SessionStore,
@@ -530,6 +531,73 @@ fn meta_chip(label: String, color: Hsla) -> Div {
         .text_xs()
         .text_color(color)
         .child(SharedString::from(label))
+}
+
+fn render_auth_notice(status: Option<&GhAuthStatus>, t: &Palette) -> Option<Div> {
+    let (icon, message, copy_cmd) = match status? {
+        GhAuthStatus::Ready => return None,
+        GhAuthStatus::MissingTool => (IconName::TriangleAlert, "未检测到 gh CLI".to_owned(), None),
+        GhAuthStatus::Unauthenticated(_) => (
+            IconName::KeyRound,
+            format!("未登录：{LOGIN_CMD}"),
+            Some(LOGIN_CMD),
+        ),
+        GhAuthStatus::Unavailable(reason) => (IconName::CircleAlert, reason.clone(), None),
+    };
+
+    Some(
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(RADIUS_CONTROL))
+            .bg(soft(t.warn, 0.10))
+            .border_1()
+            .border_color(soft(t.warn, 0.28))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(Icon::new(icon).with_size(Size::XSmall).text_color(t.warn))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                            .text_xs()
+                            .text_color(t.warn)
+                            .child(SharedString::from(message)),
+                    ),
+            )
+            .when_some(copy_cmd, |el, cmd| {
+                el.child(
+                    div()
+                        .id("gh-copy-login-cmd")
+                        .size(px(20.))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_CHIP))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(soft(t.warn, 0.20)))
+                        .tooltip(|window, cx| Tooltip::new("复制登录命令").build(window, cx))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_owned()));
+                        })
+                        .child(
+                            Icon::new(IconName::Copy)
+                                .with_size(Size::XSmall)
+                                .text_color(t.warn),
+                        ),
+                )
+            }),
+    )
 }
 
 fn message(text: &str, t: &Palette) -> Div {

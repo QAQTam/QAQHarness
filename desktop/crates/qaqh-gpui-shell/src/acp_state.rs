@@ -82,7 +82,9 @@ impl AcpSettingsState {
             input.update(cx, |input, cx| input.set_value(&self.id, window, cx));
         }
         if let Some(input) = &self.name_input {
-            input.update(cx, |input, cx| input.set_value(&self.display_name, window, cx));
+            input.update(cx, |input, cx| {
+                input.set_value(&self.display_name, window, cx)
+            });
         }
         if let Some(input) = &self.command_input {
             input.update(cx, |input, cx| input.set_value(&self.command, window, cx));
@@ -120,12 +122,12 @@ impl AcpSettingsState {
             FormField::Name => self.name_input.get_or_insert_with(|| {
                 cx.new(|cx| InputState::new(window, cx).placeholder("My ACP CLI"))
             }),
-            FormField::Command => self.command_input.get_or_insert_with(|| {
-                cx.new(|cx| InputState::new(window, cx).placeholder("agy"))
-            }),
-            FormField::Args => self.args_input.get_or_insert_with(|| {
-                cx.new(|cx| InputState::new(window, cx).placeholder("acp"))
-            }),
+            FormField::Command => self
+                .command_input
+                .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("agy"))),
+            FormField::Args => self
+                .args_input
+                .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("acp"))),
             FormField::Env => self.env_input.get_or_insert_with(|| {
                 cx.new(|cx| InputState::new(window, cx).placeholder("KEY=VALUE"))
             }),
@@ -195,20 +197,13 @@ impl AcpSettingsState {
     }
 
     /// 应用探测完成结果，返回展示用提示。
-    pub fn apply_probe(
-        &mut self,
-        agent_id: &str,
-        result: &Result<AcpProbeResultView, String>,
-    ) {
+    pub fn apply_probe(&mut self, agent_id: &str, result: &Result<AcpProbeResultView, String>) {
         if self.probing_id.as_deref() == Some(agent_id) {
             self.probing_id = None;
         }
         self.notice = Some(match result {
             Ok(probe) => {
-                let name = probe
-                    .agent_name
-                    .as_deref()
-                    .unwrap_or(agent_id);
+                let name = probe.agent_name.as_deref().unwrap_or(agent_id);
                 let version = probe
                     .agent_version
                     .as_deref()
@@ -264,7 +259,11 @@ mod tests {
         state.env = "A=1\n# comment\nB=two=3".into();
         assert_eq!(
             state.parsed_args(),
-            vec!["acp".to_string(), "--verbose".to_string(), "--no-color".to_string()]
+            vec![
+                "acp".to_string(),
+                "--verbose".to_string(),
+                "--no-color".to_string()
+            ]
         );
         assert_eq!(
             state.parsed_env().expect("env"),
@@ -313,7 +312,12 @@ mod tests {
                 .is_some_and(|notice| notice.contains("协议 v1") && notice.contains("session/load"))
         );
         state.apply_probe("agy", &Err("未找到 agy".into()));
-        assert!(state.notice.as_deref().is_some_and(|n| n.contains("握手失败")));
+        assert!(
+            state
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("握手失败"))
+        );
     }
 
     #[test]

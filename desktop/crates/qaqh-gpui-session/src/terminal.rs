@@ -209,7 +209,12 @@ impl TerminalEmulator {
     /// 保持当前几何重置屏幕状态(用于清屏重建/切换执行会话)。
     pub fn reset(&mut self) {
         self.listener.clear();
-        self.term = build_term(self.cols, self.rows, self.scrolling_history, self.listener.clone());
+        self.term = build_term(
+            self.cols,
+            self.rows,
+            self.scrolling_history,
+            self.listener.clone(),
+        );
         self.processor = Processor::new();
         self.has_output = false;
     }
@@ -254,12 +259,7 @@ impl TerminalEmulator {
         self.viewport_point_with_extra(col, row, 0)
     }
 
-    pub fn viewport_point_with_extra(
-        &self,
-        col: usize,
-        row: usize,
-        extra_history: usize,
-    ) -> Point {
+    pub fn viewport_point_with_extra(&self, col: usize, row: usize, extra_history: usize) -> Point {
         let col = col.min(self.cols.saturating_sub(1));
         let max_row = self.rows.saturating_add(extra_history).saturating_sub(1);
         let row = row.min(max_row);
@@ -358,9 +358,8 @@ impl TerminalEmulator {
                 if viewport_row < 0 || viewport_row >= self.rows as i32 {
                     continue;
                 }
-                let selected = selection.is_some_and(|range| {
-                    range.contains_cell(&indexed, cursor.point, cursor.shape)
-                });
+                let selected = selection
+                    .is_some_and(|range| range.contains_cell(&indexed, cursor.point, cursor.shape));
                 let c = indexed.cell.c;
                 let flags = indexed.cell.flags;
                 let col = indexed.point.column.0;
@@ -419,13 +418,7 @@ impl TerminalEmulator {
                         continue;
                     }
                     let (fg, bg) = resolve_cell_colors(
-                        cell.fg,
-                        cell.bg,
-                        flags,
-                        colors,
-                        palette,
-                        &ansi16,
-                        xterm240,
+                        cell.fg, cell.bg, flags, colors, palette, &ansi16, xterm240,
                     );
                     out.cells.push(RenderCell {
                         col: col as u16,
@@ -459,7 +452,10 @@ impl TerminalEmulator {
 }
 
 fn clamp_size(cols: usize, rows: usize) -> (usize, usize) {
-    (cols.clamp(MIN_COLS, MAX_COLS), rows.clamp(MIN_ROWS, MAX_ROWS))
+    (
+        cols.clamp(MIN_COLS, MAX_COLS),
+        rows.clamp(MIN_ROWS, MAX_ROWS),
+    )
 }
 
 fn build_term(
@@ -518,12 +514,7 @@ fn build_ansi16_lut(palette: &TerminalPalette) -> [Hsla; 16] {
 }
 
 #[inline]
-fn xterm_256_hsla(
-    idx: u8,
-    colors: &Colors,
-    ansi16: &[Hsla; 16],
-    xterm240: &[Hsla; 240],
-) -> Hsla {
+fn xterm_256_hsla(idx: u8, colors: &Colors, ansi16: &[Hsla; 16], xterm240: &[Hsla; 240]) -> Hsla {
     if let Some(rgb) = colors[idx as usize] {
         return rgb_hsla(rgb.r, rgb.g, rgb.b);
     }
@@ -797,9 +788,9 @@ mod tests {
             cursor_text: rgba8_hsla(0x121417FF),
             selection_bg: gpui_kit::hsla(0.58, 0.70, 0.60, 0.28),
             ansi16: [
-                0x000000FF, 0xCD3131FF, 0x0DBC79FF, 0xE5E510FF, 0x2472C8FF, 0xBC3FBCFF,
-                0x11A8CDFF, 0xE5E5E5FF, 0x666666FF, 0xF14C4CFF, 0x23D18BFF, 0xF5F543FF,
-                0x3B8EEAFF, 0xD670D6FF, 0x29B8DBFF, 0xFFFFFFFF,
+                0x000000FF, 0xCD3131FF, 0x0DBC79FF, 0xE5E510FF, 0x2472C8FF, 0xBC3FBCFF, 0x11A8CDFF,
+                0xE5E5E5FF, 0x666666FF, 0xF14C4CFF, 0x23D18BFF, 0xF5F543FF, 0x3B8EEAFF, 0xD670D6FF,
+                0x29B8DBFF, 0xFFFFFFFF,
             ],
         }
     }
@@ -858,14 +849,26 @@ mod tests {
         assert_eq!(encode_keystroke(&plain_a, TermMode::empty()), None);
 
         let ctrl_d = Keystroke::parse("ctrl-d").expect("parse ctrl-d");
-        assert_eq!(encode_keystroke(&ctrl_d, TermMode::empty()), Some(vec![0x04]));
+        assert_eq!(
+            encode_keystroke(&ctrl_d, TermMode::empty()),
+            Some(vec![0x04])
+        );
 
         let alt_b = Keystroke::parse("alt-b").expect("parse alt-b");
-        assert_eq!(encode_keystroke(&alt_b, TermMode::empty()), Some(b"\x1bb".to_vec()));
+        assert_eq!(
+            encode_keystroke(&alt_b, TermMode::empty()),
+            Some(b"\x1bb".to_vec())
+        );
 
         let up = Keystroke::parse("up").expect("parse up");
-        assert_eq!(encode_keystroke(&up, TermMode::empty()), Some(b"\x1b[A".to_vec()));
-        assert_eq!(encode_keystroke(&up, TermMode::APP_CURSOR), Some(b"\x1bOA".to_vec()));
+        assert_eq!(
+            encode_keystroke(&up, TermMode::empty()),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&up, TermMode::APP_CURSOR),
+            Some(b"\x1bOA".to_vec())
+        );
 
         assert_eq!(
             encode_paste("echo 1\necho 2", TermMode::empty()),
@@ -930,7 +933,10 @@ mod tests {
         assert_eq!(fixed_snap.rows, 24 + fixed_snap.extra_history);
         let r_h1 = find_row(&fixed_snap, "header-1").expect("header-1 in scrollback");
         let r_620 = find_row(&fixed_snap, "620/626").expect("620/626 at bottom");
-        assert!(r_h1 < r_620, "scrollback header-1 ({r_h1}) must precede 620/626 ({r_620})");
+        assert!(
+            r_h1 < r_620,
+            "scrollback header-1 ({r_h1}) must precede 620/626 ({r_620})"
+        );
         assert_eq!(
             fixed.viewport_point_with_extra(0, 0, fixed_snap.extra_history),
             Point::new(Line(-(fixed_snap.extra_history as i32)), Column(0)),
@@ -980,7 +986,10 @@ mod tests {
         let mut matched = TerminalEmulator::new(120, 12, SCROLLBACK_HISTORY_INTERACTIVE);
         matched.feed(b"\x1b[?25l\x1b[2J\x1b[m\x1b[2m\x1b[HPowerShell-rs 0.1.20\r\n\x1b[?25h\x1b[22m\x1b[36m\x1b[1mPS \x1b[mC:\\ws\x1b[32m\x1b[1m> \x1b[m\x1b[K");
         let after_startup = matched.history_size();
-        assert_eq!(after_startup, 1, "alacritty_terminal 0.26 ED 2 on empty grid adds 1 line");
+        assert_eq!(
+            after_startup, 1,
+            "alacritty_terminal 0.26 ED 2 on empty grid adds 1 line"
+        );
         matched.feed(&make_pwsh_resize_frame(12));
         assert_eq!(
             matched.history_size(),

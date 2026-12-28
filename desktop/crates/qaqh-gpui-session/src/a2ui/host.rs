@@ -11,17 +11,16 @@ use gpui_kit::{AnyElement, App, Context, Entity, WeakEntity, Window, div};
 use qaqh_gpui_kit::kit::card_padded;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::a2ui::A2uiComponentKind;
-use qaqh_protocol::{BlockActor, BlockKind, BlockView, InputPurpose, ToolArtifactView, ToolCallView};
+use qaqh_protocol::{
+    BlockActor, BlockKind, BlockView, InputPurpose, ToolArtifactView, ToolCallView,
+};
 
 use super::{A2uiEvent, A2uiEventHandler, apply_ui_event};
 use crate::store::SessionStore;
 use crate::timeline::TimelineItem;
 
 /// 应用后端权威 `A2uiSurfaceOp` 到 `SessionStore` 的 `surfaces` 与实体缓存。
-pub(crate) fn apply_surface_op(
-    store: &mut SessionStore,
-    op: qaqh_protocol::a2ui::A2uiSurfaceOp,
-) {
+pub(crate) fn apply_surface_op(store: &mut SessionStore, op: qaqh_protocol::a2ui::A2uiSurfaceOp) {
     use qaqh_protocol::a2ui::A2uiSurfaceOp;
     match op {
         A2uiSurfaceOp::CreateSurface {
@@ -160,17 +159,16 @@ pub(crate) fn render_surface_item(
     let framed = has_own_card_framing(doc);
     let streaming = store.streaming_surfaces.contains(surface_id);
     let on_event = event_handler(entity.downgrade());
-    let rendered = super::render::render_surface_with_mode(
-        doc,
-        &store.a2ui_cache,
-        &on_event,
-        streaming,
-        cx,
-    );
+    let rendered =
+        super::render::render_surface_with_mode(doc, &store.a2ui_cache, &on_event, streaming, cx);
     let body = if framed {
         div().w_full().min_w_0().child(rendered).into_any_element()
     } else {
-        card_padded(t).w_full().min_w_0().child(rendered).into_any_element()
+        card_padded(t)
+            .w_full()
+            .min_w_0()
+            .child(rendered)
+            .into_any_element()
     };
     Some(body)
 }
@@ -181,11 +179,12 @@ fn has_own_card_framing(doc: &qaqh_protocol::a2ui::SurfaceDocument) -> bool {
     };
     match &root.kind {
         A2uiComponentKind::Card { .. } => true,
-        A2uiComponentKind::Column { children, .. }
-        | A2uiComponentKind::Row { children, .. } => children.iter().any(|cid| {
-            doc.component(cid)
-                .is_some_and(|c| matches!(c.kind, A2uiComponentKind::Card { .. }))
-        }),
+        A2uiComponentKind::Column { children, .. } | A2uiComponentKind::Row { children, .. } => {
+            children.iter().any(|cid| {
+                doc.component(cid)
+                    .is_some_and(|c| matches!(c.kind, A2uiComponentKind::Card { .. }))
+            })
+        }
         _ => false,
     }
 }
@@ -279,7 +278,8 @@ pub(crate) fn inject_surface_items_from_slices(
     for sid in active_surface_ids {
         let pos = if let Some(&entry_idx) = latest_entry_for_surface.get(sid.as_str()) {
             if let Some(anchor_item_idx) = item_index_for_entry(items, entry_idx) {
-                let (seg_start, seg_end) = segment_containing(&segments, anchor_item_idx, items.len());
+                let (seg_start, seg_end) =
+                    segment_containing(&segments, anchor_item_idx, items.len());
                 insertion_index_in_segment(entries, items, anchor_item_idx + 1, seg_start, seg_end)
             } else {
                 fallback_insertion_index(entries, items, &segments)
@@ -362,7 +362,9 @@ fn item_index_for_entry(items: &[TimelineItem], entry_idx: usize) -> Option<usiz
         TimelineItem::ToolBurst { indices, .. } | TimelineItem::WorkTrace { indices, .. } => {
             indices.contains(&entry_idx)
         }
-        TimelineItem::TurnOutcome(_) | TimelineItem::Surface(_) | TimelineItem::Optimistic(_) => false,
+        TimelineItem::TurnOutcome(_) | TimelineItem::Surface(_) | TimelineItem::Optimistic(_) => {
+            false
+        }
     })
 }
 
@@ -410,12 +412,7 @@ mod tests {
     use super::*;
     use qaqh_protocol::{BlockId, ContentRef, ToolCallId, ToolCallStatus, TurnId};
 
-    fn mk_block(
-        id: &str,
-        ord: u64,
-        kind: BlockKind,
-        call: Option<&str>,
-    ) -> BlockView {
+    fn mk_block(id: &str, ord: u64, kind: BlockKind, call: Option<&str>) -> BlockView {
         BlockView {
             block_id: BlockId::new(id).expect("bid"),
             ord,
@@ -622,7 +619,9 @@ mod tests {
         assert_eq!(items.len(), 4);
         assert!(matches!(&items[2], TimelineItem::Surface(sid) if sid == "unanchored"));
         assert!(
-            !items.iter().any(|it| matches!(it, TimelineItem::Surface(sid) if sid == "inline-card")),
+            !items
+                .iter()
+                .any(|it| matches!(it, TimelineItem::Surface(sid) if sid == "inline-card")),
             "已被正文锚点认领的 surface 不得再重复插入默认槽位"
         );
     }

@@ -42,7 +42,7 @@ See [ADR-0080](docs/adr/0080-windows-mxc-execution-layer-and-linux-freeze.md) an
 | `core/` | Core Rust workspace (17 active crates: `qaqh-protocol`, `qaqh-transport`, `qaqh-client`, `qaqh-core`, `qaqh-engine`, `qaqh-session`, `qaqh-llm`, `qaqh-tools`, `qaqh-tool-core`, `qaqh-sandbox`, `qaqh-subagent`, `qaqh-mcp`, `qaqh-skills`, `qaqh-auth`, `qaqh-config`, `qaqh-gitx`, `qaqh-ffi`; `qaqh-harmony-napi` excluded) |
 | `desktop/` | Native GPUI desktop workspace (`qaqh-gpui` and `qaqh-gpui-{wire,kit,render,session,shell}`) |
 | `tui/` | Standalone `ratatui` terminal client workspace (`qaqh-tui`) |
-| `pets/` | Standalone cross-platform desktop pet workspace (`qaqh-pet`, `0.2.0`) |
+| `pets/` | Standalone cross-platform desktop pet workspace (`qaqh-pet`, `27.12.0`) |
 | `mobile/` | Native mobile client projects (`mobile/android/`, `mobile/harmony/`) |
 | `docs/` | Architecture Decision Records ([ADR index](docs/adr/README.md)), specs, and archived roadmaps |
 | `scripts/` | Static anti-corruption gates (`hard-standard-static.sh`), cross-client bridge gate (`hard-standard-gpui-bridge.sh`), sandbox guard (`sandbox-b12-guard.sh`), packaging (`package.py`, `arch_package.py`, `nsis-package.ps1`), and version/release helpers |

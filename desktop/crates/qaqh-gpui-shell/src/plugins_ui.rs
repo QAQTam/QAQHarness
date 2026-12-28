@@ -459,7 +459,11 @@ pub(crate) fn render(
 }
 
 /// 市场注册表单:name + location + 是否本地目录。
-fn market_form(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Option<AnyElement> {
+fn market_form(
+    daemon: &DaemonStore,
+    cx: &mut Context<DaemonStore>,
+    t: &Palette,
+) -> Option<AnyElement> {
     let form = daemon.mcp.market_form.as_ref()?;
     let entity = cx.entity();
     let is_local = form.is_local;
@@ -542,7 +546,22 @@ fn market_form(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette)
                 .child(div().text_xs().text_color(t.dim).child("本地目录"))
                 .child(local_toggle),
         )
-        .child(div().flex().items_center().gap_2().child(save).child(cancel));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(save)
+                .child(cancel),
+        );
 
-    Some(card(t).p_4().flex().flex_col().gap_2().child(body).into_any_element())
+    Some(
+        card(t)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(body)
+            .into_any_element(),
+    )
 }

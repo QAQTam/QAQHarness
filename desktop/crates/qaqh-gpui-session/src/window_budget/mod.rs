@@ -76,10 +76,7 @@ impl<'a> BudgetView<'a> {
     /// 应用一次滑窗策略;返回是否裁掉了头部(调用方据此重置列表高度)。
     pub fn apply(&mut self, allow_head_trim: bool) -> bool {
         let trimmed = self.trim_entries(allow_head_trim);
-        if trimmed
-            || self.turns.len() > MAX_TURNS
-            || self.tools.len() > MAX_TOOLS_EXTRA * 2
-        {
+        if trimmed || self.turns.len() > MAX_TURNS || self.tools.len() > MAX_TOOLS_EXTRA * 2 {
             self.trim_related();
         }
         self.trim_exec_sessions();
@@ -131,9 +128,9 @@ impl<'a> BudgetView<'a> {
             keep
         });
 
-        let tool_ids: HashSet<&ToolCallId> = self.tools.iter().map(|tool| &tool.tool_call_id).collect();
-        let live_turn_ids: HashSet<&TurnId> =
-            self.turns.iter().map(|turn| &turn.turn_id).collect();
+        let tool_ids: HashSet<&ToolCallId> =
+            self.tools.iter().map(|tool| &tool.tool_call_id).collect();
+        let live_turn_ids: HashSet<&TurnId> = self.turns.iter().map(|turn| &turn.turn_id).collect();
         let live_blocks: HashSet<&BlockId> =
             self.entries.iter().map(|block| &block.block_id).collect();
         let streaming_blocks: HashSet<&BlockId> =
@@ -145,8 +142,10 @@ impl<'a> BudgetView<'a> {
             .retain(|id| tool_ids.contains(id) || live_calls.contains(id));
         self.expanded_thinking
             .retain(|id| live_blocks.contains(id) || streaming_blocks.contains(id));
-        self.turn_started_at.retain(|id, _| live_turn_ids.contains(id));
-        self.turn_elapsed_ms.retain(|id, _| live_turn_ids.contains(id));
+        self.turn_started_at
+            .retain(|id, _| live_turn_ids.contains(id));
+        self.turn_elapsed_ms
+            .retain(|id, _| live_turn_ids.contains(id));
 
         // 过程视窗键是 `trace-<anchor>`(anchor = 当前块下标),锚点出窗即失效。
         let entries_len = self.entries.len();
@@ -186,9 +185,7 @@ impl<'a> BudgetView<'a> {
             });
         }
         for exec in self.exec_sessions.iter_mut() {
-            if exec.finished
-                && exec.output_preview.len() > FINISHED_EXEC_PREVIEW_MAX_BYTES
-            {
+            if exec.finished && exec.output_preview.len() > FINISHED_EXEC_PREVIEW_MAX_BYTES {
                 truncate_tail_bytes(&mut exec.output_preview, FINISHED_EXEC_PREVIEW_MAX_BYTES);
             }
         }

@@ -1,12 +1,12 @@
 //! 融合自定义 TitleBar(42px,透出 Win11 Mica):
 //! 左侧 = 侧栏弹簧切换钮 + 当前会话面包屑(工作区 / 清洗标题 / Goal / 封箱);
-//! 右侧 = 任务板切换胶囊 + 终端切换胶囊 + 主题切换(紧接系统三键)。
+//! 右侧 = 过程轨迹 + 概览 + GitHub 独立抽屉 + 任务板 + 终端 + 主题(紧接系统三键)。
 
-use gpui_kit::prelude::*;
-use gpui_kit::{Context, FontWeight, MouseButton, SharedString, div, px};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::{Context, FontWeight, MouseButton, SharedString, div, px};
 use qaqh_gpui_kit::kit::soft;
 use qaqh_gpui_kit::primitives::titlebar_pill;
 use qaqh_gpui_kit::settings;
@@ -114,7 +114,10 @@ pub(crate) fn render(
                             .with_size(Size::XSmall)
                             .text_color(t.ok),
                     )
-                    .child(SharedString::from(format!("已封箱 · {}", seal.work_summary)))
+                    .child(SharedString::from(format!(
+                        "已封箱 · {}",
+                        seal.work_summary
+                    )))
                     .into_any_element()
             }));
     } else {
@@ -130,12 +133,7 @@ pub(crate) fn render(
             let tasks = &resp.tasks.tasks;
             let done = tasks
                 .iter()
-                .filter(|task| {
-                    matches!(
-                        task.state,
-                        qaqh_protocol::TaskState::Completed
-                    )
-                })
+                .filter(|task| matches!(task.state, qaqh_protocol::TaskState::Completed))
                 .count();
             Some((done, tasks.len()))
         }
@@ -147,7 +145,7 @@ pub(crate) fn render(
         && !daemon.new_session_open
         && daemon.current.is_some();
 
-    let (overview_open, overview_badge) = daemon
+    let (overview_active, github_active, overview_badge) = daemon
         .current
         .as_ref()
         .map(|current| {
@@ -162,37 +160,35 @@ pub(crate) fn render(
                     Some(SharedString::from("•"))
                 }
             });
-            (store.code_panel.is_open(), badge)
+            let (overview_active, github_active) = drawer_flags(store);
+            (overview_active, github_active, badge)
         })
-        .unwrap_or((false, None));
+        .unwrap_or((false, false, None));
     let overview_btn = in_session.then(|| {
         titlebar_pill(
             "tb-overview",
             IconName::GitCompare,
             Some("概览".into()),
             overview_badge,
-            overview_open,
+            overview_active,
             "打开/收起 Git、文件与代码预览概览面板",
             t,
             cx.listener(|daemon, _, _, cx| {
-                if let Some(current) = daemon.current.clone() {
-                    let opening = !current.read(cx).code_panel.is_open();
-                    if opening {
-                        daemon.inspector_open = false;
-                    }
-                    current.update(cx, |store, cx| {
-                        if opening {
-                            qaqh_gpui_session::code_panel::open_tab(
-                                store,
-                                qaqh_gpui_session::code_panel::DrawerTab::Git,
-                                cx,
-                            );
-                        } else {
-                            qaqh_gpui_session::code_panel::close(store, cx);
-                        }
-                    });
-                }
-                cx.notify();
+                toggle_overview(daemon, cx);
+            }),
+        )
+    });
+    let github_btn = in_session.then(|| {
+        titlebar_pill(
+            "tb-github",
+            IconName::Github,
+            None,
+            None,
+            github_active,
+            "GitHub：当前分支的 PR 与检查",
+            t,
+            cx.listener(|daemon, _, _, cx| {
+                toggle_github(daemon, cx);
             }),
         )
     });
@@ -214,6 +210,9 @@ pub(crate) fn render(
                     current.update(cx, |store, cx| {
                         if store.code_panel.is_open() {
                             qaqh_gpui_session::code_panel::close(store, cx);
+                        }
+                        if store.github.drawer_open {
+                            qaqh_gpui_session::github::drawer::close(store, cx);
                         }
                     });
                 }
@@ -290,6 +289,7 @@ pub(crate) fn render(
         .flex_shrink_0()
         .children(trace_btn)
         .children(overview_btn)
+        .children(github_btn)
         .children(team_btn)
         .child(terminal_btn)
         .child(theme_btn);
@@ -301,6 +301,44 @@ pub(crate) fn render(
         .border_b_0()
         .child(left)
         .child(right)
+}
+
+fn drawer_flags(store: &qaqh_gpui_session::store::SessionStore) -> (bool, bool) {
+    (store.code_panel.is_open(), store.github.drawer_open)
+}
+
+fn toggle_overview(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
+    let Some(current) = daemon.current.clone() else {
+        return;
+    };
+    if current.read(cx).code_panel.is_open() {
+        current.update(cx, |store, cx| {
+            qaqh_gpui_session::code_panel::close(store, cx);
+        });
+    } else {
+        daemon.inspector_open = false;
+        current.update(cx, |store, cx| {
+            qaqh_gpui_session::code_panel::open_tab(
+                store,
+                qaqh_gpui_session::code_panel::DrawerTab::Git,
+                cx,
+            );
+        });
+    }
+    cx.notify();
+}
+
+fn toggle_github(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
+    let Some(current) = daemon.current.clone() else {
+        return;
+    };
+    if !current.read(cx).github.drawer_open {
+        daemon.inspector_open = false;
+    }
+    current.update(cx, |store, cx| {
+        qaqh_gpui_session::github::drawer::toggle(store, cx);
+    });
+    cx.notify();
 }
 
 fn brand_crumb(sub: Option<&'static str>, t: &Palette) -> gpui_kit::Div {

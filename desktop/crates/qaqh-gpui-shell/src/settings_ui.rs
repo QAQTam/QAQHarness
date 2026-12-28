@@ -3,29 +3,30 @@
 //! - 工作区页提供行内输入框 + 原生目录选择器 + 精工卡片列表;
 //! - 多字段编辑(服务商/模型)使用内嵌圆角返回式表单卡。
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, KeyDownEvent,
     PathPromptOptions, SharedString, Window, div, px,
 };
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
-use gpui_kit::assets::IconName;
 use qaqh_config_schema::profile::{
     ConfigPatch, ExecPatch, GoalsPatch, ModelDef, ProfilesDocument, ProviderDef, SandboxPatch,
 };
-use qaqh_protocol::{CredentialSource, JsonText, ModelSelection, SettingOverride, Wire};
 use qaqh_protocol::{
     ConfigRequest, ProviderPresetView, SessionRequest, SessionSettingsPatch, ToolsSettingPatch,
     WorkspaceRequest,
 };
+use qaqh_protocol::{CredentialSource, JsonText, ModelSelection, SettingOverride, Wire};
 
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, card, card_padded, pill, relative_time, soft,
 };
 use qaqh_gpui_kit::primitives::{
-    action_button, section_card, section_header, segmented_button, segmented_button_disabled, setting_row,
+    action_button, section_card, section_header, segmented_button, segmented_button_disabled,
+    setting_row,
 };
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::Palette;
@@ -66,7 +67,9 @@ impl Field {
     ) -> Self {
         let initial = value.to_string();
         let state = cx.new(|cx| InputState::new(window, cx));
-        state.update(cx, |state, cx| state.set_value(initial.as_str(), window, cx));
+        state.update(cx, |state, cx| {
+            state.set_value(initial.as_str(), window, cx)
+        });
         Self {
             key,
             label,
@@ -155,7 +158,7 @@ fn begin(
     title: impl Into<String>,
     fields: Vec<Field>,
     submit: impl Fn(&[Field], &mut DaemonStore, &mut Context<DaemonStore>) -> Result<(), String>
-        + 'static,
+    + 'static,
 ) {
     daemon.last_operation = None;
     daemon.settings_form = Some(Form {
@@ -288,7 +291,12 @@ fn workspaces(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
                 .gap_2()
                 .on_key_down(cx.listener(|daemon, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" {
-                        let path = daemon.workspace_path_input.read(cx).value().trim().to_string();
+                        let path = daemon
+                            .workspace_path_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_string();
                         if !path.is_empty() {
                             let res = send(
                                 daemon,
@@ -351,7 +359,12 @@ fn workspaces(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
                     "添加工作区",
                     t,
                     cx.listener(|daemon, _, window, cx| {
-                        let path = daemon.workspace_path_input.read(cx).value().trim().to_string();
+                        let path = daemon
+                            .workspace_path_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_string();
                         if path.is_empty() {
                             daemon.lines.push("请输入或选择工作区目录路径".into());
                             cx.notify();
@@ -437,9 +450,11 @@ fn workspaces(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
                                                 .truncate()
                                                 .child(title.clone()),
                                         )
-                                        .children(workspace.missing_dir.then(|| {
-                                            pill("目录不存在", t.bad, t)
-                                        })),
+                                        .children(
+                                            workspace
+                                                .missing_dir
+                                                .then(|| pill("目录不存在", t.bad, t)),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -955,36 +970,34 @@ fn dsaccount_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palet
         });
         match ds_entry {
             Some((catalog, provider_id, provider)) if !provider.models.is_empty() => {
-                let mut models_box = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(t.border_subtle)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.dim)
-                                    .child("可用模型"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.faint)
-                                    .child(SharedString::from(format!(
+                let mut models_box =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(t.border_subtle)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.dim)
+                                        .child("可用模型"),
+                                )
+                                .child(div().text_xs().text_color(t.faint).child(
+                                    SharedString::from(format!(
                                         "{} · {} 个模型",
                                         provider.name,
                                         provider.models.len()
-                                    ))),
-                            ),
-                    );
+                                    )),
+                                )),
+                        );
                 let revision = catalog.revision;
                 for (model_id, model) in &provider.models {
                     let selection = ModelSelection {
@@ -1040,11 +1053,13 @@ fn dsaccount_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palet
                             format!("ds-model-default-{provider_id}-{model_id}"),
                             "设为默认",
                             move |daemon, _, _| {
-                                let result =
-                                    catalog_command(daemon, ConfigRequest::SetDefaultModel {
+                                let result = catalog_command(
+                                    daemon,
+                                    ConfigRequest::SetDefaultModel {
                                         selection: sel.clone(),
                                         expected_revision: revision,
-                                    });
+                                    },
+                                );
                                 report(daemon, result);
                             },
                         )
@@ -1321,7 +1336,9 @@ pub fn render(
         qaqh_gpui_session::store::SettingsEditor::Config => global(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Catalog => catalog(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Accounts => accounts(daemon, cx, t),
-        qaqh_gpui_session::store::SettingsEditor::Acp => crate::acp_settings_ui::render(daemon, window, cx, t),
+        qaqh_gpui_session::store::SettingsEditor::Acp => {
+            crate::acp_settings_ui::render(daemon, window, cx, t)
+        }
         qaqh_gpui_session::store::SettingsEditor::Session => session(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Workspaces => workspaces(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Archived => archived(daemon, cx, t),
@@ -1329,43 +1346,35 @@ pub fn render(
     }
 }
 
-pub(crate) fn render_form(
-    form: &Form,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> Div {
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pb_3()
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text)
-                        .child(form.title.clone()),
-                )
-                .child(button(
-                    cx,
-                    BtnKind::Ghost,
-                    "settings-form-back",
-                    "返回",
-                    t,
-                    cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
-                        daemon.last_operation = None;
-                        daemon.settings_form = None;
-                        cx.notify();
-                    }),
-                )),
-        );
+pub(crate) fn render_form(form: &Form, cx: &mut Context<DaemonStore>, t: &Palette) -> Div {
+    let mut body = div().flex().flex_col().gap_2().child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pb_3()
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child(form.title.clone()),
+            )
+            .child(button(
+                cx,
+                BtnKind::Ghost,
+                "settings-form-back",
+                "返回",
+                t,
+                cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
+                    daemon.last_operation = None;
+                    daemon.settings_form = None;
+                    cx.notify();
+                }),
+            )),
+    );
 
     let credential_choice = form
         .fields
@@ -1414,9 +1423,10 @@ pub(crate) fn render_form(
         }
         let field_key = field.key;
         let control = match &field.control {
-            FieldControl::Input(state) => {
-                div().w(px(300.)).child(Input::new(state).small()).into_any_element()
-            }
+            FieldControl::Input(state) => div()
+                .w(px(300.))
+                .child(Input::new(state).small())
+                .into_any_element(),
             FieldControl::Switch(_) => unreachable!(),
             FieldControl::Choice { value, choices } => {
                 let choices = choices.iter().map(|choice| {
@@ -1428,14 +1438,15 @@ pub(crate) fn render_form(
                         {
                             let choice = choice.clone();
                             cx.listener(move |daemon: &mut DaemonStore, _, window, cx| {
-                                let base_url_field = daemon.settings_form.as_ref().and_then(|form| {
-                                    form.fields.iter().find(|f| f.key == "base_url").and_then(|f| {
-                                        match &f.control {
-                                            FieldControl::Input(state) => Some(state.clone()),
-                                            _ => None,
-                                        }
-                                    })
-                                });
+                                let base_url_field =
+                                    daemon.settings_form.as_ref().and_then(|form| {
+                                        form.fields.iter().find(|f| f.key == "base_url").and_then(
+                                            |f| match &f.control {
+                                                FieldControl::Input(state) => Some(state.clone()),
+                                                _ => None,
+                                            },
+                                        )
+                                    });
                                 if let Some(form) = &mut daemon.settings_form
                                     && let FieldControl::Choice { value, .. } =
                                         &mut form.fields[index].control
@@ -1498,25 +1509,23 @@ pub(crate) fn render_form(
     }
 
     if advanced_count > 0 {
-        body = body.child(
-            div().pt_1().child(button(
-                cx,
-                BtnKind::Ghost,
-                "settings-toggle-advanced",
-                if form.show_advanced {
-                    "收起高级参数"
-                } else {
-                    "展开高级参数"
-                },
-                t,
-                cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
-                    if let Some(form) = &mut daemon.settings_form {
-                        form.show_advanced = !form.show_advanced;
-                    }
-                    cx.notify();
-                }),
-            )),
-        );
+        body = body.child(div().pt_1().child(button(
+            cx,
+            BtnKind::Ghost,
+            "settings-toggle-advanced",
+            if form.show_advanced {
+                "收起高级参数"
+            } else {
+                "展开高级参数"
+            },
+            t,
+            cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
+                if let Some(form) = &mut daemon.settings_form {
+                    form.show_advanced = !form.show_advanced;
+                }
+                cx.notify();
+            }),
+        )));
     }
 
     body = body.child(
@@ -1654,14 +1663,16 @@ fn inline_input_row(
         .flex()
         .items_center()
         .gap_1p5()
-        .on_key_down(cx.listener(move |daemon: &mut DaemonStore, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "enter" {
-                let raw = field_enter.read(cx).value().trim().to_string();
-                let res = apply_enter(&raw).and_then(|patch| save(daemon, patch));
-                report(daemon, res);
-                cx.notify();
-            }
-        }))
+        .on_key_down(cx.listener(
+            move |daemon: &mut DaemonStore, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "enter" {
+                    let raw = field_enter.read(cx).value().trim().to_string();
+                    let res = apply_enter(&raw).and_then(|patch| save(daemon, patch));
+                    report(daemon, res);
+                    cx.notify();
+                }
+            },
+        ))
         .child(div().w(px(width)).child(Input::new(field).small()))
         .child(button(
             cx,
@@ -1718,7 +1729,12 @@ fn default_shell_row(
     setting_row(
         "默认 Shell",
         &desc,
-        div().flex().flex_wrap().gap_1().children(buttons).into_any_element(),
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(buttons)
+            .into_any_element(),
         t,
     )
 }
@@ -1804,7 +1820,9 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
                 96.,
                 &daemon.global_inputs.auto_compact,
                 |raw| {
-                    let val = raw.parse().map_err(|_| "请输入 0 到 1 之间的小数".to_string())?;
+                    let val = raw
+                        .parse()
+                        .map_err(|_| "请输入 0 到 1 之间的小数".to_string())?;
                     Ok(ConfigPatch {
                         auto_compact_threshold: Some(val),
                         ..Default::default()
@@ -1862,10 +1880,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
                 |raw| {
                     let mut paths = std::collections::BTreeMap::new();
                     let val = raw.trim();
-                    paths.insert(
-                        "pwsh".to_owned(),
-                        (!val.is_empty()).then(|| val.to_owned()),
-                    );
+                    paths.insert("pwsh".to_owned(), (!val.is_empty()).then(|| val.to_owned()));
                     Ok(ConfigPatch {
                         exec: Some(ExecPatch {
                             shell_paths: Some(paths),
@@ -1886,10 +1901,7 @@ fn global(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> D
                 |raw| {
                     let mut paths = std::collections::BTreeMap::new();
                     let val = raw.trim();
-                    paths.insert(
-                        "bash".to_owned(),
-                        (!val.is_empty()).then(|| val.to_owned()),
-                    );
+                    paths.insert("bash".to_owned(), (!val.is_empty()).then(|| val.to_owned()));
                     Ok(ConfigPatch {
                         exec: Some(ExecPatch {
                             shell_paths: Some(paths),
@@ -2080,7 +2092,11 @@ fn provider_form(
     let title = existing
         .as_ref()
         .map(|(id, _)| format!("编辑服务商 · {id}"))
-        .or_else(|| preset.as_ref().map(|p| format!("从官方预设添加 · {}", p.name)))
+        .or_else(|| {
+            preset
+                .as_ref()
+                .map(|p| format!("从官方预设添加 · {}", p.name))
+        })
         .unwrap_or_else(|| "添加服务商".into());
     begin(daemon, title, fields, move |fields, daemon, cx| {
         let id = match &existing {
@@ -2093,10 +2109,9 @@ fn provider_form(
             "DeepSeek 账号" => CredentialSource::DeepseekAccount,
             _ => CredentialSource::ApiKey,
         };
-        let wire = qaqh_gpui_wire::profile_vocab::wire_from_label(
-            &Field::find(fields, "wire")?.value(cx),
-        )
-        .ok_or("请选择接口协议")?;
+        let wire =
+            qaqh_gpui_wire::profile_vocab::wire_from_label(&Field::find(fields, "wire")?.value(cx))
+                .ok_or("请选择接口协议")?;
         let base_url = Field::find(fields, "base_url")?.required(cx)?;
         if credential == CredentialSource::DeepseekAccount {
             if wire != Wire::Responses {
@@ -2129,8 +2144,7 @@ fn provider_form(
             }
         }
         if is_openrouter {
-            let req_params =
-                Field::find(fields, "require_provider_parameters")?.value(cx) == "是";
+            let req_params = Field::find(fields, "require_provider_parameters")?.value(cx) == "是";
             if req_params || compat.is_some() {
                 let mut next = compat.unwrap_or_default();
                 next.require_provider_parameters = req_params;
@@ -2262,11 +2276,7 @@ fn model_form(
         .advanced(),
     ]);
     if is_openrouter {
-        let routing = model
-            .defaults
-            .provider_routing
-            .clone()
-            .unwrap_or_default();
+        let routing = model.defaults.provider_routing.clone().unwrap_or_default();
         let allow_fallbacks_label = match routing.allow_fallbacks {
             None => "默认",
             Some(true) => "允许",
@@ -2492,8 +2502,8 @@ fn provider_card(
     t: &Palette,
 ) -> Div {
     let revision = catalog.revision;
-    let is_ds_oauth =
-        qaqh_gpui_wire::profile_vocab::credential_kind(provider) == CredentialSource::DeepseekAccount;
+    let is_ds_oauth = qaqh_gpui_wire::profile_vocab::credential_kind(provider)
+        == CredentialSource::DeepseekAccount;
     let is_openrouter = qaqh_gpui_wire::profile_vocab::is_openrouter_provider(id, provider);
     let sync_models = is_ds_oauth.then(|| {
         button(
@@ -2510,7 +2520,11 @@ fn provider_card(
                 if daemon.dsaccount_signed_in() {
                     daemon.sync_dsaccount_models();
                 } else {
-                    daemon.open_settings(qaqh_gpui_session::store::SettingsEditor::Accounts, window, cx);
+                    daemon.open_settings(
+                        qaqh_gpui_session::store::SettingsEditor::Accounts,
+                        window,
+                        cx,
+                    );
                 }
                 cx.notify();
             }),
@@ -2634,49 +2648,45 @@ fn provider_card(
             header_badges = header_badges.child(pill("官网联网", t.accent, t));
         }
     }
-    let mut c = card(t)
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap_4()
-                .px_4()
-                .py_3()
-                .bg(t.surface_subtle)
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(header_badges)
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.dim)
-                                .truncate()
-                                .child(SharedString::from(meta)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .children(sync_models)
-                        .children(probe_models)
-                        .child(add_model)
-                        .child(edit)
-                        .child(remove),
-                ),
-        );
+    let mut c = card(t).flex().flex_col().overflow_hidden().child(
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py_3()
+            .bg(t.surface_subtle)
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(header_badges)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.dim)
+                            .truncate()
+                            .child(SharedString::from(meta)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .children(sync_models)
+                    .children(probe_models)
+                    .child(add_model)
+                    .child(edit)
+                    .child(remove),
+            ),
+    );
     for (model_id, model) in &provider.models {
         c = c.child(model_row(
             catalog,
@@ -2764,28 +2774,26 @@ fn model_row(
             format!("model-default-{id}"),
             "设为默认",
             move |daemon, _, _| {
-                let result = catalog_command(daemon, ConfigRequest::SetDefaultModel {
-                    selection: selection.clone(),
-                    expected_revision: revision,
-                });
+                let result = catalog_command(
+                    daemon,
+                    ConfigRequest::SetDefaultModel {
+                        selection: selection.clone(),
+                        expected_revision: revision,
+                    },
+                );
                 report(daemon, result);
             },
         ));
     }
-    let mut head = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .child(
-            div()
-                .text_sm()
-                .text_color(t.text)
-                .truncate()
-                .child(SharedString::from(
-                    model.display_name.as_deref().unwrap_or(model_id),
-                )),
-        );
+    let mut head = div().flex().items_center().gap_2().min_w_0().child(
+        div()
+            .text_sm()
+            .text_color(t.text)
+            .truncate()
+            .child(SharedString::from(
+                model.display_name.as_deref().unwrap_or(model_id),
+            )),
+    );
     if is_default {
         head = head.child(pill("默认", t.accent, t));
     }
@@ -2963,8 +2971,16 @@ fn session(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> 
 
     let locked = store.is_tool_mode_locked();
     let tools = [
-        (qaqh_protocol::ToolMode::Standard, ToolsSettingPatch::Standard, "标准模式"),
-        (qaqh_protocol::ToolMode::Ptc, ToolsSettingPatch::Ptc, "PTC 模式"),
+        (
+            qaqh_protocol::ToolMode::Standard,
+            ToolsSettingPatch::Standard,
+            "标准模式",
+        ),
+        (
+            qaqh_protocol::ToolMode::Ptc,
+            ToolsSettingPatch::Ptc,
+            "PTC 模式",
+        ),
     ]
     .map(|(mode, patch, label)| {
         let target = meta.session_id.clone();
@@ -3074,7 +3090,7 @@ fn choose_model(
     title: &'static str,
     current: &str,
     select: impl Fn(ModelSelection, &mut DaemonStore, &mut Context<DaemonStore>) -> Result<(), String>
-        + 'static,
+    + 'static,
 ) {
     let Some(catalog) = &daemon.providers else {
         daemon.lines.push("模型目录尚未载入".into());

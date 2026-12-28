@@ -260,9 +260,7 @@ impl DaemonStore {
             self.current = None;
             self.projection = SessionProjection::default();
         }
-        if before != self.summaries.len() + self.sessions.len()
-            || removed_store
-            || removed_current
+        if before != self.summaries.len() + self.sessions.len() || removed_store || removed_current
         {
             cx.notify();
         }
@@ -335,8 +333,8 @@ mod tests {
     use qaqh_gpui_session::store::{SessionStore, rows_from};
     use qaqh_gpui_wire::bridge::BridgeMsg;
     use qaqh_protocol::{
-        ActivityState, ConfigRequest, ConfigResponse, DaemonEvent, InputId, MemberBackend,
-        McpRequest, SessionId, SessionResponse, SessionSummary, ToolMode, WorkspaceRequest,
+        ActivityState, ConfigRequest, ConfigResponse, DaemonEvent, InputId, McpRequest,
+        MemberBackend, SessionId, SessionResponse, SessionSummary, ToolMode, WorkspaceRequest,
     };
 
     use crate::daemon::{DaemonStore, PrimarySection};
@@ -362,11 +360,11 @@ mod tests {
 
     fn run_headless(
         run: impl FnOnce(
-                &mut DaemonStore,
-                &mut Window,
-                &mut gpui_kit::Context<DaemonStore>,
-                &mut UnboundedReceiver<BridgeRequest>,
-            ) + 'static,
+            &mut DaemonStore,
+            &mut Window,
+            &mut gpui_kit::Context<DaemonStore>,
+            &mut UnboundedReceiver<BridgeRequest>,
+        ) + 'static,
     ) {
         let passed = Arc::new(AtomicBool::new(false));
         let flag = passed.clone();
@@ -383,7 +381,9 @@ mod tests {
             cx.spawn(async move |cx| {
                 let window = open_task.await.expect("headless open_window");
                 cx.update_window(window.into(), |root_view, window, cx| {
-                    let daemon = root_view.downcast::<DaemonStore>().expect("root DaemonStore");
+                    let daemon = root_view
+                        .downcast::<DaemonStore>()
+                        .expect("root DaemonStore");
                     daemon.update(cx, |daemon, cx| {
                         run(daemon, window, cx, &mut rx);
                     });
@@ -394,7 +394,10 @@ mod tests {
             })
             .detach();
         });
-        assert!(passed.load(Ordering::SeqCst), "headless daemon scenario must run");
+        assert!(
+            passed.load(Ordering::SeqCst),
+            "headless daemon scenario must run"
+        );
     }
 
     fn attach_store(
@@ -535,18 +538,30 @@ mod tests {
             assert!(drain(rx).is_empty());
 
             // 管理面事件各自触发唯一的权威重取。
-            daemon.handle(BridgeMsg::Daemon(DaemonEvent::WorkspacesChanged), window, cx);
+            daemon.handle(
+                BridgeMsg::Daemon(DaemonEvent::WorkspacesChanged),
+                window,
+                cx,
+            );
             let requests = drain(rx);
             assert!(
-                matches!(requests.as_slice(), [BridgeRequest::Workspace(WorkspaceRequest::List)]),
-                "WorkspacesChanged 仅应重取工作区：{} 条", requests.len()
+                matches!(
+                    requests.as_slice(),
+                    [BridgeRequest::Workspace(WorkspaceRequest::List)]
+                ),
+                "WorkspacesChanged 仅应重取工作区：{} 条",
+                requests.len()
             );
 
             daemon.handle(BridgeMsg::Daemon(DaemonEvent::ConfigChanged), window, cx);
             let requests = drain(rx);
             assert!(
-                matches!(requests.as_slice(), [BridgeRequest::Config(ConfigRequest::LoadFull)]),
-                "ConfigChanged 仅应重取全量配置：{} 条", requests.len()
+                matches!(
+                    requests.as_slice(),
+                    [BridgeRequest::Config(ConfigRequest::LoadFull)]
+                ),
+                "ConfigChanged 仅应重取全量配置：{} 条",
+                requests.len()
             );
 
             daemon.handle(BridgeMsg::Daemon(DaemonEvent::ProvidersChanged), window, cx);
@@ -559,7 +574,8 @@ mod tests {
                         BridgeRequest::Config(ConfigRequest::ListAcpAgents),
                     ]
                 ),
-                "ProvidersChanged 仅应重取服务商目录与 ACP 代理：{} 条", requests.len()
+                "ProvidersChanged 仅应重取服务商目录与 ACP 代理：{} 条",
+                requests.len()
             );
 
             // 非「工具→MCP」页签时抑制 MCP 重取。
@@ -572,8 +588,12 @@ mod tests {
             daemon.handle(BridgeMsg::Daemon(DaemonEvent::McpStatusChanged), window, cx);
             let requests = drain(rx);
             assert!(
-                matches!(requests.as_slice(), [BridgeRequest::Mcp(McpRequest::ListStatus)]),
-                "MCP 页签下 McpStatusChanged 应刷新状态：{} 条", requests.len()
+                matches!(
+                    requests.as_slice(),
+                    [BridgeRequest::Mcp(McpRequest::ListStatus)]
+                ),
+                "MCP 页签下 McpStatusChanged 应刷新状态：{} 条",
+                requests.len()
             );
         });
     }
@@ -638,7 +658,10 @@ mod tests {
             );
             let store = store.read(cx);
             assert!(store.outbox.is_none(), "被拒后 outbox 必须清空");
-            assert!(store.pending_send.is_none(), "被拒后 pending_send 必须归还草稿");
+            assert!(
+                store.pending_send.is_none(),
+                "被拒后 pending_send 必须归还草稿"
+            );
             assert_eq!(
                 store.composer.read(cx).value(),
                 "被拒消息",
@@ -678,15 +701,12 @@ mod tests {
                     requests.as_slice(),
                     [BridgeRequest::Config(ConfigRequest::PatchFull { .. })]
                 ),
-                "乐观投影后仍必须发出唯一 PatchFull：{} 条", requests.len()
+                "乐观投影后仍必须发出唯一 PatchFull：{} 条",
+                requests.len()
             );
 
             // 写失败：必须重取权威配置回滚一次。
-            daemon.handle(
-                BridgeMsg::Config(Err("配置写失败".into())),
-                window,
-                cx,
-            );
+            daemon.handle(BridgeMsg::Config(Err("配置写失败".into())), window, cx);
             assert!(!daemon.config_optimistic);
             assert!(
                 daemon
@@ -702,15 +722,12 @@ mod tests {
                     requests.as_slice(),
                     [BridgeRequest::Config(ConfigRequest::LoadFull)]
                 ),
-                "写失败必须触发一次权威 LoadFull 回滚：{} 条", requests.len()
+                "写失败必须触发一次权威 LoadFull 回滚：{} 条",
+                requests.len()
             );
 
             // LoadFull 自身失败不得再触发第二次重取（防重取环）。
-            daemon.handle(
-                BridgeMsg::Config(Err("LoadFull 也失败".into())),
-                window,
-                cx,
-            );
+            daemon.handle(BridgeMsg::Config(Err("LoadFull 也失败".into())), window, cx);
             assert!(
                 drain(rx).is_empty(),
                 "无乐观投影时的失败不得再发 LoadFull（防止无限重取环）"
@@ -905,11 +922,7 @@ mod tests {
                 requests.len()
             );
 
-            daemon.handle(
-                BridgeMsg::Account(Ok(AccountResponse::Ack)),
-                window,
-                cx,
-            );
+            daemon.handle(BridgeMsg::Account(Ok(AccountResponse::Ack)), window, cx);
             let requests = drain(rx);
             assert!(
                 matches!(
@@ -941,7 +954,10 @@ mod tests {
         };
         assert_eq!(
             crate::daemon::clean_session_title(
-                &mk("(无标题)", Some("/home/u/.qaqh/workspaces/ses_01MAGGNYMJDMC2SW0")),
+                &mk(
+                    "(无标题)",
+                    Some("/home/u/.qaqh/workspaces/ses_01MAGGNYMJDMC2SW0")
+                ),
                 &[],
             )
             .as_ref(),
@@ -992,7 +1008,9 @@ mod tests {
             mk("ses_run", ActivityState::WaitingUser, 100, false),
         ];
         assert_eq!(
-            pick_startup_session(&one, Some("ses_idle")).as_ref().map(SessionId::as_str),
+            pick_startup_session(&one, Some("ses_idle"))
+                .as_ref()
+                .map(SessionId::as_str),
             Some("ses_run")
         );
 
@@ -1003,15 +1021,21 @@ mod tests {
             mk("ses_idle_old", ActivityState::Idle, 200, false),
         ];
         assert_eq!(
-            pick_startup_session(&multi, Some("ses_run_old")).as_ref().map(SessionId::as_str),
+            pick_startup_session(&multi, Some("ses_run_old"))
+                .as_ref()
+                .map(SessionId::as_str),
             Some("ses_run_old")
         );
         assert_eq!(
-            pick_startup_session(&multi, Some("ses_idle_old")).as_ref().map(SessionId::as_str),
+            pick_startup_session(&multi, Some("ses_idle_old"))
+                .as_ref()
+                .map(SessionId::as_str),
             Some("ses_idle_old")
         );
         assert_eq!(
-            pick_startup_session(&multi, None).as_ref().map(SessionId::as_str),
+            pick_startup_session(&multi, None)
+                .as_ref()
+                .map(SessionId::as_str),
             Some("ses_run_new")
         );
     }

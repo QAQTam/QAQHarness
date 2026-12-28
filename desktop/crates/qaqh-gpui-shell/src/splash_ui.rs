@@ -7,9 +7,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, hsla, px,
-};
+use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, hsla, px};
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CONTROL, button, soft};
 use qaqh_gpui_kit::motion::{effective_motion, shimmer_label};
 use qaqh_gpui_kit::settings::MotionLevel;
@@ -107,7 +105,8 @@ impl SplashState {
             };
             let data_ready = self.sessions_ready && self.workspaces_ready;
             let timed_out = now.saturating_duration_since(ready_at) >= DATA_FALLBACK_TIMEOUT;
-            let held_enough = !animate || now.saturating_duration_since(self.started_at) >= MIN_HOLD;
+            let held_enough =
+                !animate || now.saturating_duration_since(self.started_at) >= MIN_HOLD;
             if (data_ready || timed_out) && held_enough {
                 self.phase = if animate {
                     SplashPhase::Exiting { started_at: now }
@@ -165,9 +164,33 @@ fn brand_mark(
         .top_0()
         .w(px(arm))
         .h(px(size))
-        .child(div().absolute().left_0().top_0().w(px(stroke)).h(px(size)).bg(b_col))
-        .child(div().absolute().left_0().top_0().w(px(arm)).h(px(stroke)).bg(b_col))
-        .child(div().absolute().left_0().bottom_0().w(px(arm)).h(px(stroke)).bg(b_col));
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(stroke))
+                .h(px(size))
+                .bg(b_col),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(arm))
+                .h(px(stroke))
+                .bg(b_col),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .w(px(arm))
+                .h(px(stroke))
+                .bg(b_col),
+        );
 
     let right_bracket = div()
         .absolute()
@@ -175,9 +198,33 @@ fn brand_mark(
         .top_0()
         .w(px(arm))
         .h(px(size))
-        .child(div().absolute().right_0().top_0().w(px(stroke)).h(px(size)).bg(b_col))
-        .child(div().absolute().right_0().top_0().w(px(arm)).h(px(stroke)).bg(b_col))
-        .child(div().absolute().right_0().bottom_0().w(px(arm)).h(px(stroke)).bg(b_col));
+        .child(
+            div()
+                .absolute()
+                .right_0()
+                .top_0()
+                .w(px(stroke))
+                .h(px(size))
+                .bg(b_col),
+        )
+        .child(
+            div()
+                .absolute()
+                .right_0()
+                .top_0()
+                .w(px(arm))
+                .h(px(stroke))
+                .bg(b_col),
+        )
+        .child(
+            div()
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .w(px(arm))
+                .h(px(stroke))
+                .bg(b_col),
+        );
 
     let cursor_x = (size - cur_w) * 0.5;
     let cursor = div()
@@ -224,43 +271,51 @@ pub(crate) fn render(
         window.request_animation_frame();
     }
 
-    let enter_secs = now.saturating_duration_since(daemon.splash.started_at).as_secs_f32();
-    let (overlay_opacity, bracket_spread, bracket_opacity, cursor_offset_y, cursor_opacity, text_opacity) =
-        if !animate {
-            (1.0, 0.0, 1.0, 0.0, 1.0, 1.0)
-        } else if let SplashPhase::Exiting { started_at } = daemon.splash.phase {
-            let p = clamp01(
-                now.saturating_duration_since(started_at).as_secs_f32() / EXIT_DURATION.as_secs_f32(),
-            );
-            let e = ease_out_cubic(p);
-            (1.0 - e, e * 18.0, 1.0 - e, e * 8.0, 1.0 - e, 1.0 - p)
-        } else {
-            // 克制的灵动入场：括号轻收拢锁定 + 赤陶橙光标微弹跃入 + 待机呼吸闪烁。
-            let bp = clamp01(enter_secs / 0.36);
-            let be = ease_out_back(bp);
-            let bracket_spread = (1.0 - be) * 18.0;
-            let bracket_opacity = ease_out_cubic(enter_secs / 0.20);
+    let enter_secs = now
+        .saturating_duration_since(daemon.splash.started_at)
+        .as_secs_f32();
+    let (
+        overlay_opacity,
+        bracket_spread,
+        bracket_opacity,
+        cursor_offset_y,
+        cursor_opacity,
+        text_opacity,
+    ) = if !animate {
+        (1.0, 0.0, 1.0, 0.0, 1.0, 1.0)
+    } else if let SplashPhase::Exiting { started_at } = daemon.splash.phase {
+        let p = clamp01(
+            now.saturating_duration_since(started_at).as_secs_f32() / EXIT_DURATION.as_secs_f32(),
+        );
+        let e = ease_out_cubic(p);
+        (1.0 - e, e * 18.0, 1.0 - e, e * 8.0, 1.0 - e, 1.0 - p)
+    } else {
+        // 克制的灵动入场：括号轻收拢锁定 + 赤陶橙光标微弹跃入 + 待机呼吸闪烁。
+        let bp = clamp01(enter_secs / 0.36);
+        let be = ease_out_back(bp);
+        let bracket_spread = (1.0 - be) * 18.0;
+        let bracket_opacity = ease_out_cubic(enter_secs / 0.20);
 
-            let cp = clamp01((enter_secs - 0.09) / 0.34);
-            let ce = ease_out_back(cp);
-            let cursor_offset_y = (1.0 - ce) * 16.0;
-            let cursor_enter = ease_out_cubic((enter_secs - 0.09) / 0.16);
-            let cursor_blink = if failed.is_some() || enter_secs < 0.48 {
-                1.0
-            } else {
-                let phase = ((enter_secs - 0.48) * std::f32::consts::TAU / 1.10).cos();
-                0.68 + 0.32 * phase
-            };
-            let text_opacity = ease_out_cubic((enter_secs - 0.16) / 0.24);
-            (
-                1.0,
-                bracket_spread,
-                bracket_opacity,
-                cursor_offset_y,
-                cursor_enter * cursor_blink,
-                text_opacity,
-            )
+        let cp = clamp01((enter_secs - 0.09) / 0.34);
+        let ce = ease_out_back(cp);
+        let cursor_offset_y = (1.0 - ce) * 16.0;
+        let cursor_enter = ease_out_cubic((enter_secs - 0.09) / 0.16);
+        let cursor_blink = if failed.is_some() || enter_secs < 0.48 {
+            1.0
+        } else {
+            let phase = ((enter_secs - 0.48) * std::f32::consts::TAU / 1.10).cos();
+            0.68 + 0.32 * phase
         };
+        let text_opacity = ease_out_cubic((enter_secs - 0.16) / 0.24);
+        (
+            1.0,
+            bracket_spread,
+            bracket_opacity,
+            cursor_offset_y,
+            cursor_enter * cursor_blink,
+            text_opacity,
+        )
+    };
 
     let cursor_color = if failed.is_some() {
         t.bad
@@ -347,11 +402,11 @@ pub(crate) fn render(
             ConnectionState::Ready { .. } => "正在同步会话与工作区…",
             _ => "正在唤醒核心服务…",
         };
-        stack = stack.child(
-            div()
-                .opacity(clamp01(text_opacity))
-                .child(shimmer_label("splash-status", status, t)),
-        );
+        stack = stack.child(div().opacity(clamp01(text_opacity)).child(shimmer_label(
+            "splash-status",
+            status,
+            t,
+        )));
     }
 
     Some(
@@ -391,7 +446,11 @@ mod tests {
         s.started_at = start;
 
         // Still connecting -> stays Holding.
-        s.tick(start + Duration::from_secs(1), &ConnectionState::Connecting, true);
+        s.tick(
+            start + Duration::from_secs(1),
+            &ConnectionState::Connecting,
+            true,
+        );
         assert_eq!(s.phase, SplashPhase::Holding);
 
         // Ready but missing sessions/workspaces -> still Holding before timeout.
@@ -408,7 +467,11 @@ mod tests {
         assert!(matches!(s.phase, SplashPhase::Exiting { .. }));
 
         // After EXIT_DURATION -> Done.
-        s.tick(exit_at + EXIT_DURATION + Duration::from_millis(1), &ready(), true);
+        s.tick(
+            exit_at + EXIT_DURATION + Duration::from_millis(1),
+            &ready(),
+            true,
+        );
         assert_eq!(s.phase, SplashPhase::Done);
     }
 

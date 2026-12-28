@@ -56,7 +56,12 @@ pub fn render(
             .min_w_0()
             .flex()
             .flex_row()
-            .child(tree_pane.w(px(200.)).border_r_1().border_color(t.border_subtle))
+            .child(
+                tree_pane
+                    .w(px(200.))
+                    .border_r_1()
+                    .border_color(t.border_subtle),
+            )
             .child(viewer_pane)
     } else {
         div()
@@ -65,7 +70,12 @@ pub fn render(
             .min_w_0()
             .flex()
             .flex_col()
-            .child(tree_pane.h(px(190.)).border_b_1().border_color(t.border_subtle))
+            .child(
+                tree_pane
+                    .h(px(190.))
+                    .border_b_1()
+                    .border_color(t.border_subtle),
+            )
             .child(viewer_pane)
     }
 }
@@ -109,7 +119,9 @@ fn render_tree_pane(
                         .cursor_pointer()
                         .text_size(px(10.))
                         .when(show_ignored, |el| el.bg(t.accent_soft).text_color(t.accent))
-                        .when(!show_ignored, |el| el.text_color(t.faint).hover(|s| s.bg(t.hover)))
+                        .when(!show_ignored, |el| {
+                            el.text_color(t.faint).hover(|s| s.bg(t.hover))
+                        })
                         .tooltip(|window, cx| {
                             Tooltip::new("显示/折叠 target、.git、node_modules").build(window, cx)
                         })
@@ -131,7 +143,9 @@ fn render_tree_pane(
                         .hover(|s| s.bg(t.hover))
                         .tooltip(|window, cx| Tooltip::new("刷新根目录").build(window, cx))
                         .on_click(cx.listener(|store, _, _, cx| {
-                            store.workspace_fs.list_dir(&store.session_id, "", &store.requests);
+                            store
+                                .workspace_fs
+                                .list_dir(&store.session_id, "", &store.requests);
                             cx.notify();
                         }))
                         .child(
@@ -199,13 +213,19 @@ fn collect_tree_rows(
     let Some(entries) = store.workspace_fs.entries.get(dir_path) else {
         return;
     };
-    let open_path = store.workspace_fs.open_file.as_ref().map(|f| f.path.as_str());
+    let open_path = store
+        .workspace_fs
+        .open_file
+        .as_ref()
+        .map(|f| f.path.as_str());
     for entry in entries {
         let ignored = is_default_ignored_name(&entry.path);
         if ignored && !store.workspace_fs.show_ignored {
             continue;
         }
-        out.push(render_tree_row(store, entry, depth, ignored, open_path, git_badges, t, cx));
+        out.push(render_tree_row(
+            store, entry, depth, ignored, open_path, git_badges, t, cx,
+        ));
         if entry.kind == FsKind::Directory && store.workspace_fs.expanded.contains(&entry.path) {
             if let Some(err) = store.workspace_fs.dir_errors.get(&entry.path) {
                 out.push(
@@ -250,7 +270,12 @@ fn render_tree_row(
     let is_dir = entry.kind == FsKind::Directory;
     let expanded = is_dir && store.workspace_fs.expanded.contains(&entry.path);
     let selected = !is_dir && open_path == Some(entry.path.as_str());
-    let name = entry.path.rsplit('/').next().unwrap_or(&entry.path).to_owned();
+    let name = entry
+        .path
+        .rsplit('/')
+        .next()
+        .unwrap_or(&entry.path)
+        .to_owned();
     let badge = git_badges.get(&entry.path).copied();
     let path_click = entry.path.clone();
     let icon = if is_dir {
@@ -292,9 +317,12 @@ fn render_tree_row(
             } else {
                 store.git_state.selected_is_untracked = false;
                 store.overview.fs_editor = None;
-                store
-                    .workspace_fs
-                    .open_file(&store.session_id, &path_click, false, &store.requests);
+                store.workspace_fs.open_file(
+                    &store.session_id,
+                    &path_click,
+                    false,
+                    &store.requests,
+                );
             }
             cx.notify();
         }))
@@ -372,7 +400,13 @@ fn render_file_viewer(
 
     let editable = !file.is_binary && file.eof && !file.loading && file.error.is_none();
     let editor_entity = (file.editing && editable).then(|| {
-        ensure_fs_editor(store, &file.path, file.text_lossy().into_owned(), window, cx)
+        ensure_fs_editor(
+            store,
+            &file.path,
+            file.text_lossy().into_owned(),
+            window,
+            cx,
+        )
     });
 
     let is_md = is_markdown_path(&file.path);
@@ -429,7 +463,11 @@ fn render_file_viewer(
                             .id("fs-md-preview-toggle")
                             .size(px(24.))
                             .rounded(px(RADIUS_CONTROL))
-                            .bg(if file.md_preview { t.accent_soft } else { t.btn })
+                            .bg(if file.md_preview {
+                                t.accent_soft
+                            } else {
+                                t.btn
+                            })
                             .text_color(if file.md_preview { t.accent } else { t.dim })
                             .flex()
                             .items_center()
@@ -478,7 +516,11 @@ fn render_file_viewer(
                                 );
                                 cx.notify();
                             }))
-                            .child(if file.saving { "保存中…" } else { "保存" }),
+                            .child(if file.saving {
+                                "保存中…"
+                            } else {
+                                "保存"
+                            }),
                     )
                 })
                 .when(editable, |el| {
@@ -505,7 +547,11 @@ fn render_file_viewer(
                                 }
                                 cx.notify();
                             }))
-                            .child(if file.editing { "取消编辑" } else { "编辑" }),
+                            .child(if file.editing {
+                                "取消编辑"
+                            } else {
+                                "编辑"
+                            }),
                     )
                 }),
         );
@@ -590,51 +636,55 @@ fn render_file_viewer(
                     .child(SharedString::from(err.clone())),
             );
         }
-        container = container.children(lines.iter().zip(spans).enumerate().map(|(i, (line, s))| {
-            let line_no = (i + 1) as u32;
-            let is_blamed = active_blame_line == Some(line_no);
-            let blame_path = file.path.clone();
-            div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .rounded(px(3.))
-                .when(is_blamed, |el| el.bg(soft(t.accent, 0.10)))
-                .when(!wrap, |el| el.whitespace_nowrap())
-                .child(
-                    div()
-                        .id(SharedString::from(format!("fs-ln-{line_no}")))
-                        .w(px(44.))
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .text_color(if is_blamed { t.accent } else { t.faint })
-                        .hover(|s| s.text_color(t.text))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("点击查看该行 Git Blame").build(window, cx)
-                        })
-                        .on_click(cx.listener(move |store, _, _, cx| {
-                            store.git_state.blame_line(
-                                &store.session_id,
-                                blame_path.clone(),
-                                line_no,
-                                &store.requests,
-                            );
-                            cx.notify();
-                        }))
-                        .child(line_no.to_string()),
-                )
-                .child(
-                    SelectableText::new(
-                        SharedString::from(format!("fs-line-{i}")),
-                        (*line).to_owned(),
+        container =
+            container.children(lines.iter().zip(spans).enumerate().map(|(i, (line, s))| {
+                let line_no = (i + 1) as u32;
+                let is_blamed = active_blame_line == Some(line_no);
+                let blame_path = file.path.clone();
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .rounded(px(3.))
+                    .when(is_blamed, |el| el.bg(soft(t.accent, 0.10)))
+                    .when(!wrap, |el| el.whitespace_nowrap())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("fs-ln-{line_no}")))
+                            .w(px(44.))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_color(if is_blamed { t.accent } else { t.faint })
+                            .hover(|s| s.text_color(t.text))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("点击查看该行 Git Blame").build(window, cx)
+                            })
+                            .on_click(cx.listener(move |store, _, _, cx| {
+                                store.git_state.blame_line(
+                                    &store.session_id,
+                                    blame_path.clone(),
+                                    line_no,
+                                    &store.requests,
+                                );
+                                cx.notify();
+                            }))
+                            .child(line_no.to_string()),
                     )
-                    .highlights(s)
-                    .selection_color(t.selection_wash),
-                )
-        }));
+                    .child(
+                        SelectableText::new(
+                            SharedString::from(format!("fs-line-{i}")),
+                            (*line).to_owned(),
+                        )
+                        .highlights(s)
+                        .selection_color(t.selection_wash),
+                    )
+            }));
         if file.is_truncated() {
             let notice = if file.bytes.len() >= FS_SOFT_PREVIEW_BYTES {
-                format!("已读取 {} B（超过 4 MiB 软上限），按需加载下一段", file.bytes.len())
+                format!(
+                    "已读取 {} B（超过 4 MiB 软上限），按需加载下一段",
+                    file.bytes.len()
+                )
             } else {
                 format!("已读取 {} B，文件未读完", file.bytes.len())
             };
@@ -644,7 +694,12 @@ fn render_file_viewer(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_xs().text_color(t.faint).child(SharedString::from(notice)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.faint)
+                            .child(SharedString::from(notice)),
+                    )
                     .child(
                         div()
                             .id("fs-load-more")
@@ -657,10 +712,16 @@ fn render_file_viewer(
                             .cursor_pointer()
                             .hover(|s| s.bg(t.btn_hover))
                             .on_click(cx.listener(|store, _, _, cx| {
-                                store.workspace_fs.load_more(&store.session_id, &store.requests);
+                                store
+                                    .workspace_fs
+                                    .load_more(&store.session_id, &store.requests);
                                 cx.notify();
                             }))
-                            .child(if file.loading { "加载中…" } else { "加载下一段" }),
+                            .child(if file.loading {
+                                "加载中…"
+                            } else {
+                                "加载下一段"
+                            }),
                     ),
             );
         }
@@ -689,9 +750,11 @@ fn render_file_viewer(
                 scroll.overflow_scrollbar().into_any_element()
             }
         })
-        .children((!md_preview_active && !file.editing).then(|| {
-            render_blame_bar(store, &file.path, t, cx)
-        }).flatten())
+        .children(
+            (!md_preview_active && !file.editing)
+                .then(|| render_blame_bar(store, &file.path, t, cx))
+                .flatten(),
+        )
 }
 
 /// 单行 Git Blame 底部信息条（`workspace_fs_ui` 与 `code_panel` 共用）。
@@ -746,7 +809,9 @@ pub(crate) fn render_blame_bar(
         GitBlameState::Ready(None) => div()
             .text_xs()
             .text_color(t.faint)
-            .child(SharedString::from(format!("L{line} · 该行尚未提交或未纳入 Git")))
+            .child(SharedString::from(format!(
+                "L{line} · 该行尚未提交或未纳入 Git"
+            )))
             .into_any_element(),
         GitBlameState::Error(error) => div()
             .min_w_0()

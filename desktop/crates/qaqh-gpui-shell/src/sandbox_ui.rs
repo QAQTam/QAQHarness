@@ -225,11 +225,7 @@ fn top_level_remediations(report: &SandboxPreflightReportView) -> Vec<&str> {
         .collect()
 }
 
-pub fn render_card(
-    daemon: &DaemonStore,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> Div {
+pub fn render_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Div {
     let state = &daemon.sandbox;
     let tx = daemon.requests.clone();
 
@@ -238,8 +234,12 @@ pub fn render_card(
         None => ("待检测".to_string(), t.dim),
         Some(r) => match r.state {
             SandboxPreflightStateView::Idle => ("待检测".to_string(), t.dim),
-            SandboxPreflightStateView::Running => (format!("检测中 {}%", r.progress_percent), t.accent),
-            SandboxPreflightStateView::Completed if has_warning(r) => ("已就绪（含提示）".to_string(), t.warn),
+            SandboxPreflightStateView::Running => {
+                (format!("检测中 {}%", r.progress_percent), t.accent)
+            }
+            SandboxPreflightStateView::Completed if has_warning(r) => {
+                ("已就绪（含提示）".to_string(), t.warn)
+            }
             SandboxPreflightStateView::Completed => ("已就绪".to_string(), t.ok),
             SandboxPreflightStateView::Failed => ("检测未通过".to_string(), t.bad),
         },
@@ -314,7 +314,11 @@ pub fn render_card(
                     cx,
                     BtnKind::Soft,
                     "sandbox-preflight-rerun",
-                    if is_running { "检测中…" } else { "重新检测" },
+                    if is_running {
+                        "检测中…"
+                    } else {
+                        "重新检测"
+                    },
                     t,
                     cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
                         daemon.sandbox.start(&tx, true);
@@ -360,11 +364,7 @@ pub fn render_card(
                 if network_proven { t.ok } else { t.dim },
                 t,
             ))
-            .child(pill(
-                pty_label,
-                if pty_proven { t.ok } else { t.dim },
-                t,
-            ));
+            .child(pill(pty_label, if pty_proven { t.ok } else { t.dim }, t));
         if report.elevated {
             caps_row = caps_row.child(pill("管理员提权运行", t.warn, t));
         }
@@ -552,10 +552,11 @@ fn step_row(
                     .items_start()
                     .gap_1p5()
                     .child(
-                        div()
-                            .pt(px(2.))
-                            .flex_none()
-                            .child(Icon::new(IconName::Info).with_size(Size::XSmall).text_color(color)),
+                        div().pt(px(2.)).flex_none().child(
+                            Icon::new(IconName::Info)
+                                .with_size(Size::XSmall)
+                                .text_color(color),
+                        ),
                     )
                     .child(
                         div()
@@ -581,12 +582,7 @@ fn step_row(
         content = content.child(rem_box);
     }
 
-    let mut row = div()
-        .px_4()
-        .py_2p5()
-        .flex()
-        .items_start()
-        .gap_2p5();
+    let mut row = div().px_4().py_2p5().flex().items_start().gap_2p5();
     if idx > 0 {
         row = row.border_t_1().border_color(t.border_subtle);
     }
@@ -634,7 +630,8 @@ mod tests {
 
     #[test]
     fn extract_remediation_command_finds_shell_command_and_ignores_plain_prose() {
-        let hint = "确认内核已启用 Landlock 后可运行：sudo sysctl -w kernel.unprivileged_userns_clone=1";
+        let hint =
+            "确认内核已启用 Landlock 后可运行：sudo sysctl -w kernel.unprivileged_userns_clone=1";
         assert_eq!(
             extract_remediation_command(hint),
             Some("sudo sysctl -w kernel.unprivileged_userns_clone=1")

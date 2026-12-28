@@ -354,7 +354,11 @@ fn server_card(
     let delete_name = name.clone();
     let delete = button(
         cx,
-        if confirming { BtnKind::Primary } else { BtnKind::Danger },
+        if confirming {
+            BtnKind::Primary
+        } else {
+            BtnKind::Danger
+        },
         format!("mcp-delete-{name}"),
         if confirming { "确认删除" } else { "删除" },
         t,
@@ -374,13 +378,8 @@ fn server_card(
         "编辑",
         t,
         cx.listener(move |daemon: &mut DaemonStore, _, window, cx| {
-            let outcome = crate::mcp_form::open_edit(
-                daemon,
-                edit_config.as_ref(),
-                &edit_name,
-                window,
-                cx,
-            );
+            let outcome =
+                crate::mcp_form::open_edit(daemon, edit_config.as_ref(), &edit_name, window, cx);
             crate::settings_ui::report(daemon, outcome);
             cx.notify();
         }),

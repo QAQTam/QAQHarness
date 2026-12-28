@@ -14,9 +14,7 @@ mod tests;
 use std::rc::Rc;
 
 use gpui_kit::App;
-use qaqh_protocol::a2ui::{
-    A2uiAction, A2uiActionInvocation, A2uiError, SurfaceDocument,
-};
+use qaqh_protocol::a2ui::{A2uiAction, A2uiActionInvocation, A2uiError, SurfaceDocument};
 
 pub use cache::SurfaceEntityCache;
 pub use render::render_surface;

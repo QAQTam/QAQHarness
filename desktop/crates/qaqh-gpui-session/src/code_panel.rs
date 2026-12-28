@@ -3,20 +3,20 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::prelude::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, SelectableText, TextSelection};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, Window, div, px};
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::motion::scroll_enter;
-use qaqh_protocol::{ContentRef, ToolCallId, TurnId};
 use qaqh_protocol::ToolCallView;
+use qaqh_protocol::{ContentRef, ToolCallId, TurnId};
 
-use qaqh_gpui_kit::{settings, settings::Typography, theme::Palette};
 use crate::store::SessionStore;
+use qaqh_gpui_kit::{settings, settings::Typography, theme::Palette};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -112,7 +112,8 @@ impl Location {
             return None;
         }
 
-        let (path_str, line, column) = if let Some((prefix, fragment)) = candidate.rsplit_once('#') {
+        let (path_str, line, column) = if let Some((prefix, fragment)) = candidate.rsplit_once('#')
+        {
             if fragment.starts_with('L') {
                 (prefix, parse_hash_line_suffix(fragment)?, None)
             } else if require_line {
@@ -161,7 +162,6 @@ impl Location {
 pub enum DrawerTab {
     #[default]
     Git,
-    GitHub,
     Files,
     Preview,
     Background,
@@ -197,10 +197,16 @@ impl Default for CodePanel {
     }
 }
 
+// 超过行数上限，访问器保持单行。
+#[rustfmt::skip]
 impl CodePanel {
     pub fn with_root(local_root: Option<PathBuf>) -> Self { Self { local_root, ..Self::default() } }
     pub fn local_root(&self) -> Option<PathBuf> { self.local_root.clone() }
     pub fn is_open(&self) -> bool { self.open }
+    pub(crate) fn force_closed(&mut self) {
+        self.open = false;
+        self.request = self.request.wrapping_add(1);
+    }
     pub fn wrap(&self) -> bool { self.wrap }
     pub fn toggle_wrap(&mut self) { self.wrap = !self.wrap; }
     pub fn clear_view_when_closed(&mut self) { self.view = None; }
@@ -218,11 +224,6 @@ pub fn open_tab(store: &mut SessionStore, tab: DrawerTab, cx: &mut Context<Sessi
                 store
                     .git_state
                     .load_diff(&store.session_id, path, &store.requests);
-            }
-        }
-        DrawerTab::GitHub => {
-            if store.git_state.status.is_none() && !store.git_state.status_loading {
-                store.git_state.refresh_status(&store.session_id, &store.requests);
             }
         }
         DrawerTab::Files => {
@@ -258,6 +259,10 @@ pub fn open_background(
 }
 
 fn set_open(store: &mut SessionStore, open: bool, cx: &mut Context<SessionStore>) {
+    if open {
+        store.github.drawer_open = false;
+        store.overview.face = crate::overview_panel::DrawerFace::Overview;
+    }
     if store.code_panel.open != open {
         store.code_panel.open = open;
         cx.emit(crate::store::SessionNavEvent::SidePanelOpenChanged { open });
@@ -375,8 +380,7 @@ fn path_within_root_strict(path: &Path, root: &Path) -> bool {
     if p == r {
         return true;
     }
-    p.strip_prefix(&r)
-        .is_some_and(|rest| rest.starts_with('/'))
+    p.strip_prefix(&r).is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn is_unc_path(path: &Path) -> bool {
@@ -970,10 +974,14 @@ fn parse_live_apply_patch(text: &str) -> Vec<LiveFilePatch> {
             current_hunk.lines.push(LiveHunkLine::Add(body.to_owned()));
             current_hunk.has_trailing_partial = is_partial;
         } else if let Some(body) = line.strip_prefix('-') {
-            current_hunk.lines.push(LiveHunkLine::Remove(body.to_owned()));
+            current_hunk
+                .lines
+                .push(LiveHunkLine::Remove(body.to_owned()));
             current_hunk.has_trailing_partial = is_partial;
         } else if let Some(body) = line.strip_prefix(' ') {
-            current_hunk.lines.push(LiveHunkLine::Context(body.to_owned()));
+            current_hunk
+                .lines
+                .push(LiveHunkLine::Context(body.to_owned()));
             current_hunk.has_trailing_partial = is_partial;
         }
     }
@@ -1005,9 +1013,9 @@ fn locate_hunk_start(file_lines: &[String], hunk: &LiveHunk) -> Option<usize> {
         let len = seq.len();
         let matches: Vec<usize> = (0..=file_lines.len().saturating_sub(len))
             .filter(|&start| {
-                seq.iter()
-                    .enumerate()
-                    .all(|(off, expected)| file_lines[start + off].trim_end() == expected.trim_end())
+                seq.iter().enumerate().all(|(off, expected)| {
+                    file_lines[start + off].trim_end() == expected.trim_end()
+                })
             })
             .collect();
         if matches.len() == 1 {
@@ -1263,7 +1271,10 @@ pub fn on_live_patch_event(
                 .or_else(|| store.code_panel.cwd.clone());
             for tf in &target_files {
                 let key = patch_merge_key(tf, root.as_deref());
-                if !files.iter().any(|f| patch_merge_key(&f.path, root.as_deref()) == key) {
+                if !files
+                    .iter()
+                    .any(|f| patch_merge_key(&f.path, root.as_deref()) == key)
+                {
                     files.push(LiveFilePatch {
                         path: tf.clone(),
                         kind: LivePatchKind::Update,
@@ -1288,7 +1299,10 @@ pub fn on_live_patch_event(
                             load_baseline_lines(root.as_deref(), &file.path)
                         }
                     };
-                    store.code_panel.live_baselines.insert(file.path.clone(), loaded);
+                    store
+                        .code_panel
+                        .live_baselines
+                        .insert(file.path.clone(), loaded);
                 }
             }
 
@@ -1339,7 +1353,11 @@ pub fn on_live_patch_event(
                     .and_then(|tool| tool.output.as_ref())
                     .map(|out| store.content_text(out))
                     .and_then(|text| {
-                        let line = text.lines().find(|l| !l.trim().is_empty())?.trim().to_owned();
+                        let line = text
+                            .lines()
+                            .find(|l| !l.trim().is_empty())?
+                            .trim()
+                            .to_owned();
                         Some(line.chars().take(120).collect::<String>())
                     })
                     .unwrap_or_else(|| "补丁未能应用（上下文不匹配或参数错误）".to_owned());
@@ -1429,7 +1447,11 @@ pub fn finish_review(
         for result in results {
             match result {
                 Ok(text) => {
-                    merge_patches(&mut review.patches, patches_from_output(&text), root.as_deref());
+                    merge_patches(
+                        &mut review.patches,
+                        patches_from_output(&text),
+                        root.as_deref(),
+                    );
                 }
                 Err(_) => review.failed = true,
             }
@@ -1468,48 +1490,44 @@ pub fn review_button(
         });
     // git-compare icon 前缀 + 居中悬浮胶囊,置于 Composer 上方。
     Some(
-        div()
-            .flex()
-            .justify_center()
-            .pb_1p5()
-            .child(
-                div()
-                    .id("review-latest-turn")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .rounded_full()
-                    .bg(t.surface_subtle)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(t.hover))
-                    .child(
-                        Icon::new(IconName::GitCompare)
-                            .with_size(Size::XSmall)
-                            .text_color(t.accent),
-                    )
-                    .child(div().text_color(t.text).child("查看本轮代码改动"))
-                    .child(
-                        div()
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                            .text_color(t.ok)
-                            .child(SharedString::from(format!("+{added}"))),
-                    )
-                    .child(
-                        div()
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                            .text_color(t.bad)
-                            .child(SharedString::from(format!("−{removed}"))),
-                    )
-                    .on_click(cx.listener(move |store, _, _, cx| {
-                        open_review(store, turn.clone(), true, cx);
-                        cx.notify();
-                    })),
-            ),
+        div().flex().justify_center().pb_1p5().child(
+            div()
+                .id("review-latest-turn")
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(t.surface_subtle)
+                .border_1()
+                .border_color(t.border_subtle)
+                .text_xs()
+                .cursor_pointer()
+                .hover(|style| style.bg(t.hover))
+                .child(
+                    Icon::new(IconName::GitCompare)
+                        .with_size(Size::XSmall)
+                        .text_color(t.accent),
+                )
+                .child(div().text_color(t.text).child("查看本轮代码改动"))
+                .child(
+                    div()
+                        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                        .text_color(t.ok)
+                        .child(SharedString::from(format!("+{added}"))),
+                )
+                .child(
+                    div()
+                        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                        .text_color(t.bad)
+                        .child(SharedString::from(format!("−{removed}"))),
+                )
+                .on_click(cx.listener(move |store, _, _, cx| {
+                    open_review(store, turn.clone(), true, cx);
+                    cx.notify();
+                })),
+        ),
     )
 }
 
@@ -1557,58 +1575,65 @@ fn render_files_strip(
         .flex()
         .items_center()
         .gap_1p5()
-        .children(paths.iter().zip(labels).enumerate().map(|(index, (path, label))| {
-            let active = index == selected_idx;
-            let full_tip = strip_root_prefix(path, root);
-            let edit_count = edits.get(index).copied().unwrap_or(1);
-            div()
-                .id(("diff-file", index))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py(px(3.))
-                .rounded(px(RADIUS_CHIP))
-                .text_xs()
-                .cursor_pointer()
-                .when(active, |el| {
-                    el.bg(t.accent_soft)
-                        .text_color(t.accent)
-                        .border_1()
-                        .border_color(soft(t.accent, 0.28))
-                })
-                .when(!active, |el| {
-                    el.bg(t.card)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .text_color(t.dim)
-                        .hover(|style| style.bg(t.hover).text_color(t.text))
-                })
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full_tip.clone()).build(window, cx)
-                })
-                .child(SharedString::from(label))
-                .when(edit_count > 1, |el| {
-                    el.child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(if active { t.accent } else { t.faint })
-                            .child(SharedString::from(format!("×{edit_count}"))),
-                    )
-                })
-                .on_click(cx.listener(move |store, _, _, cx| {
-                    match &mut store.code_panel.view {
-                        Some(View::Diff(review)) if !is_live => review.selected = index,
-                        Some(View::LivePatch(live)) if is_live => {
-                            live.selected = index;
-                            live.user_selected = true;
-                        }
-                        _ => {}
-                    }
-                    cx.notify();
-                }))
-        }));
+        .children(
+            paths
+                .iter()
+                .zip(labels)
+                .enumerate()
+                .map(|(index, (path, label))| {
+                    let active = index == selected_idx;
+                    let full_tip = strip_root_prefix(path, root);
+                    let edit_count = edits.get(index).copied().unwrap_or(1);
+                    div()
+                        .id(("diff-file", index))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(RADIUS_CHIP))
+                        .text_xs()
+                        .cursor_pointer()
+                        .when(active, |el| {
+                            el.bg(t.accent_soft)
+                                .text_color(t.accent)
+                                .border_1()
+                                .border_color(soft(t.accent, 0.28))
+                        })
+                        .when(!active, |el| {
+                            el.bg(t.card)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .text_color(t.dim)
+                                .hover(|style| style.bg(t.hover).text_color(t.text))
+                        })
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full_tip.clone())
+                                .build(window, cx)
+                        })
+                        .child(SharedString::from(label))
+                        .when(edit_count > 1, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(if active { t.accent } else { t.faint })
+                                    .child(SharedString::from(format!("×{edit_count}"))),
+                            )
+                        })
+                        .on_click(cx.listener(move |store, _, _, cx| {
+                            match &mut store.code_panel.view {
+                                Some(View::Diff(review)) if !is_live => review.selected = index,
+                                Some(View::LivePatch(live)) if is_live => {
+                                    live.selected = index;
+                                    live.user_selected = true;
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        }))
+                }),
+        );
     Some(
         div()
             .w_full()
@@ -1706,121 +1731,148 @@ pub(crate) fn render_patch_body_sliced(
     };
     let total_rows = patch.rows.len();
     let visible = row_limit.min(total_rows);
-    body = body.children(patch.rows[..visible].iter().enumerate().map(
-        |(index, row)| {
-            let spans = if greyed_out {
-                Vec::new()
-            } else {
-                cached_spans
-                    .and_then(|all| all.get(index))
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            if row.kind == DiffRowKind::StepDivider {
-                return div()
-                    .id(("diff-step-sep", index))
-                    .my_2()
+    body = body.children(
+        patch.rows[..visible]
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let spans = if greyed_out {
+                    Vec::new()
+                } else {
+                    cached_spans
+                        .and_then(|all| all.get(index))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                if row.kind == DiffRowKind::StepDivider {
+                    return div()
+                        .id(("diff-step-sep", index))
+                        .my_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(t.faint)
+                                .child(SharedString::from(row.text.clone())),
+                        )
+                        .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
+                        .into_any_element();
+                }
+                let first = row.text.as_bytes().first().copied();
+                let (sign_str, color, row_bg, is_code) = if greyed_out {
+                    match (row.kind, first) {
+                        (DiffRowKind::Code, Some(b'+')) => {
+                            ("+", t.faint, Some(soft(t.faint, 0.07)), true)
+                        }
+                        (DiffRowKind::Code, Some(b'-')) => {
+                            ("-", t.faint, Some(soft(t.faint, 0.05)), true)
+                        }
+                        (DiffRowKind::Code, Some(b' ')) => (" ", t.faint, None, true),
+                        (DiffRowKind::HunkHeader, _) => {
+                            ("", t.dim, Some(soft(t.faint, 0.06)), false)
+                        }
+                        _ => ("", t.dim, None, false),
+                    }
+                } else {
+                    match (row.kind, first) {
+                        (DiffRowKind::Code, Some(b'+')) => {
+                            ("+", t.ok, Some(soft(t.ok, 0.08)), true)
+                        }
+                        (DiffRowKind::Code, Some(b'-')) => {
+                            ("-", t.bad, Some(soft(t.bad, 0.08)), true)
+                        }
+                        (DiffRowKind::Code, Some(b' ')) => (" ", t.dim, None, true),
+                        (DiffRowKind::HunkHeader, _) => {
+                            ("", t.accent, Some(soft(t.accent, 0.07)), false)
+                        }
+                        _ => ("", t.text, None, false),
+                    }
+                };
+                let is_streaming_tail = trailing_pulse && index + 1 == total_rows && is_code;
+                let code_body = if is_code {
+                    row.text.get(1..).unwrap_or("").to_owned()
+                } else {
+                    row.text.clone()
+                };
+                let path = PathBuf::from(&patch.path);
+                let line = row.new;
+                let text_el = ordered_code_line(
+                    SelectableText::new(
+                        SharedString::from(format!("code-diff-{request}-{selected_idx}-{index}")),
+                        code_body,
+                    )
+                    .highlights(spans)
+                    .selection_color(t.selection_wash),
+                    index,
+                );
+                div()
+                    .id(("diff-line", index))
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
-                    .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .when(wrap, |row| row.w_full().min_w_0())
+                    .when(!wrap, |row| row.whitespace_nowrap())
+                    .text_color(if greyed_out {
+                        t.dim
+                    } else if is_code {
+                        t.text
+                    } else {
+                        color
+                    })
+                    .when(is_streaming_tail, |el| {
+                        el.bg(soft(t.accent, 0.14))
+                            .border_l_2()
+                            .border_color(t.accent)
+                    })
+                    .when(!is_streaming_tail, |el| {
+                        el.when_some(row_bg, |el, bg| el.bg(bg))
+                    })
                     .child(
                         div()
-                            .text_size(px(10.))
-                            .text_color(t.faint)
-                            .child(SharedString::from(row.text.clone())),
+                            .w(px(82.))
+                            .flex_shrink_0()
+                            .text_color(t.dim)
+                            .child(format!(
+                                "{:>4} {:>4}",
+                                row.old.map(|line| line.to_string()).unwrap_or_default(),
+                                line.map(|line| line.to_string()).unwrap_or_default()
+                            )),
                     )
-                    .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
-                    .into_any_element();
-            }
-            let first = row.text.as_bytes().first().copied();
-            let (sign_str, color, row_bg, is_code) = if greyed_out {
-                match (row.kind, first) {
-                    (DiffRowKind::Code, Some(b'+')) => ("+", t.faint, Some(soft(t.faint, 0.07)), true),
-                    (DiffRowKind::Code, Some(b'-')) => ("-", t.faint, Some(soft(t.faint, 0.05)), true),
-                    (DiffRowKind::Code, Some(b' ')) => (" ", t.faint, None, true),
-                    (DiffRowKind::HunkHeader, _) => ("", t.dim, Some(soft(t.faint, 0.06)), false),
-                    _ => ("", t.dim, None, false),
-                }
-            } else {
-                match (row.kind, first) {
-                    (DiffRowKind::Code, Some(b'+')) => ("+", t.ok, Some(soft(t.ok, 0.08)), true),
-                    (DiffRowKind::Code, Some(b'-')) => ("-", t.bad, Some(soft(t.bad, 0.08)), true),
-                    (DiffRowKind::Code, Some(b' ')) => (" ", t.dim, None, true),
-                    (DiffRowKind::HunkHeader, _) => {
-                        ("", t.accent, Some(soft(t.accent, 0.07)), false)
-                    }
-                    _ => ("", t.text, None, false),
-                }
-            };
-            let is_streaming_tail = trailing_pulse && index + 1 == total_rows && is_code;
-            let code_body = if is_code {
-                row.text.get(1..).unwrap_or("").to_owned()
-            } else {
-                row.text.clone()
-            };
-            let path = PathBuf::from(&patch.path);
-            let line = row.new;
-            let text_el = ordered_code_line(
-                SelectableText::new(
-                    SharedString::from(format!("code-diff-{request}-{selected_idx}-{index}")),
-                    code_body,
-                )
-                .highlights(spans)
-                .selection_color(t.selection_wash),
-                index,
-            );
-            div()
-                .id(("diff-line", index))
-                .flex()
-                .items_start()
-                .gap_2()
-                .px_1p5()
-                .rounded(px(4.))
-                .when(wrap, |row| row.w_full().min_w_0())
-                .when(!wrap, |row| row.whitespace_nowrap())
-                .text_color(if greyed_out {
-                    t.dim
-                } else if is_code {
-                    t.text
-                } else {
-                    color
-                })
-                .when(is_streaming_tail, |el| {
-                    el.bg(soft(t.accent, 0.14)).border_l_2().border_color(t.accent)
-                })
-                .when(!is_streaming_tail, |el| el.when_some(row_bg, |el, bg| el.bg(bg)))
-                .child(div().w(px(82.)).flex_shrink_0().text_color(t.dim).child(
-                    format!(
-                        "{:>4} {:>4}",
-                        row.old.map(|line| line.to_string()).unwrap_or_default(),
-                        line.map(|line| line.to_string()).unwrap_or_default()
-                    ),
-                ))
-                .when(is_code, |el| {
-                    el.child(div().w(px(10.)).flex_shrink_0().text_color(color).child(sign_str))
-                })
-                .child(line_text_cell(text_el, wrap))
-                .when(!greyed_out, |el| {
-                    el.when_some(line.filter(|_| !patch.deleted), |element, line| {
-                        element.cursor_pointer().on_click(cx.listener(
-                            move |store, _, _, cx| {
-                                open_source(
-                                    store,
-                                    Location {
-                                        path: path.clone(),
-                                        line,
-                                        column: None,
-                                    },
-                                    cx,
-                                );
-                            },
-                        ))
+                    .when(is_code, |el| {
+                        el.child(
+                            div()
+                                .w(px(10.))
+                                .flex_shrink_0()
+                                .text_color(color)
+                                .child(sign_str),
+                        )
                     })
-                })
-                .into_any_element()
-        },
-    ));
+                    .child(line_text_cell(text_el, wrap))
+                    .when(!greyed_out, |el| {
+                        el.when_some(line.filter(|_| !patch.deleted), |element, line| {
+                            element.cursor_pointer().on_click(cx.listener(
+                                move |store, _, _, cx| {
+                                    open_source(
+                                        store,
+                                        Location {
+                                            path: path.clone(),
+                                            line,
+                                            column: None,
+                                        },
+                                        cx,
+                                    );
+                                },
+                            ))
+                        })
+                    })
+                    .into_any_element()
+            }),
+    );
     body
 }
 
@@ -1877,90 +1929,100 @@ pub(crate) fn render_preview_pane(
                     if is_md && store.code_panel.md_preview {
                         let md_extensions = store.md_extensions.clone();
                         let weak = cx.weak_entity();
-                        let body = div().w_full().min_w_0().child(crate::markdown::render_document(
-                            SharedString::from(format!("code-src-md-{}", store.code_panel.request)),
-                            &copy_all,
-                            &md_extensions,
-                            weak,
-                            t,
-                            ty,
-                        ));
+                        let body =
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .child(crate::markdown::render_document(
+                                    SharedString::from(format!(
+                                        "code-src-md-{}",
+                                        store.code_panel.request
+                                    )),
+                                    &copy_all,
+                                    &md_extensions,
+                                    weak,
+                                    t,
+                                    ty,
+                                ));
                         (body, copy_all)
                     } else {
                         let lang = location
                             .path
                             .extension()
                             .and_then(|extension| extension.to_str());
-                        let line_refs: Vec<&str> = excerpt.lines.iter().map(String::as_str).collect();
-                        let per_line = qaqh_gpui_render::highlight::highlight_lines(&line_refs, lang, t);
+                        let line_refs: Vec<&str> =
+                            excerpt.lines.iter().map(String::as_str).collect();
+                        let per_line =
+                            qaqh_gpui_render::highlight::highlight_lines(&line_refs, lang, t);
                         let container = if wrap {
                             div().w_full().min_w_0().flex().flex_col()
                         } else {
                             div().min_w_full().flex().flex_col()
                         };
-                        let body = container.children(excerpt.lines.iter().zip(per_line).enumerate().map(
-                            |(index, (line, spans))| {
-                                let number = excerpt.first_line + index;
-                                let is_blamed = active_blame_line == Some(number as u32);
-                                let blame_rel = rel_blame_path.clone();
-                                let line_no_el = div()
-                                    .id(SharedString::from(format!(
-                                        "code-src-ln-{}-{number}",
-                                        store.code_panel.request
-                                    )))
-                                    .w(px(48.))
-                                    .flex_shrink_0()
-                                    .when(blame_rel.is_some(), |el| {
-                                        el.cursor_pointer()
-                                            .hover(|s| s.text_color(t.text))
-                                            .tooltip(|window, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(
-                                                    "点击查看该行 Git Blame",
+                        let body =
+                            container.children(excerpt.lines.iter().zip(per_line).enumerate().map(
+                                |(index, (line, spans))| {
+                                    let number = excerpt.first_line + index;
+                                    let is_blamed = active_blame_line == Some(number as u32);
+                                    let blame_rel = rel_blame_path.clone();
+                                    let line_no_el = div()
+                                        .id(SharedString::from(format!(
+                                            "code-src-ln-{}-{number}",
+                                            store.code_panel.request
+                                        )))
+                                        .w(px(48.))
+                                        .flex_shrink_0()
+                                        .when(blame_rel.is_some(), |el| {
+                                            el.cursor_pointer()
+                                                .hover(|s| s.text_color(t.text))
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "点击查看该行 Git Blame",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_click(cx.listener(move |store, _, _, cx| {
+                                                    if let Some(rel) = blame_rel.clone() {
+                                                        store.git_state.blame_line(
+                                                            &store.session_id,
+                                                            rel,
+                                                            number as u32,
+                                                            &store.requests,
+                                                        );
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                        })
+                                        .text_color(if is_blamed { t.accent } else { t.dim })
+                                        .child(number.to_string());
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .when(wrap, |row| row.w_full().min_w_0())
+                                        .when(!wrap, |row| row.whitespace_nowrap())
+                                        .when(is_blamed, |row| row.bg(soft(t.accent, 0.10)))
+                                        .when(number == location.line && !is_blamed, |row| {
+                                            row.bg(t.code_bg).border_l_2().border_color(t.accent)
+                                        })
+                                        .child(line_no_el)
+                                        .child(line_text_cell(
+                                            ordered_code_line(
+                                                SelectableText::new(
+                                                    SharedString::from(format!(
+                                                        "code-src-{}-{number}",
+                                                        store.code_panel.request
+                                                    )),
+                                                    line.clone(),
                                                 )
-                                                .build(window, cx)
-                                            })
-                                            .on_click(cx.listener(move |store, _, _, cx| {
-                                                if let Some(rel) = blame_rel.clone() {
-                                                    store.git_state.blame_line(
-                                                        &store.session_id,
-                                                        rel,
-                                                        number as u32,
-                                                        &store.requests,
-                                                    );
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    })
-                                    .text_color(if is_blamed { t.accent } else { t.dim })
-                                    .child(number.to_string());
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .gap_2()
-                                    .when(wrap, |row| row.w_full().min_w_0())
-                                    .when(!wrap, |row| row.whitespace_nowrap())
-                                    .when(is_blamed, |row| row.bg(soft(t.accent, 0.10)))
-                                    .when(number == location.line && !is_blamed, |row| {
-                                        row.bg(t.code_bg).border_l_2().border_color(t.accent)
-                                    })
-                                    .child(line_no_el)
-                                    .child(line_text_cell(
-                                        ordered_code_line(
-                                            SelectableText::new(
-                                                SharedString::from(format!(
-                                                    "code-src-{}-{number}",
-                                                    store.code_panel.request
-                                                )),
-                                                line.clone(),
-                                            )
-                                            .highlights(spans)
-                                            .selection_color(t.selection_wash),
-                                            index,
-                                        ),
-                                        wrap,
-                                    ))
-                            },
-                        ));
+                                                .highlights(spans)
+                                                .selection_color(t.selection_wash),
+                                                index,
+                                            ),
+                                            wrap,
+                                        ))
+                                },
+                            ));
                         (body, copy_all)
                     }
                 }
@@ -2083,7 +2145,9 @@ pub(crate) fn render_preview_pane(
                         format!("未应用（已置灰）· {short_name}:L{line}")
                     }
                     (LivePatchStatus::Failed(_), None) => format!("未应用（已置灰）· {short_name}"),
-                    (LivePatchStatus::Applied, Some(line)) => format!("已应用 · {short_name}:L{line}"),
+                    (LivePatchStatus::Applied, Some(line)) => {
+                        format!("已应用 · {short_name}:L{line}")
+                    }
                     (LivePatchStatus::Applied, None) => format!("已应用 · {short_name}"),
                     (LivePatchStatus::Streaming, Some(line)) => {
                         format!("实时修改 · {short_name}:L{line}")
@@ -2168,9 +2232,7 @@ pub(crate) fn render_preview_pane(
                     .disabled(copy_all.is_empty())
                     .on_click(move |_, _, cx| {
                         if !copy_all.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                copy_all.clone(),
-                            ));
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_all.clone()));
                         }
                     }),
             )
@@ -2285,8 +2347,9 @@ pub(crate) fn render_preview_pane(
         .children(
             match view {
                 View::Source(location, Ok(_))
-                    if !(crate::workspace_fs::is_markdown_path(&location.path.to_string_lossy())
-                        && store.code_panel.md_preview) =>
+                    if !(crate::workspace_fs::is_markdown_path(
+                        &location.path.to_string_lossy(),
+                    ) && store.code_panel.md_preview) =>
                 {
                     relative_blame_path(root.as_deref(), &location.path)
                 }

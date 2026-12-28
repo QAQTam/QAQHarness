@@ -4,23 +4,21 @@
 //! - `team_page`: 「团队」页(会话切换 Popover + KPI 统计 + 任务板依赖分析 + 树形花名册与状态光点);
 //! - `access_page`: 「接入」页(全局模型目录概览 + 复用 `settings_ui::accounts` SIWC / DeepSeek 账号管理)。
 
-use gpui_kit::prelude::*;
-use gpui_kit::{
-    Anchor, AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
-};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Anchor, AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+};
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, RADIUS_POPOVER, button,
     card, pill, shadow_composer, shadow_popover, soft,
 };
-use qaqh_gpui_kit::motion::{
-    effective_motion, live_dot, shimmer_label, stagger_enter,
-};
+use qaqh_gpui_kit::motion::{effective_motion, live_dot, shimmer_label, stagger_enter};
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_session::store::{SettingsEditor, model_default_effort, model_effort_levels};
@@ -117,8 +115,7 @@ fn popover_option_row(
         .cursor_pointer()
         .when(selected, |row| row.bg(t.accent_soft).text_color(t.accent))
         .when(!selected, |row| {
-            row.text_color(t.text)
-                .hover(|style| style.bg(t.hover))
+            row.text_color(t.text).hover(|style| style.bg(t.hover))
         })
         .on_click(move |_, window, cx| on_pick(window, cx))
         .child(
@@ -195,13 +192,7 @@ fn page_shell(
                                 .text_color(t.text)
                                 .child(title),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.dim)
-                                .truncate()
-                                .child(subtitle),
-                        ),
+                        .child(div().text_xs().text_color(t.dim).truncate().child(subtitle)),
                 )
                 .child(
                     div()
@@ -275,10 +266,7 @@ pub(crate) fn startup_page(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(live_dot(
-                    t.warn,
-                    effective_motion(cx) != MotionLevel::Off,
-                ))
+                .child(live_dot(t.warn, effective_motion(cx) != MotionLevel::Off))
                 .child(
                     div()
                         .text_xs()
@@ -391,11 +379,7 @@ pub(crate) fn startup_page(
                 });
                 cx.notify();
             }))
-            .child(
-                Icon::new(icon)
-                    .with_size(Size::XSmall)
-                    .text_color(t.faint),
-            )
+            .child(Icon::new(icon).with_size(Size::XSmall).text_color(t.faint))
             .child(
                 div()
                     .flex_1()
@@ -439,13 +423,7 @@ pub(crate) fn startup_page(
                 .gap_5()
                 .children(conn_banner)
                 .child(hero)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .children(suggestion_rows),
-                )
+                .child(div().flex().flex_col().gap_0p5().children(suggestion_rows))
                 .child(composer_island),
         )
         .into_any_element()
@@ -626,13 +604,14 @@ fn startup_composer_island(
                             items.push((selection, display, ctx));
                         }
                     }
-                    let unauthenticated = match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
-                        qaqh_protocol::CredentialSource::ApiKey => false,
-                        qaqh_protocol::CredentialSource::ChatgptPlan => !daemon.siwc_ready(),
-                        qaqh_protocol::CredentialSource::DeepseekAccount => {
-                            !daemon.dsaccount_signed_in()
-                        }
-                    };
+                    let unauthenticated =
+                        match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
+                            qaqh_protocol::CredentialSource::ApiKey => false,
+                            qaqh_protocol::CredentialSource::ChatgptPlan => !daemon.siwc_ready(),
+                            qaqh_protocol::CredentialSource::DeepseekAccount => {
+                                !daemon.dsaccount_signed_in()
+                            }
+                        };
                     (!items.is_empty()).then(|| ModelGroup {
                         provider_name: if provider.name.is_empty() {
                             pid.clone()
@@ -774,16 +753,13 @@ fn startup_composer_island(
         .into_any_element();
 
     // 3) 推理强度 Popover(仅当前所选模型或继承的全局默认模型支持推理档位时显示)
-    let effective_model: Option<ModelSelection> = daemon
-        .new_model
-        .clone()
-        .or_else(|| {
-            daemon
-                .providers
-                .as_deref()
-                .and_then(|catalog| catalog.default_model_selection.as_ref())
-                .map(qaqh_gpui_session::store::selection_from_profile)
-        });
+    let effective_model: Option<ModelSelection> = daemon.new_model.clone().or_else(|| {
+        daemon
+            .providers
+            .as_deref()
+            .and_then(|catalog| catalog.default_model_selection.as_ref())
+            .map(qaqh_gpui_session::store::selection_from_profile)
+    });
     let levels = daemon
         .providers
         .as_deref()
@@ -1024,21 +1000,36 @@ fn startup_composer_island(
                                 .then(|| hosted_hint_element(daemon, t)),
                         )
                         .child(backend_picker)
-                        .children(if matches!(daemon.selected_backend, qaqh_protocol::MemberBackend::Acp { .. }) {
-                            None
-                        } else {
-                            Some(model_popover)
-                        })
-                        .children(if matches!(daemon.selected_backend, qaqh_protocol::MemberBackend::Acp { .. }) {
-                            None
-                        } else {
-                            effort_popover
-                        })
-                        .children(if matches!(daemon.selected_backend, qaqh_protocol::MemberBackend::Acp { .. }) {
-                            None
-                        } else {
-                            Some(tools_popover)
-                        }),
+                        .children(
+                            if matches!(
+                                daemon.selected_backend,
+                                qaqh_protocol::MemberBackend::Acp { .. }
+                            ) {
+                                None
+                            } else {
+                                Some(model_popover)
+                            },
+                        )
+                        .children(
+                            if matches!(
+                                daemon.selected_backend,
+                                qaqh_protocol::MemberBackend::Acp { .. }
+                            ) {
+                                None
+                            } else {
+                                effort_popover
+                            },
+                        )
+                        .children(
+                            if matches!(
+                                daemon.selected_backend,
+                                qaqh_protocol::MemberBackend::Acp { .. }
+                            ) {
+                                None
+                            } else {
+                                Some(tools_popover)
+                            },
+                        ),
                 )
                 .child(send_btn),
         )
@@ -1069,13 +1060,17 @@ pub(crate) fn tools_page(
         cx.listener(|daemon, _, _, cx| {
             daemon.refresh_skills();
             daemon.refresh_tool_catalog(cx);
-            let _ = daemon
-                .requests
-                .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::LoadFull));
+            let _ = daemon.requests.unbounded_send(BridgeRequest::Config(
+                qaqh_protocol::ConfigRequest::LoadFull,
+            ));
             if daemon.tools_tab == ToolsTab::Hooks {
                 let tx = daemon.requests.clone();
                 let ws = daemon.hooks.selected_workspace.clone().or_else(|| {
-                    daemon.workspaces.iter().find(|w| !w.missing_dir).map(|w| w.path.clone())
+                    daemon
+                        .workspaces
+                        .iter()
+                        .find(|w| !w.missing_dir)
+                        .map(|w| w.path.clone())
                 });
                 daemon.hooks.refresh(&tx, ws);
             }
@@ -1267,7 +1262,11 @@ fn team_page_body(
                 .flex_col()
                 .items_center()
                 .gap_2()
-                .child(Icon::new(IconName::Users).with_size(Size::Medium).text_color(t.faint))
+                .child(
+                    Icon::new(IconName::Users)
+                        .with_size(Size::Medium)
+                        .text_color(t.faint),
+                )
                 .child(
                     div()
                         .text_sm()
@@ -1275,12 +1274,9 @@ fn team_page_body(
                         .text_color(t.text)
                         .child("暂无可查看的团队快照"),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child("请先在主页创建或选择一个会话，然后在此查看多代理协同任务与成员花名册。"),
-                )
+                .child(div().text_xs().text_color(t.dim).child(
+                    "请先在主页创建或选择一个会话，然后在此查看多代理协同任务与成员花名册。",
+                ))
                 .into_any_element(),
         ];
     };
@@ -1334,141 +1330,127 @@ fn team_page_body(
         .child(kpi_card("团队成员", total_agents.to_string(), t))
         .into_any_element();
 
-    let task_cards: Vec<AnyElement> = if tasks.is_empty() {
-        vec![
-            card(t)
-                .p_4()
-                .text_xs()
-                .text_color(t.dim)
-                .child("当前会话还没有任务板记录。")
-                .into_any_element(),
-        ]
-    } else {
-        tasks
-            .iter()
-            .enumerate()
-            .map(|(idx, task)| {
-                let (state_label, state_color) = task_state_meta(task.state, t);
-                let deps_satisfied = task.depends_on.iter().all(|dep_id| {
-                    tasks
-                        .iter()
-                        .find(|other| &other.task_id == dep_id)
-                        .is_some_and(|dep| matches!(dep.state, TaskState::Completed))
-                });
-                let blocked = !deps_satisfied
-                    && matches!(task.state, TaskState::Open | TaskState::Claimed);
-                let owner_name = task
-                    .owner
-                    .as_deref()
-                    .and_then(|o| o.rsplit('/').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("未认领")
-                    .to_owned();
-
-                let dep_titles: Vec<String> = task
-                    .depends_on
-                    .iter()
-                    .map(|dep_id| {
+    let task_cards: Vec<AnyElement> =
+        if tasks.is_empty() {
+            vec![
+                card(t)
+                    .p_4()
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child("当前会话还没有任务板记录。")
+                    .into_any_element(),
+            ]
+        } else {
+            tasks
+                .iter()
+                .enumerate()
+                .map(|(idx, task)| {
+                    let (state_label, state_color) = task_state_meta(task.state, t);
+                    let deps_satisfied = task.depends_on.iter().all(|dep_id| {
                         tasks
                             .iter()
                             .find(|other| &other.task_id == dep_id)
-                            .map(|other| other.title.clone())
-                            .unwrap_or_else(|| dep_id.clone())
-                    })
-                    .collect();
+                            .is_some_and(|dep| matches!(dep.state, TaskState::Completed))
+                    });
+                    let blocked = !deps_satisfied
+                        && matches!(task.state, TaskState::Open | TaskState::Claimed);
+                    let owner_name = task
+                        .owner
+                        .as_deref()
+                        .and_then(|o| o.rsplit('/').next())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("未认领")
+                        .to_owned();
 
-                let mut el = card(t).p_3p5().flex().flex_col().gap_2();
-                el = el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .flex_1()
-                                .child(pill(state_label, state_color, t))
-                                .when(blocked, |row| row.child(pill("等待依赖", t.warn, t)))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .truncate()
-                                        .child(task.title.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(t.faint)
-                                .child(SharedString::from(format!(
+                    let dep_titles: Vec<String> = task
+                        .depends_on
+                        .iter()
+                        .map(|dep_id| {
+                            tasks
+                                .iter()
+                                .find(|other| &other.task_id == dep_id)
+                                .map(|other| other.title.clone())
+                                .unwrap_or_else(|| dep_id.clone())
+                        })
+                        .collect();
+
+                    let mut el = card(t).p_3p5().flex().flex_col().gap_2();
+                    el = el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(pill(state_label, state_color, t))
+                                    .when(blocked, |row| row.child(pill("等待依赖", t.warn, t)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text)
+                                            .truncate()
+                                            .child(task.title.clone()),
+                                    ),
+                            )
+                            .child(div().flex_shrink_0().text_xs().text_color(t.faint).child(
+                                SharedString::from(format!(
                                     "{owner_name} · epoch {}",
                                     task.claim_epoch
-                                ))),
-                        ),
-                );
+                                )),
+                            )),
+                    );
 
-                if !dep_titles.is_empty() {
-                    el = el.child(
-                        div()
-                            .text_xs()
-                            .text_color(t.dim)
-                            .child(SharedString::from(format!("前置依赖：{}", dep_titles.join("、")))),
-                    );
-                }
-                if !task.acceptance.is_empty() {
-                    el = el.child(
-                        div()
-                            .pl_3()
-                            .border_l_1()
-                            .border_color(t.border_subtle)
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .children(task.acceptance.iter().map(|acc| {
-                                div()
-                                    .text_xs()
-                                    .text_color(t.dim)
-                                    .child(SharedString::from(format!("• {acc}")))
-                            })),
-                    );
-                }
-                if !task.write_scope_warnings.is_empty() {
-                    el = el.child(
-                        div()
-                            .text_xs()
-                            .text_color(t.warn)
-                            .child(SharedString::from(format!(
-                                "写冲突提示：{}",
-                                task.write_scope_warnings.join(" / ")
-                            ))),
-                    );
-                }
-                if !task.artifacts.is_empty() {
-                    el = el.child(
-                        div()
-                            .text_xs()
-                            .text_color(t.faint)
-                            .child(SharedString::from(format!("{} 项产出附件", task.artifacts.len()))),
-                    );
-                }
-                stagger_enter(
-                    format!("team-task-{}-{idx}", daemon.page_epoch),
-                    idx,
-                    total_tasks,
-                    el.into_any_element(),
-                    window,
-                    cx,
-                )
-            })
-            .collect()
-    };
+                    if !dep_titles.is_empty() {
+                        el = el.child(div().text_xs().text_color(t.dim).child(SharedString::from(
+                            format!("前置依赖：{}", dep_titles.join("、")),
+                        )));
+                    }
+                    if !task.acceptance.is_empty() {
+                        el = el.child(
+                            div()
+                                .pl_3()
+                                .border_l_1()
+                                .border_color(t.border_subtle)
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .children(task.acceptance.iter().map(|acc| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.dim)
+                                        .child(SharedString::from(format!("• {acc}")))
+                                })),
+                        );
+                    }
+                    if !task.write_scope_warnings.is_empty() {
+                        el =
+                            el.child(div().text_xs().text_color(t.warn).child(SharedString::from(
+                                format!("写冲突提示：{}", task.write_scope_warnings.join(" / ")),
+                            )));
+                    }
+                    if !task.artifacts.is_empty() {
+                        el = el.child(div().text_xs().text_color(t.faint).child(
+                            SharedString::from(format!("{} 项产出附件", task.artifacts.len())),
+                        ));
+                    }
+                    stagger_enter(
+                        format!("team-task-{}-{idx}", daemon.page_epoch),
+                        idx,
+                        total_tasks,
+                        el.into_any_element(),
+                        window,
+                        cx,
+                    )
+                })
+                .collect()
+        };
 
     let mut sorted_members = resp.team.members.clone();
     sorted_members.sort_by(|a, b| a.member_id.cmp(&b.member_id));
@@ -1586,7 +1568,13 @@ fn team_page_body(
             .flex()
             .flex_col()
             .gap_2p5()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("任务板"))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child("任务板"),
+            )
             .children(task_cards)
             .into_any_element(),
         div()
@@ -1681,9 +1669,9 @@ pub(crate) fn access_page(
         t,
         cx.listener(|daemon, _, _, cx| {
             daemon.refresh_accounts();
-            let _ = daemon
-                .requests
-                .unbounded_send(BridgeRequest::Config(qaqh_protocol::ConfigRequest::ListProviders));
+            let _ = daemon.requests.unbounded_send(BridgeRequest::Config(
+                qaqh_protocol::ConfigRequest::ListProviders,
+            ));
             cx.notify();
         }),
     );
@@ -1799,7 +1787,10 @@ pub(crate) fn access_page(
         "access-page-scroll",
         "账号与接入",
         "统一管理订阅套餐浏览器授权与自带 API Key（BYOK）服务商目录。",
-        vec![refresh_btn.into_any_element(), catalog_btn.into_any_element()],
+        vec![
+            refresh_btn.into_any_element(),
+            catalog_btn.into_any_element(),
+        ],
         vec![overview, accounts_el],
         t,
     )

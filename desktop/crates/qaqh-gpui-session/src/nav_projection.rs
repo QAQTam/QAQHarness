@@ -79,10 +79,7 @@ mod tests {
             .iter()
             .filter(|event| touches_projection(event))
             .count();
-        assert_eq!(
-            touching, 0,
-            "流式吐字期间仍有 {touching} 帧连坐外壳投影"
-        );
+        assert_eq!(touching, 0, "流式吐字期间仍有 {touching} 帧连坐外壳投影");
 
         let jumps = [
             SessionEvent::ActivityChanged {
@@ -101,10 +98,7 @@ mod tests {
             },
         ];
         for event in &jumps {
-            assert!(
-                touches_projection(event),
-                "低频状态跳变被漏判:{event:?}"
-            );
+            assert!(touches_projection(event), "低频状态跳变被漏判:{event:?}");
         }
     }
 

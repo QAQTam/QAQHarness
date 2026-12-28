@@ -6,24 +6,22 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use gpui_kit::prelude::*;
-use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, DragMoveEvent, Entity,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, list, px, relative,
-};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{SelectableText, TextSelection};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
-use qaqh_protocol::{
-    ActivityState, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal,
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, DragMoveEvent, Entity,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, list, px,
+    relative,
 };
+use qaqh_protocol::{ActivityState, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal};
 use qaqh_protocol::{
-    BlockActor, BlockKind, BlockView, ChoiceTone, ExecSessionStateView, ImageRefView,
-    InputPurpose, InteractionKind, ToolCallStatus, ToolCallView, ToolArtifactView,
+    BlockActor, BlockKind, BlockView, ChoiceTone, ExecSessionStateView, ImageRefView, InputPurpose,
+    InteractionKind, ToolArtifactView, ToolCallStatus, ToolCallView,
 };
 
 use qaqh_gpui_kit::icons::{AppIcon, command_icon, render_app_icon};
@@ -31,8 +29,8 @@ use qaqh_gpui_kit::kit::{
     RADIUS_BUBBLE, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, shadow_card, soft,
 };
 use qaqh_gpui_kit::motion::{
-    accordion_reveal, bottom_fade_mask, effective_motion, live_dot,
-    shimmer_label, spring_chevron, top_fade_mask,
+    accordion_reveal, bottom_fade_mask, effective_motion, live_dot, shimmer_label, spring_chevron,
+    top_fade_mask,
 };
 use qaqh_gpui_kit::primitives::action_button;
 use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
@@ -79,7 +77,10 @@ pub(crate) struct TimelineProjection {
 }
 
 fn find_tool<'a>(store: &'a SessionStore, call_id: &ToolCallId) -> Option<&'a ToolCallView> {
-    store.tools.iter().find(|tool| &tool.tool_call_id == call_id)
+    store
+        .tools
+        .iter()
+        .find(|tool| &tool.tool_call_id == call_id)
 }
 
 /// 工具参数 → JSON 对象(V3 参数是 `ContentRef`;大参数走 blob 时要等字节到货)。
@@ -111,9 +112,10 @@ fn is_groupable_tool(store: &SessionStore, block: &BlockView) -> bool {
 }
 
 fn has_live_answer_stream(store: &SessionStore) -> bool {
-    store.streaming.iter().any(|(_, kind, text)| {
-        *kind == BlockKind::Answer && has_assistant_text(*kind, text)
-    })
+    store
+        .streaming
+        .iter()
+        .any(|(_, kind, text)| *kind == BlockKind::Answer && has_assistant_text(*kind, text))
 }
 
 fn qwen4_reasoning_unfolded(store: &SessionStore, block_model: Option<&str>) -> bool {
@@ -127,10 +129,7 @@ fn qwen4_reasoning_unfolded(store: &SessionStore, block_model: Option<&str>) -> 
     }
 }
 
-fn is_live_unreferenced_tool(
-    referenced: &HashSet<&ToolCallId>,
-    tool: &ToolCallView,
-) -> bool {
+fn is_live_unreferenced_tool(referenced: &HashSet<&ToolCallId>, tool: &ToolCallView) -> bool {
     !referenced.contains(&tool.tool_call_id) && !is_terminal_status(tool.status)
 }
 
@@ -149,12 +148,9 @@ fn has_live_foldable_tail(store: &SessionStore) -> bool {
         .iter()
         .filter_map(|block| block.tool_call_id.as_ref())
         .collect();
-    store
-        .tools
-        .iter()
-        .any(|tool| {
-            is_live_unreferenced_tool(&referenced, tool) && is_trace_foldable_tool_view(store, tool)
-        })
+    store.tools.iter().any(|tool| {
+        is_live_unreferenced_tool(&referenced, tool) && is_trace_foldable_tool_view(store, tool)
+    })
 }
 
 fn entry_turn_id(block: &BlockView) -> Option<TurnId> {
@@ -338,7 +334,11 @@ pub(crate) fn build_timeline_items(
     let can_attach = (live_foldable || (store.is_running() && !has_live_answer))
         && matches!(items.last(), Some(TimelineItem::WorkTrace { .. }));
     let mut live_tail_attached = false;
-    if can_attach && let Some(TimelineItem::WorkTrace { attach_live_tail, .. }) = items.last_mut() {
+    if can_attach
+        && let Some(TimelineItem::WorkTrace {
+            attach_live_tail, ..
+        }) = items.last_mut()
+    {
         *attach_live_tail = true;
         live_tail_attached = true;
     }
@@ -541,15 +541,10 @@ fn user_bubble(
         .text_sm()
         .text_color(t.text)
         .child(
-            SelectableText::new(
-                SharedString::from(format!("{id}-sel")),
-                text.to_owned(),
-            )
-            .selection_color(t.selection_wash),
+            SelectableText::new(SharedString::from(format!("{id}-sel")), text.to_owned())
+                .selection_color(t.selection_wash),
         )
-        .context_menu(move |menu, window, cx| {
-            copy_context_menu(menu, window, cx, &msg_text, &weak)
-        })
+        .context_menu(move |menu, window, cx| copy_context_menu(menu, window, cx, &msg_text, &weak))
         .into_any_element()
 }
 
@@ -675,7 +670,10 @@ fn tool_toggle(
     let entity = entity.downgrade();
     let call_id = call_id.clone();
     let mut row = div()
-        .id(SharedString::from(format!("tool-toggle-{}", call_id.as_str())))
+        .id(SharedString::from(format!(
+            "tool-toggle-{}",
+            call_id.as_str()
+        )))
         .flex()
         .items_center()
         .gap_2()
@@ -691,25 +689,34 @@ fn tool_toggle(
                 .build(window, cx)
         });
     }
-    row
-        .hover(|style| style.bg(t.hover).text_color(t.text))
+    row.hover(|style| style.bg(t.hover).text_color(t.text))
         .child(div().flex_shrink_0().child(status))
         .child(render_app_icon(category, 14.0, t.dim))
-        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(title)))
-        .children(delta.filter(|&(a, r)| a > 0 || r > 0).map(|(added, removed)| {
+        .child(
             div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_1p5()
-                .py(px(1.))
-                .rounded(px(RADIUS_CHIP))
-                .bg(t.surface_subtle)
-                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                .text_xs()
-                .child(div().text_color(t.ok).child(format!("+{added}")))
-                .child(div().text_color(t.bad).child(format!("−{removed}")))
-        }))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(title)),
+        )
+        .children(
+            delta
+                .filter(|&(a, r)| a > 0 || r > 0)
+                .map(|(added, removed)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(RADIUS_CHIP))
+                        .bg(t.surface_subtle)
+                        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                        .text_xs()
+                        .child(div().text_color(t.ok).child(format!("+{added}")))
+                        .child(div().text_color(t.bad).child(format!("−{removed}")))
+                }),
+        )
         .child(spring_chevron(
             SharedString::from(format!("tool-chev-{}", call_id.as_str())),
             expanded,
@@ -860,11 +867,7 @@ fn explore_map_body(tool: &ToolCallView, t: &Palette) -> Option<Div> {
                                     .text_color(t.text)
                                     .child(SharedString::from(entry.path.clone())),
                             )
-                            .child(
-                                div()
-                                    .text_color(t.faint)
-                                    .child(SharedString::from(meta)),
-                            ),
+                            .child(div().text_color(t.faint).child(SharedString::from(meta))),
                     )
                     .children((!entry.summary.is_empty()).then(|| {
                         div()
@@ -885,7 +888,11 @@ fn explore_map_body(tool: &ToolCallView, t: &Palette) -> Option<Div> {
 /// recovery_hint）——物理无内部原因链字段，直接投影，零文本猜测。
 fn tool_failure_body(tool: &ToolCallView, t: &Palette) -> Option<Div> {
     let failure = tool.failure.as_ref()?;
-    let retryable = if failure.retryable { "可重试" } else { "不可重试" };
+    let retryable = if failure.retryable {
+        "可重试"
+    } else {
+        "不可重试"
+    };
     let mut card = div()
         .flex()
         .flex_col()
@@ -954,13 +961,21 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
     };
     let mut lines: Vec<(String, String)> = Vec::new();
     match view {
-        ToolArtifactView::FileRead { path, line_count, .. } => {
+        ToolArtifactView::FileRead {
+            path, line_count, ..
+        } => {
             lines.push(("文件".into(), path.clone()));
             if let Some(count) = line_count {
                 lines.push(("行数".into(), count.to_string()));
             }
         }
-        ToolArtifactView::FileMutation { path, op, lines_added, lines_removed, .. } => {
+        ToolArtifactView::FileMutation {
+            path,
+            op,
+            lines_added,
+            lines_removed,
+            ..
+        } => {
             lines.push(("文件".into(), path.clone()));
             lines.push(("操作".into(), format!("{op:?}")));
             lines.push(("变更".into(), format!("+{lines_added} / -{lines_removed}")));
@@ -969,12 +984,20 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
             lines.push(("来源".into(), source.clone()));
             lines.push(("类型".into(), mime.clone()));
         }
-        ToolArtifactView::SearchHits { query, hits, total_matches } => {
+        ToolArtifactView::SearchHits {
+            query,
+            hits,
+            total_matches,
+        } => {
             lines.push(("查询".into(), query.clone()));
-            let total = total_matches.map(|n| n.to_string()).unwrap_or_else(|| hits.len().to_string());
+            let total = total_matches
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| hits.len().to_string());
             lines.push(("命中".into(), format!("{} 条（共 {total}）", hits.len())));
         }
-        ToolArtifactView::ExecOutput { exit_code, yielded, .. } => {
+        ToolArtifactView::ExecOutput {
+            exit_code, yielded, ..
+        } => {
             if let Some(code) = exit_code {
                 lines.push(("退出码".into(), code.to_string()));
             }
@@ -982,17 +1005,35 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
                 lines.push(("状态".into(), "已交还模型（长驻命令）".into()));
             }
         }
-        ToolArtifactView::SubagentOp { op, session_id, name, summary, .. } => {
+        ToolArtifactView::SubagentOp {
+            op,
+            session_id,
+            name,
+            summary,
+            ..
+        } => {
             lines.push(("动作".into(), format!("{op:?}")));
-            lines.push(("子代理".into(), name.clone().unwrap_or_else(|| session_id.clone())));
+            lines.push((
+                "子代理".into(),
+                name.clone().unwrap_or_else(|| session_id.clone()),
+            ));
             lines.push(("摘要".into(), summary.clone()));
         }
-        ToolArtifactView::TaskBoardOp { op, task_id, summary } => {
+        ToolArtifactView::TaskBoardOp {
+            op,
+            task_id,
+            summary,
+        } => {
             lines.push(("动作".into(), format!("{op:?}")));
             lines.push(("任务".into(), task_id.clone()));
             lines.push(("摘要".into(), summary.clone()));
         }
-        ToolArtifactView::WorktreeOp { op, worktree_id, branch, summary } => {
+        ToolArtifactView::WorktreeOp {
+            op,
+            worktree_id,
+            branch,
+            summary,
+        } => {
             lines.push(("动作".into(), format!("{op:?}")));
             if let Some(id) = worktree_id {
                 lines.push(("worktree".into(), id.clone()));
@@ -1005,7 +1046,10 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
         ToolArtifactView::GoalState { status, summary } => {
             lines.push(("目标".into(), format!("{status} — {summary}")));
         }
-        ToolArtifactView::AskCard { question_count, document_preview } => {
+        ToolArtifactView::AskCard {
+            question_count,
+            document_preview,
+        } => {
             lines.push(("问题".into(), question_count.to_string()));
             if !document_preview.is_empty() {
                 lines.push(("预览".into(), document_preview.clone()));
@@ -1014,17 +1058,33 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
         ToolArtifactView::WebDocument { url, .. } => {
             lines.push(("URL".into(), url.clone()));
         }
-        ToolArtifactView::SkillListing { names, resources, entries } => {
+        ToolArtifactView::SkillListing {
+            names,
+            resources,
+            entries,
+        } => {
             lines.push((
                 "技能".into(),
-                format!("{} 项 · 资源 {} · 条目 {}", names.len(), resources.len(), entries.len()),
+                format!(
+                    "{} 项 · 资源 {} · 条目 {}",
+                    names.len(),
+                    resources.len(),
+                    entries.len()
+                ),
             ));
         }
-        ToolArtifactView::SurfaceAck { surface_id, revision } => {
+        ToolArtifactView::SurfaceAck {
+            surface_id,
+            revision,
+        } => {
             lines.push(("surface".into(), surface_id.clone()));
             lines.push((
                 if *revision > 0 { "修订" } else { "状态" }.into(),
-                if *revision > 0 { revision.to_string() } else { "已应用".into() },
+                if *revision > 0 {
+                    revision.to_string()
+                } else {
+                    "已应用".into()
+                },
             ));
         }
         ToolArtifactView::McpCatalog { servers } => {
@@ -1068,7 +1128,12 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
                 lines.push(("聚焦".into(), q.to_owned()));
             }
         }
-        ToolArtifactView::External { server, tool: ext_tool, preview, .. } => {
+        ToolArtifactView::External {
+            server,
+            tool: ext_tool,
+            preview,
+            ..
+        } => {
             lines.push(("来源".into(), format!("{server} / {ext_tool}")));
             if !preview.is_empty() {
                 lines.push(("预览".into(), preview.clone()));
@@ -1091,17 +1156,14 @@ fn tool_card(
 ) -> Div {
     let name = tool.tool_name.as_str();
     let args = tool_args(store, tool);
-    let exec = store
-        .exec_sessions
-        .iter()
-        .find(|exec| {
-            exec.origin_call_id.as_ref() == Some(&tool.tool_call_id)
-                || (name == "write_stdin"
-                    && args
-                        .as_ref()
-                        .and_then(|a| a.get("exec_session_id")?.as_str())
-                        == Some(exec.exec_session_id.as_str()))
-        });
+    let exec = store.exec_sessions.iter().find(|exec| {
+        exec.origin_call_id.as_ref() == Some(&tool.tool_call_id)
+            || (name == "write_stdin"
+                && args
+                    .as_ref()
+                    .and_then(|a| a.get("exec_session_id")?.as_str())
+                    == Some(exec.exec_session_id.as_str()))
+    });
     let is_exec = exec.is_some() || name == "exec_command";
     let command = if let Some(exec) = exec {
         Some(exec.command.as_str())
@@ -1239,7 +1301,10 @@ fn tool_card(
         let lightbox_ref = image_ref.clone();
         body = body.child(
             div()
-                .id(SharedString::from(format!("tool-img-{}", tool.tool_call_id)))
+                .id(SharedString::from(format!(
+                    "tool-img-{}",
+                    tool.tool_call_id
+                )))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     let _ = weak_img.update(cx, |store, cx| {
@@ -1276,10 +1341,7 @@ fn tool_card(
                     && !text.is_empty()
                     && (*end > exec.next_offset || exec.output_preview.is_empty())
             })
-            .map_or_else(
-                || exec.output_preview.clone(),
-                |(_, _, text)| text.clone(),
-            )
+            .map_or_else(|| exec.output_preview.clone(), |(_, _, text)| text.clone())
     } else if is_terminal_status(tool.status) {
         tool.output
             .as_ref()
@@ -1300,7 +1362,10 @@ fn tool_card(
     if !output.is_empty() {
         body = body.child(
             div()
-                .id(SharedString::from(format!("tool-output-{}", tool.tool_call_id.as_str())))
+                .id(SharedString::from(format!(
+                    "tool-output-{}",
+                    tool.tool_call_id.as_str()
+                )))
                 .max_h(px(240.))
                 .overflow_y_scroll()
                 .font_family(qaqh_gpui_kit::fonts::mono_font_family())
@@ -1334,7 +1399,9 @@ fn tool_card(
             let entity = entity.downgrade();
             let exec_id = exec.exec_session_id.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
-                let _ = entity.update(cx, |store, _| store.exec_control(exec_id.clone(), terminate));
+                let _ = entity.update(cx, |store, _| {
+                    store.exec_control(exec_id.clone(), terminate)
+                });
             }
         };
         body = body.child(
@@ -1482,7 +1549,10 @@ fn tool_burst_card(
                     .get(idx)
                     .filter(|block| block.kind == BlockKind::ToolCall)
                     .and_then(|block| block.tool_call_id.as_ref())
-                    && let Some(tool) = store.tools.iter().find(|tool| &tool.tool_call_id == call_id)
+                    && let Some(tool) = store
+                        .tools
+                        .iter()
+                        .find(|tool| &tool.tool_call_id == call_id)
                 {
                     spine = spine.child(tool_card(
                         cx,
@@ -1498,11 +1568,7 @@ fn tool_burst_card(
         },
     );
 
-    div()
-        .flex()
-        .flex_col()
-        .child(header)
-        .children(revealed)
+    div().flex().flex_col().child(header).children(revealed)
 }
 
 fn format_elapsed_cn(ms: u64, live: bool) -> Option<String> {
@@ -1547,7 +1613,10 @@ fn work_trace_elapsed_ms(
     for &idx in indices {
         match store.entries.get(idx) {
             Some(block) if block.kind == BlockKind::ToolCall => {
-                if let Some(tool) = block.tool_call_id.as_ref().and_then(|id| find_tool(store, id))
+                if let Some(tool) = block
+                    .tool_call_id
+                    .as_ref()
+                    .and_then(|id| find_tool(store, id))
                     && let Some(metrics) = &tool.metrics
                 {
                     let started = metrics.started_at_ms as i64;
@@ -1646,7 +1715,10 @@ fn render_arg_stream_item(
                 .text_xs()
                 .text_color(t.dim)
                 .max_h(px(240.))
-                .id(SharedString::from(format!("arg-stream-{}", call_id.as_str())))
+                .id(SharedString::from(format!(
+                    "arg-stream-{}",
+                    call_id.as_str()
+                )))
                 .overflow_y_scroll()
                 .child(SharedString::from(text.clone()))
         }))
@@ -1720,9 +1792,8 @@ fn work_trace_card(
                         .child(SharedString::from(dur.clone())),
                 );
         }
-        let show_summary = !summary.is_empty()
-            && summary != phrase
-            && !summary.starts_with(&phrase);
+        let show_summary =
+            !summary.is_empty() && summary != phrase && !summary.starts_with(&phrase);
         if show_summary {
             row = row
                 .child(div().text_xs().text_color(t.faint).child("·"))
@@ -1849,7 +1920,9 @@ fn work_trace_card(
                             slots.push(TraceSlot::EntryTool(call_id.clone()));
                         }
                     }
-                    Some(block) if matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning) => {
+                    Some(block)
+                        if matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning) =>
+                    {
                         slots.push(TraceSlot::Assistant {
                             kind: block.kind,
                             source: AssistantSource::Entry(idx),
@@ -1876,8 +1949,11 @@ fn work_trace_card(
                 for i in 0..store.arg_stream.len() {
                     slots.push(TraceSlot::ArgStream(i));
                 }
-                let referenced: HashSet<&ToolCallId> =
-                    store.entries.iter().filter_map(|block| block.tool_call_id.as_ref()).collect();
+                let referenced: HashSet<&ToolCallId> = store
+                    .entries
+                    .iter()
+                    .filter_map(|block| block.tool_call_id.as_ref())
+                    .collect();
                 for tool in &store.tools {
                     if is_live_unreferenced_tool(&referenced, tool)
                         && is_trace_foldable_tool_view(store, tool)
@@ -1953,7 +2029,11 @@ fn work_trace_card(
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .children(body_rows.into_iter().map(|row| div().flex_shrink_0().child(row)));
+                .children(
+                    body_rows
+                        .into_iter()
+                        .map(|row| div().flex_shrink_0().child(row)),
+                );
 
             div()
                 .relative()
@@ -1979,11 +2059,7 @@ fn work_trace_card(
         },
     );
 
-    div()
-        .flex()
-        .flex_col()
-        .child(header)
-        .children(revealed)
+    div().flex().flex_col().child(header).children(revealed)
 }
 
 /// Provider 重试横幅:居中圆角警示胶囊。
@@ -2068,7 +2144,10 @@ fn thinking_toggle(
     };
 
     div()
-        .id(SharedString::from(format!("thinking-toggle-{}", block_id.as_str())))
+        .id(SharedString::from(format!(
+            "thinking-toggle-{}",
+            block_id.as_str()
+        )))
         .self_start()
         .max_w_full()
         .flex()
@@ -2219,12 +2298,11 @@ fn timeline_top_banners(
                             .child(SharedString::from(header_meta)),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.dim)
-                    .child(if expanded { "收起" } else { "展开" }),
-            );
+            .child(div().text_xs().text_color(t.dim).child(if expanded {
+                "收起"
+            } else {
+                "展开"
+            }));
 
         let body = if expanded {
             div()
@@ -2306,7 +2384,8 @@ fn assistant_section(
         };
         let md_key = SharedString::from(format!(
             "md-{}-{}-{section}",
-            store.session_id, block_id.as_str()
+            store.session_id,
+            block_id.as_str()
         ));
         let md_extensions = store.md_extensions.clone();
         let block_model = match source {
@@ -2317,28 +2396,26 @@ fn assistant_section(
         let expanded = reasoning && (always_unfolded || store.expanded_thinking.contains(block_id));
         let collapsed = reasoning && !expanded;
         let header: Option<AnyElement> = if always_unfolded {
-            Some(
-                if live {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(live_dot(t.accent, true))
-                        .child(shimmer_label(
-                            format!("think-shimmer-{}", block_id.as_str()),
-                            "梳理思路",
-                            t,
-                        ))
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.faint)
-                        .child("思考摘要")
-                        .into_any_element()
-                },
-            )
+            Some(if live {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(live_dot(t.accent, true))
+                    .child(shimmer_label(
+                        format!("think-shimmer-{}", block_id.as_str()),
+                        "梳理思路",
+                        t,
+                    ))
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.faint)
+                    .child("思考摘要")
+                    .into_any_element()
+            })
         } else if reasoning {
             let mut title = "思考过程".to_owned();
             if collapsed {
@@ -2351,7 +2428,11 @@ fn assistant_section(
                 if !preview.is_empty() {
                     title.push_str(&format!(
                         " · {preview}{}",
-                        if first.chars().count() > 48 { "…" } else { "" }
+                        if first.chars().count() > 48 {
+                            "…"
+                        } else {
+                            ""
+                        }
                     ));
                 }
             }
@@ -2453,7 +2534,11 @@ fn assistant_section(
                     AssistantSource::Entry(_) => raw,
                     AssistantSource::Streaming(_) => {
                         let paced = store.stream_pacer.visible_slice(&block_id_for_body, &raw);
-                        if paced.is_empty() { raw } else { paced.to_owned() }
+                        if paced.is_empty() {
+                            raw
+                        } else {
+                            paced.to_owned()
+                        }
                     }
                 };
                 div()
@@ -2536,11 +2621,7 @@ fn notice_line(label: &str, text: &str, color: Hsla, t: &Palette) -> Div {
         )
 }
 
-fn terminal_notice(
-    terminal: &qaqh_protocol::SubagentTerminalView,
-    text: &str,
-    t: &Palette,
-) -> Div {
+fn terminal_notice(terminal: &qaqh_protocol::SubagentTerminalView, text: &str, t: &Palette) -> Div {
     use qaqh_protocol::SubagentTerminalKind;
     let (label, color) = match terminal.terminal {
         SubagentTerminalKind::Completed => ("子代理已完成", t.ok),
@@ -2615,16 +2696,8 @@ fn timeline_entry(
     };
     if let Some((open_source, open_text)) = open_info {
         return Some(
-            crate::handoff::render_open_card(
-                window,
-                cx,
-                entity,
-                &open_text,
-                &open_source,
-                t,
-                ty,
-            )
-            .into_any_element(),
+            crate::handoff::render_open_card(window, cx, entity, &open_text, &open_source, t, ty)
+                .into_any_element(),
         );
     }
 
@@ -2649,8 +2722,7 @@ fn timeline_entry(
     };
     if let Some(facts) = seal_facts {
         return Some(
-            crate::handoff::render_seal_card(window, cx, entity, &facts, t, ty)
-                .into_any_element(),
+            crate::handoff::render_seal_card(window, cx, entity, &facts, t, ty).into_any_element(),
         );
     }
 
@@ -2705,66 +2777,49 @@ fn timeline_entry(
                     InputPurpose::Interject => notice_line("运行中插话", &text, t.warn, t),
                 };
                 if !images.is_empty() {
-                    row = row.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(images.iter().enumerate().map(|(img_idx, image)| {
-                                let weak_img = entity.downgrade();
-                                let lightbox_ref = image.clone();
-                                div()
-                                    .id(SharedString::from(format!("user-img-{index}-{img_idx}")))
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        let _ = weak_img.update(cx, |store, cx| {
-                                            store
-                                                .attachment_state
-                                                .open_lightbox(lightbox_ref.clone());
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(qaqh_gpui_render::media::preview(
-                                        image,
-                                        store.blobs.get(&image.hash),
-                                    ))
-                            })),
-                    );
+                    row = row.child(div().flex().flex_wrap().gap_2().children(
+                        images.iter().enumerate().map(|(img_idx, image)| {
+                            let weak_img = entity.downgrade();
+                            let lightbox_ref = image.clone();
+                            div()
+                                .id(SharedString::from(format!("user-img-{index}-{img_idx}")))
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak_img.update(cx, |store, cx| {
+                                        store.attachment_state.open_lightbox(lightbox_ref.clone());
+                                        cx.notify();
+                                    });
+                                })
+                                .child(qaqh_gpui_render::media::preview(
+                                    image,
+                                    store.blobs.get(&image.hash),
+                                ))
+                        }),
+                    ));
                 }
                 if !attachments.is_empty() {
-                    row = row.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(attachments.iter().map(|reference| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(RADIUS_CHIP))
-                                    .bg(t.surface_subtle)
-                                    .border_1()
-                                    .border_color(t.border_subtle)
-                                    .child(
-                                        Icon::new(IconName::FileText)
-                                            .with_size(Size::XSmall)
-                                            .text_color(t.dim),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(t.dim)
-                                            .child(SharedString::from(
-                                                crate::attachments::file_chip_label(
-                                                    store, reference,
-                                                ),
-                                            )),
-                                    )
-                            })),
-                    );
+                    row = row.child(div().flex().flex_wrap().gap_1p5().children(
+                        attachments.iter().map(|reference| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(RADIUS_CHIP))
+                                .bg(t.surface_subtle)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .child(
+                                    Icon::new(IconName::FileText)
+                                        .with_size(Size::XSmall)
+                                        .text_color(t.dim),
+                                )
+                                .child(div().text_xs().text_color(t.dim).child(SharedString::from(
+                                    crate::attachments::file_chip_label(store, reference),
+                                )))
+                        }),
+                    ));
                 }
                 if matches!(purpose, InputPurpose::TriggerTurn)
                     && !store.is_running()
@@ -2862,7 +2917,10 @@ fn timeline_entry(
                             )
                     };
                     div()
-                        .id(SharedString::from(format!("user-turn-wrap-{}", tid.as_str())))
+                        .id(SharedString::from(format!(
+                            "user-turn-wrap-{}",
+                            tid.as_str()
+                        )))
                         .group(group_id)
                         .flex()
                         .flex_col()
@@ -2879,7 +2937,10 @@ fn timeline_entry(
         BlockKind::Answer | BlockKind::Reasoning => unreachable!("handled above"),
         BlockKind::ToolCall => {
             let call_id = entry.tool_call_id.as_ref()?;
-            let tool = store.tools.iter().find(|tool| &tool.tool_call_id == call_id)?;
+            let tool = store
+                .tools
+                .iter()
+                .find(|tool| &tool.tool_call_id == call_id)?;
             tool_card(cx, store, entity, tool, t, tail_max).into_any_element()
         }
         BlockKind::System => div()
@@ -2888,9 +2949,12 @@ fn timeline_entry(
             .gap_3()
             .py_1()
             .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
-            .child(div().text_xs().text_color(t.faint).child(SharedString::from(
-                content_text(store, &entry.content),
-            )))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.faint)
+                    .child(SharedString::from(content_text(store, &entry.content))),
+            )
             .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
             .into_any_element(),
     })
@@ -3056,7 +3120,12 @@ fn turn_outcome_card(
                     .text_color(t.warn)
                     .child("本轮执行已中断"),
             )
-            .child(div().text_xs().text_color(t.dim).child(SharedString::from(code)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child(SharedString::from(code)),
+            )
             .into_any_element(),
         TurnTerminal::Cancelled { code } => div()
             .rounded(px(RADIUS_CARD))
@@ -3073,13 +3142,13 @@ fn turn_outcome_card(
                     .with_size(Size::XSmall)
                     .text_color(t.dim),
             )
+            .child(div().text_sm().text_color(t.dim).child("本轮已取消"))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(t.dim)
-                    .child("本轮已取消"),
+                    .text_xs()
+                    .text_color(t.faint)
+                    .child(SharedString::from(code)),
             )
-            .child(div().text_xs().text_color(t.faint).child(SharedString::from(code)))
             .into_any_element(),
         TurnTerminal::Completed => div().into_any_element(),
     }
@@ -3102,9 +3171,12 @@ impl Render for SessionStore {
             let mut active_live: Vec<(String, Option<TurnId>)> = display_items
                 .iter()
                 .filter_map(|item| match item {
-                    TimelineItem::WorkTrace { trace_key, turn_id, attach_live_tail: true, .. } => {
-                        Some((trace_key.clone(), turn_id.clone()))
-                    }
+                    TimelineItem::WorkTrace {
+                        trace_key,
+                        turn_id,
+                        attach_live_tail: true,
+                        ..
+                    } => Some((trace_key.clone(), turn_id.clone())),
                     _ => None,
                 })
                 .collect();
@@ -3153,31 +3225,39 @@ impl Render for SessionStore {
         }
         crate::a2ui::host::sync_surfaces(self, window, cx);
 
-        let follow = self.overlay.read(cx).is_following_tail(settings.behavior.stream_follow);
-        crate::timeline_scroll::sync_timeline_list(&self.timeline_list, display_items.len(), follow);
+        let follow = self
+            .overlay
+            .read(cx)
+            .is_following_tail(settings.behavior.stream_follow);
+        crate::timeline_scroll::sync_timeline_list(
+            &self.timeline_list,
+            display_items.len(),
+            follow,
+        );
         let list_state = self.timeline_list.clone();
 
         // 仅在非运行态挂载底部「复制此条回复」图标按钮，避免执行中途在过程旁白下误显。
-        let last_assistant = (!self.is_running()).then(|| {
-            display_items.iter().rev().find_map(|item| match item {
-                TimelineItem::Single(idx)
-                    if self.entries.get(*idx).is_some_and(|block| {
-                        matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
-                    }) =>
-                {
-                    Some(*idx)
-                }
-                _ => None,
+        let last_assistant = (!self.is_running())
+            .then(|| {
+                display_items.iter().rev().find_map(|item| match item {
+                    TimelineItem::Single(idx)
+                        if self.entries.get(*idx).is_some_and(|block| {
+                            matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
+                        }) =>
+                    {
+                        Some(*idx)
+                    }
+                    _ => None,
+                })
             })
-        }).flatten();
+            .flatten();
         let latest_user_item_idx = display_items.iter().rposition(|item| match item {
             TimelineItem::Single(idx) => self.entries.get(*idx).is_some_and(is_user_turn_trigger),
             _ => false,
         });
         let todos_all_done = crate::inline_todo::all_completed(&self.todos);
-        let unattached_live_trace = collapse_work_trace
-            && !live_tail_attached
-            && has_live_foldable_tail(self);
+        let unattached_live_trace =
+            collapse_work_trace && !live_tail_attached && has_live_foldable_tail(self);
         let completed_todo_trace_key: Option<String> = todos_all_done
             .then(|| {
                 if unattached_live_trace {
@@ -3211,9 +3291,14 @@ impl Render for SessionStore {
             if let Some(item) = items_for_list.get(index) {
                 let item_el = match item {
                     TimelineItem::Single(entry_idx) => {
-                        let is_assistant = entity.read(cx).entries.get(*entry_idx).is_some_and(
-                            |block| matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning),
-                        );
+                        let is_assistant =
+                            entity
+                                .read(cx)
+                                .entries
+                                .get(*entry_idx)
+                                .is_some_and(|block| {
+                                    matches!(block.kind, BlockKind::Answer | BlockKind::Reasoning)
+                                });
                         match timeline_entry(window, cx, &entity, *entry_idx, &t, &ty, tail_max) {
                             Some(content) => {
                                 let wrapped = if is_assistant {
@@ -3227,33 +3312,28 @@ impl Render for SessionStore {
                                     if crate::inline_todo::should_show_inline_card(&store.todos) {
                                         let todos = store.todos.clone();
                                         let collapsed = store.inline_todo.collapsed;
-                                        row = row.child(
-                                            prose_rail(&ty).pt(gap).child(
-                                                crate::inline_todo::render_inline_card(
-                                                    &entity, &todos, collapsed, &t, cx,
-                                                ),
+                                        row = row.child(prose_rail(&ty).pt(gap).child(
+                                            crate::inline_todo::render_inline_card(
+                                                &entity, &todos, collapsed, &t, cx,
                                             ),
-                                        );
+                                        ));
                                     } else if todos_all_done && completed_key_for_list.is_none() {
                                         let todos = store.todos.clone();
-                                        row = row.child(
-                                            prose_rail(&ty).pt_1p5().child(
-                                                crate::inline_todo::completed_badge(
-                                                    "inline-todo-done-fallback".into(),
-                                                    todos,
-                                                    &t,
-                                                    cx,
-                                                ),
+                                        row = row.child(prose_rail(&ty).pt_1p5().child(
+                                            crate::inline_todo::completed_badge(
+                                                "inline-todo-done-fallback".into(),
+                                                todos,
+                                                &t,
+                                                cx,
                                             ),
-                                        );
+                                        ));
                                     }
                                 }
                                 if last_assistant == Some(*entry_idx) {
-                                    row = row.child(
-                                        prose_rail(&ty).child(copy_last_reply_button(
+                                    row = row
+                                        .child(prose_rail(&ty).child(copy_last_reply_button(
                                             &entity, *entry_idx, &t,
-                                        )),
-                                    );
+                                        )));
                                 }
                                 row.into_any_element()
                             }
@@ -3272,8 +3352,9 @@ impl Render for SessionStore {
                         attach_live_tail,
                         ..
                     } => {
-                        let done_todos = (completed_key_for_list.as_deref() == Some(trace_key.as_str()))
-                            .then(|| entity.read(cx).todos.clone());
+                        let done_todos = (completed_key_for_list.as_deref()
+                            == Some(trace_key.as_str()))
+                        .then(|| entity.read(cx).todos.clone());
                         row.pb(gap)
                             .child(prose_rail(&ty).child(work_trace_card(
                                 window,
@@ -3293,11 +3374,24 @@ impl Render for SessionStore {
                         .pb(gap)
                         .child(prose_rail(&ty).child(turn_outcome_card(cx, &entity, turn_id, &t)))
                         .into_any_element(),
-                    TimelineItem::Surface(surface_id) => match crate::a2ui::host::render_surface_item(cx, &entity, surface_id, &t) {
-                        Some(el) => row.pb(gap).child(prose_rail(&ty).child(el)).into_any_element(),
-                        None => row.into_any_element(),
-                    },
-                    TimelineItem::Optimistic(text) => row.pb(gap).child(prose_rail(&ty).child(user_bubble(SharedString::from(format!("optimistic-msg-{index}")), text, &entity, &t))).into_any_element(),
+                    TimelineItem::Surface(surface_id) => {
+                        match crate::a2ui::host::render_surface_item(cx, &entity, surface_id, &t) {
+                            Some(el) => row
+                                .pb(gap)
+                                .child(prose_rail(&ty).child(el))
+                                .into_any_element(),
+                            None => row.into_any_element(),
+                        }
+                    }
+                    TimelineItem::Optimistic(text) => row
+                        .pb(gap)
+                        .child(prose_rail(&ty).child(user_bubble(
+                            SharedString::from(format!("optimistic-msg-{index}")),
+                            text,
+                            &entity,
+                            &t,
+                        )))
+                        .into_any_element(),
                 };
                 return match top_banner {
                     Some(banner) => div()
@@ -3328,15 +3422,15 @@ impl Render for SessionStore {
                     })
                     .map(|(i, (block_id, kind, _))| (i, block_id.clone(), *kind))
                     .collect();
-                let show_live_trace = collapse_work_trace
-                    && !live_tail_attached
-                    && has_live_foldable_tail(store);
+                let show_live_trace =
+                    collapse_work_trace && !live_tail_attached && has_live_foldable_tail(store);
                 (streaming_meta, show_live_trace)
             };
 
             let live_trace_el = show_unattached_live_trace.then(|| {
-                let done_todos = (completed_key_for_list.as_deref() == Some(live_tail_key.as_str()))
-                    .then(|| entity.read(cx).todos.clone());
+                let done_todos = (completed_key_for_list.as_deref()
+                    == Some(live_tail_key.as_str()))
+                .then(|| entity.read(cx).todos.clone());
                 prose_rail(&ty)
                     .child(work_trace_card(
                         window,
@@ -3352,34 +3446,37 @@ impl Render for SessionStore {
                     ))
                     .into_any_element()
             });
-            let live_inline_todo_el = latest_user_item_idx.is_none().then(|| {
-                let store = entity.read(cx);
-                if crate::inline_todo::should_show_inline_card(&store.todos) {
-                    let todos = store.todos.clone();
-                    let collapsed = store.inline_todo.collapsed;
-                    Some(
-                        prose_rail(&ty)
-                            .child(crate::inline_todo::render_inline_card(
-                                &entity, &todos, collapsed, &t, cx,
-                            ))
-                            .into_any_element(),
-                    )
-                } else if todos_all_done && completed_key_for_list.is_none() {
-                    let todos = store.todos.clone();
-                    Some(
-                        prose_rail(&ty)
-                            .child(crate::inline_todo::completed_badge(
-                                "inline-todo-done-live-fallback".into(),
-                                todos,
-                                &t,
-                                cx,
-                            ))
-                            .into_any_element(),
-                    )
-                } else {
-                    None
-                }
-            }).flatten();
+            let live_inline_todo_el = latest_user_item_idx
+                .is_none()
+                .then(|| {
+                    let store = entity.read(cx);
+                    if crate::inline_todo::should_show_inline_card(&store.todos) {
+                        let todos = store.todos.clone();
+                        let collapsed = store.inline_todo.collapsed;
+                        Some(
+                            prose_rail(&ty)
+                                .child(crate::inline_todo::render_inline_card(
+                                    &entity, &todos, collapsed, &t, cx,
+                                ))
+                                .into_any_element(),
+                        )
+                    } else if todos_all_done && completed_key_for_list.is_none() {
+                        let todos = store.todos.clone();
+                        Some(
+                            prose_rail(&ty)
+                                .child(crate::inline_todo::completed_badge(
+                                    "inline-todo-done-live-fallback".into(),
+                                    todos,
+                                    &t,
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .flatten();
 
             let streaming_els: Vec<AnyElement> = streaming_meta
                 .into_iter()
@@ -3475,40 +3572,41 @@ impl Render for SessionStore {
                     .when(index == 0, |row| row.pt_4())
                     .pb(gap)
                     .flex()
-                .flex_col()
-                .gap(gap)
-                .children(top_banner)
-                .children(live_inline_todo_el)
-                .children(live_trace_el)
-                .children(streaming_els)
-                .children(arg_stream_els)
-                .children(unref_tool_els)
-                .children(live_idle_el)
-                .children(store.subagents.iter().map(|subagent| {
-                    let status = format!("{:?}", subagent.status);
-                    let row = div()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(t.surface_subtle)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child(Icon::new(IconName::Bot).with_size(Size::XSmall).text_color(t.accent))
-                        .child(SharedString::from(format!(
-                            "子代理 {} · {status} · {}",
-                            subagent.session_id.as_str(),
-                            subagent
-                                .nickname
-                                .as_deref()
-                                .unwrap_or("未命名"),
-                        )));
-                    prose_rail(&ty).child(row).into_any_element()
-                })),
+                    .flex_col()
+                    .gap(gap)
+                    .children(top_banner)
+                    .children(live_inline_todo_el)
+                    .children(live_trace_el)
+                    .children(streaming_els)
+                    .children(arg_stream_els)
+                    .children(unref_tool_els)
+                    .children(live_idle_el)
+                    .children(store.subagents.iter().map(|subagent| {
+                        let status = format!("{:?}", subagent.status);
+                        let row = div()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(t.surface_subtle)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(t.dim)
+                            .child(
+                                Icon::new(IconName::Bot)
+                                    .with_size(Size::XSmall)
+                                    .text_color(t.accent),
+                            )
+                            .child(SharedString::from(format!(
+                                "子代理 {} · {status} · {}",
+                                subagent.session_id.as_str(),
+                                subagent.nickname.as_deref().unwrap_or("未命名"),
+                            )));
+                        prose_rail(&ty).child(row).into_any_element()
+                    })),
             )
             .into_any_element()
         })
@@ -3587,7 +3685,10 @@ impl Render for SessionStore {
                         };
                         let target = interaction_id.clone();
                         let listener = cx.listener(
-                            move |store: &mut SessionStore, _, _, cx: &mut Context<SessionStore>| {
+                            move |store: &mut SessionStore,
+                                  _,
+                                  _,
+                                  cx: &mut Context<SessionStore>| {
                                 store.respond_interaction(&target, resolution.clone());
                                 cx.notify();
                             },
@@ -3610,14 +3711,8 @@ impl Render for SessionStore {
                         .map(|permission| crate::permission_card::render_details(permission, &t))
                         .unwrap_or_default();
                     pending_interactions.push(
-                        interaction_card(
-                            &interaction.title,
-                            &interaction.body,
-                            buttons,
-                            body,
-                            &t,
-                        )
-                        .into_any_element(),
+                        interaction_card(&interaction.title, &interaction.body, buttons, body, &t)
+                            .into_any_element(),
                     );
                 }
                 InteractionKind::Ask => {
@@ -3834,7 +3929,10 @@ mod unref_tool_tests {
 
     #[test]
     fn extract_streaming_description_reads_partial_and_complete_json() {
-        assert_eq!(extract_streaming_description("{\"description\":\"正在读"), None);
+        assert_eq!(
+            extract_streaming_description("{\"description\":\"正在读"),
+            None
+        );
         assert_eq!(
             extract_streaming_description(
                 "{\"description\":\"读取配置文件\",\"cmd\":\"cat Cargo.toml"
@@ -3845,7 +3943,10 @@ mod unref_tool_tests {
             extract_streaming_description("{\"cmd\":\"ls\",\"description\":\"列出目录\"}"),
             Some("列出目录".to_string())
         );
-        assert_eq!(extract_streaming_description("{\"description\":\"   \"}"), None);
+        assert_eq!(
+            extract_streaming_description("{\"description\":\"   \"}"),
+            None
+        );
     }
 
     #[test]

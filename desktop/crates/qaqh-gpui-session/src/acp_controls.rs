@@ -4,17 +4,17 @@
 //! 只显示只读胶囊 `ACP · <agent>（外部托管）`。控件点击经 `SessionStore` 路由到
 //! `SetAcpMode` / `SetAcpConfigOption` 命令。
 
-use gpui_kit::prelude::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, SharedString, WeakEntity, Window, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_POPOVER, shadow_popover, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{
-    AcpConfigOptionView, AcpConfigValue, AcpOptionCategory, AcpOptionKindView, AcpSessionOptionsView,
-    MemberBackend,
+    AcpConfigOptionView, AcpConfigValue, AcpOptionCategory, AcpOptionKindView,
+    AcpSessionOptionsView, MemberBackend,
 };
 
 use crate::store::SessionStore;
@@ -93,12 +93,7 @@ fn popover_option_row(
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .child(title),
                 )
-                .children(subtitle.map(|sub| {
-                    div()
-                        .text_xs()
-                        .text_color(t.faint)
-                        .child(sub)
-                })),
+                .children(subtitle.map(|sub| div().text_xs().text_color(t.faint).child(sub))),
         )
         .children(selected.then(|| {
             Icon::new(IconName::Check)
@@ -310,11 +305,7 @@ fn boolean_toggle(
     cx: &App,
     t: &Palette,
 ) -> AnyElement {
-    let label = format!(
-        "{} · {}",
-        option.name,
-        if value { "开" } else { "关" }
-    );
+    let label = format!("{} · {}", option.name, if value { "开" } else { "关" });
     let short: String = label.chars().take(20).collect();
     let id = SharedString::from(format!("acp-bool-{}", option.id));
     let config_id = option.id.clone();
@@ -326,7 +317,11 @@ fn boolean_toggle(
         .compact()
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(if value { soft(t.accent, 0.16) } else { t.surface_subtle })
+                .color(if value {
+                    soft(t.accent, 0.16)
+                } else {
+                    t.surface_subtle
+                })
                 .foreground(if value { t.accent } else { t.dim })
                 .hover(t.hover)
                 .active(t.selected),

@@ -10,7 +10,9 @@ use gpui_kit::AppContext as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Window};
 use qaqh_config_schema::hooks::event::{GateKind, MatcherPolicy, RESERVED_ENV_KEYS};
-use qaqh_config_schema::hooks::{FailurePolicy, HookEventName, HookEventsConfig, HookHandler, MatcherGroup};
+use qaqh_config_schema::hooks::{
+    FailurePolicy, HookEventName, HookEventsConfig, HookHandler, MatcherGroup,
+};
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{ConfigRequest, HooksOverviewView, JsonText};
 
@@ -38,11 +40,7 @@ pub fn event_meta(event: HookEventName) -> EventMeta {
             "在建回合入库前拦截或追加上下文（自动唤醒仅观察）",
             true,
         ),
-        HookEventName::PreToolUse => (
-            "工具调用前",
-            "可 deny / ask / 改写 toolInput（对象）",
-            true,
-        ),
+        HookEventName::PreToolUse => ("工具调用前", "可 deny / ask / 改写 toolInput（对象）", true),
         HookEventName::PermissionRequest => (
             "权限询问前",
             "可预答 allow / deny，跳过或收紧人工审批",
@@ -180,11 +178,7 @@ impl Default for HooksWorkbench {
 
 impl HooksWorkbench {
     /// 拉取 `config.toml` Hooks 与三来源发现总览。
-    pub fn refresh(
-        &mut self,
-        tx: &UnboundedSender<BridgeRequest>,
-        workspace_root: Option<String>,
-    ) {
+    pub fn refresh(&mut self, tx: &UnboundedSender<BridgeRequest>, workspace_root: Option<String>) {
         self.loading = true;
         self.error = None;
         if workspace_root.is_some() {
@@ -264,11 +258,7 @@ impl HooksWorkbench {
     }
 
     /// 校验并提交当前草稿到 `ConfigRequest::SetHooksConfig`。
-    pub fn save_draft(
-        &mut self,
-        tx: &UnboundedSender<BridgeRequest>,
-        cx: &App,
-    ) -> bool {
+    pub fn save_draft(&mut self, tx: &UnboundedSender<BridgeRequest>, cx: &App) -> bool {
         let Some(draft) = self.draft.as_mut() else {
             return false;
         };
@@ -513,8 +503,7 @@ fn build_draft(
 pub fn parse_hooks_section(
     raw: &str,
 ) -> Result<(serde_json::Map<String, serde_json::Value>, HookEventsConfig), String> {
-    let value: serde_json::Value =
-        serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
     let map = value
         .as_object()
         .cloned()
@@ -576,7 +565,8 @@ mod tests {
 
     #[test]
     fn merge_config_json_preserves_unknown_events() {
-        let raw = r#"{"FutureEvent":[{"hooks":[{"type":"command","command":"x"}]}],"PreToolUse":[]}"#;
+        let raw =
+            r#"{"FutureEvent":[{"hooks":[{"type":"command","command":"x"}]}],"PreToolUse":[]}"#;
         let (map, mut cfg) = parse_hooks_section(raw).unwrap();
         cfg.stop.push(MatcherGroup {
             matcher: None,

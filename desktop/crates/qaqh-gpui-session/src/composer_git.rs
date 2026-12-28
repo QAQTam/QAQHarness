@@ -99,7 +99,9 @@ pub fn render(
             .label(label)
             .tooltip("查看/切换托管工作树")
             .on_click(cx.listener(|store, _, _, cx| {
-                store.git_state.refresh_worktrees(&store.session_id, &store.requests);
+                store
+                    .git_state
+                    .refresh_worktrees(&store.session_id, &store.requests);
                 cx.notify();
             }));
 

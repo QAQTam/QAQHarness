@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AsyncApp, Context};
 use serde_json::Value;
 
-use crate::code_panel::DrawerTab;
 use crate::store::SessionStore;
 
 use super::parser::parse_rfc3339_duration_secs;
@@ -346,8 +345,7 @@ impl SessionStore {
                 cx.background_executor().timer(PULSE_TICK).await;
                 let keep = weak
                     .update(cx, |store, cx| {
-                        let still =
-                            store.code_panel.is_open() && store.code_panel.tab == DrawerTab::GitHub;
+                        let still = store.github.drawer_open;
                         if !still {
                             store.github.pulse_poll = None;
                             return false;

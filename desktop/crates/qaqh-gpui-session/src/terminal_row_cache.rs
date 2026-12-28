@@ -143,7 +143,12 @@ impl RunStyleKey {
     #[inline]
     fn from_cell(fg: Hsla, flags: Flags) -> Self {
         Self {
-            fg_key: (fg.h.to_bits(), fg.s.to_bits(), fg.l.to_bits(), fg.a.to_bits()),
+            fg_key: (
+                fg.h.to_bits(),
+                fg.s.to_bits(),
+                fg.l.to_bits(),
+                fg.a.to_bits(),
+            ),
             bold: flags.contains(Flags::BOLD),
             italic: flags.contains(Flags::ITALIC),
             underline: flags.intersects(Flags::ALL_UNDERLINES),
@@ -213,14 +218,16 @@ fn shape_single_row(
 
     let mut runs = Vec::new();
     let mut pending: Option<PendingAscii> = None;
-    let flush_ascii = |out: &mut Vec<CachedRowRun>, item: Option<PendingAscii>, win: &mut Window| {
+    let flush_ascii = |out: &mut Vec<CachedRowRun>,
+                       item: Option<PendingAscii>,
+                       win: &mut Window| {
         if let Some(p) = item
             && !p.text.is_empty()
         {
             let run = build_text_run(p.text.len(), p.fg, p.flags);
-            let shaped = win
-                .text_system()
-                .shape_line(SharedString::from(p.text), font_size, &[run], None);
+            let shaped =
+                win.text_system()
+                    .shape_line(SharedString::from(p.text), font_size, &[run], None);
             out.push(CachedRowRun {
                 start_col: p.start_col,
                 line: shaped,
@@ -236,7 +243,9 @@ fn shape_single_row(
             flush_ascii(&mut runs, pending.take(), window);
             continue;
         }
-        let has_decoration = cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+        let has_decoration = cell
+            .flags
+            .intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
         if cell.c == ' ' && !has_decoration {
             flush_ascii(&mut runs, pending.take(), window);
             continue;
@@ -267,9 +276,10 @@ fn shape_single_row(
             let mut text = String::with_capacity(4);
             text.push(cell.c);
             let run = build_text_run(text.len(), cell.fg, cell.flags);
-            let shaped = window
-                .text_system()
-                .shape_line(SharedString::from(text), font_size, &[run], None);
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(text), font_size, &[run], None);
             runs.push(CachedRowRun {
                 start_col: cell.col,
                 line: shaped,
@@ -299,15 +309,20 @@ mod tests {
             fg,
             bg: None,
         }];
-        let r5 = [RenderCell {
-            row: 5,
-            ..r0[0]
-        }];
+        let r5 = [RenderCell { row: 5, ..r0[0] }];
         let r_bold = [RenderCell {
             flags: Flags::BOLD,
             ..r0[0]
         }];
-        assert_eq!(row_fingerprint(&r0), row_fingerprint(&r5), "滚屏换号不破坏行缓存命中");
-        assert_ne!(row_fingerprint(&r0), row_fingerprint(&r_bold), "样式变化必须失效");
+        assert_eq!(
+            row_fingerprint(&r0),
+            row_fingerprint(&r5),
+            "滚屏换号不破坏行缓存命中"
+        );
+        assert_ne!(
+            row_fingerprint(&r0),
+            row_fingerprint(&r_bold),
+            "样式变化必须失效"
+        );
     }
 }

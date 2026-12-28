@@ -25,15 +25,14 @@ use super::types::{
     GitHubRef, IssueStateReason, PullIssueMeta, PullIssueState, ReleaseMeta,
 };
 
-pub(super) fn card_visual(data: &GitHubCardData, t: &Palette) -> (IconName, Hsla, &'static str, bool) {
+pub(super) fn card_visual(
+    data: &GitHubCardData,
+    t: &Palette,
+) -> (IconName, Hsla, &'static str, bool) {
     match data {
         GitHubCardData::PullOrIssue(item) => {
-            let (icon, color) = pull_issue_visual(
-                item.reference.kind,
-                item.state,
-                item.state_reason,
-                t,
-            );
+            let (icon, color) =
+                pull_issue_visual(item.reference.kind, item.state, item.state_reason, t);
             let label = match (item.reference.kind, item.state, item.state_reason) {
                 (GitHubKind::Issue, PullIssueState::Closed, Some(reason)) => reason.label(),
                 _ => item.state.label(),
@@ -310,18 +309,30 @@ fn card_header(
         )
 }
 
-fn render_pull_issue_body(mut card: Stateful<Div>, meta: &PullIssueMeta, t: &Palette) -> Stateful<Div> {
+fn render_pull_issue_body(
+    mut card: Stateful<Div>,
+    meta: &PullIssueMeta,
+    t: &Palette,
+) -> Stateful<Div> {
     card = card.child(card_title(meta.title.clone(), t));
 
     let mut rows = div().flex().flex_col().gap_1();
     let mut has_rows = false;
     if let Some((head, base)) = &meta.branch {
         has_rows = true;
-        rows = rows.child(meta_row("Branch", mono_text(format!("{head} → {base}"), t.text), t));
+        rows = rows.child(meta_row(
+            "Branch",
+            mono_text(format!("{head} → {base}"), t.text),
+            t,
+        ));
     }
     if let Some(author) = &meta.author {
         has_rows = true;
-        rows = rows.child(meta_row("Author", plain_text(format!("@{author}"), t.text), t));
+        rows = rows.child(meta_row(
+            "Author",
+            plain_text(format!("@{author}"), t.text),
+            t,
+        ));
     }
     if let Some(comments) = meta.comments.filter(|&c| c > 0) {
         has_rows = true;
@@ -356,7 +367,11 @@ fn render_pull_issue_body(mut card: Stateful<Div>, meta: &PullIssueMeta, t: &Pal
                 .text_color(t.dim)
                 .child(SharedString::from(label.clone()))
         });
-        rows = rows.child(meta_row("Labels", div().flex().flex_wrap().gap_1().children(chips), t));
+        rows = rows.child(meta_row(
+            "Labels",
+            div().flex().flex_wrap().gap_1().children(chips),
+            t,
+        ));
     }
     if has_rows {
         card = card.child(rows);
@@ -412,7 +427,11 @@ fn render_action_body(mut card: Stateful<Div>, meta: &ActionRunMeta, t: &Palette
         rows = rows.child(meta_row("Time", mono_text(format_duration(secs), t.dim), t));
     }
     if let Some(actor) = &meta.actor {
-        rows = rows.child(meta_row("Actor", plain_text(format!("@{actor}"), t.text), t));
+        rows = rows.child(meta_row(
+            "Actor",
+            plain_text(format!("@{actor}"), t.text),
+            t,
+        ));
     }
     card.child(rows)
 }
@@ -421,9 +440,17 @@ fn render_commit_body(mut card: Stateful<Div>, meta: &CommitMeta, t: &Palette) -
     card = card.child(card_title(meta.subject.clone(), t));
 
     let mut rows = div().flex().flex_col().gap_1();
-    rows = rows.child(meta_row("SHA", mono_text(meta.short_sha.clone(), t.text), t));
+    rows = rows.child(meta_row(
+        "SHA",
+        mono_text(meta.short_sha.clone(), t.text),
+        t,
+    ));
     if let Some(author) = &meta.author {
-        rows = rows.child(meta_row("Author", plain_text(format!("@{author}"), t.text), t));
+        rows = rows.child(meta_row(
+            "Author",
+            plain_text(format!("@{author}"), t.text),
+            t,
+        ));
     }
     if let Some(date) = &meta.committed_at {
         rows = rows.child(meta_row("Date", mono_text(date.clone(), t.dim), t));
@@ -436,10 +463,18 @@ fn render_commit_body(mut card: Stateful<Div>, meta: &CommitMeta, t: &Palette) -
             .font_family(qaqh_gpui_kit::fonts::mono_font_family())
             .text_xs();
         if let Some(add) = meta.additions {
-            stats = stats.child(div().text_color(t.ok).child(SharedString::from(format!("+{add}"))));
+            stats = stats.child(
+                div()
+                    .text_color(t.ok)
+                    .child(SharedString::from(format!("+{add}"))),
+            );
         }
         if let Some(del) = meta.deletions {
-            stats = stats.child(div().text_color(t.bad).child(SharedString::from(format!("-{del}"))));
+            stats = stats.child(
+                div()
+                    .text_color(t.bad)
+                    .child(SharedString::from(format!("-{del}"))),
+            );
         }
         if let Some(files) = meta.files_changed {
             stats = stats.child(
@@ -467,7 +502,11 @@ fn render_release_body(mut card: Stateful<Div>, meta: &ReleaseMeta, t: &Palette)
     let mut rows = div().flex().flex_col().gap_1();
     rows = rows.child(meta_row("Tag", mono_text(meta.tag_name.clone(), t.text), t));
     if let Some(author) = &meta.author {
-        rows = rows.child(meta_row("Author", plain_text(format!("@{author}"), t.text), t));
+        rows = rows.child(meta_row(
+            "Author",
+            plain_text(format!("@{author}"), t.text),
+            t,
+        ));
     }
     if let Some(date) = &meta.published_at {
         rows = rows.child(meta_row("Date", mono_text(date.clone(), t.dim), t));
@@ -489,7 +528,10 @@ fn card_title(title: String, t: &Palette) -> Div {
 }
 
 fn plain_text(text: String, color: Hsla) -> Div {
-    div().text_xs().text_color(color).child(SharedString::from(text))
+    div()
+        .text_xs()
+        .text_color(color)
+        .child(SharedString::from(text))
 }
 
 fn mono_text(text: String, color: Hsla) -> Div {

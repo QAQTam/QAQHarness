@@ -46,9 +46,9 @@ pub(crate) fn composer_send(
         store.operation_error = Some(format!("发送前保存失败：{error}"));
         store.outbox = None;
         if let Some(pending) = store.pending_send.take() {
-            store
-                .composer
-                .update(cx, |composer, cx| composer.set_value(pending.text.as_str(), window, cx));
+            store.composer.update(cx, |composer, cx| {
+                composer.set_value(pending.text.as_str(), window, cx)
+            });
             store.images = pending.images;
             store.attachments = pending.attachments;
         }
@@ -128,7 +128,9 @@ mod tests {
             ord: 1,
             turn_id: None,
             kind: BlockKind::User,
-            content: ContentRef::Inline { text: text.to_string() },
+            content: ContentRef::Inline {
+                text: text.to_string(),
+            },
             tool_call_id: None,
             created_at_ms: 0,
             actor: Some(BlockActor::User),
@@ -145,12 +147,19 @@ mod tests {
 
     fn frame(seq: u64, event: SessionEvent) -> SessionEventFrame {
         SessionEventFrame {
-            meta: FrameMeta { seq, server_ts_ms: 1, delivery: DeliveryClass::Reliable },
+            meta: FrameMeta {
+                seq,
+                server_ts_ms: 1,
+                delivery: DeliveryClass::Reliable,
+            },
             event,
         }
     }
 
-    fn with_store(run: impl FnOnce(&mut SessionStore, &mut gpui_kit::Window, &mut gpui_kit::Context<SessionStore>) + 'static) {
+    fn with_store(
+        run: impl FnOnce(&mut SessionStore, &mut gpui_kit::Window, &mut gpui_kit::Context<SessionStore>)
+        + 'static,
+    ) {
         crate::persist_writer::isolated_test_run(|| {
             let passed = Arc::new(AtomicBool::new(false));
             let passed_flag = passed.clone();
@@ -178,7 +187,9 @@ mod tests {
                     let _keep_channel_open = rx;
                     let window = open_task.await.expect("headless open_window");
                     cx.update_window(window.into(), |root_view, window, cx| {
-                        let store = root_view.downcast::<SessionStore>().expect("root is SessionStore");
+                        let store = root_view
+                            .downcast::<SessionStore>()
+                            .expect("root is SessionStore");
                         store.update(cx, |store, cx| {
                             store.stream = StreamState::Open;
                             store.snapshot_pending = false;
@@ -190,7 +201,10 @@ mod tests {
                 })
                 .detach();
             });
-            assert!(passed.load(Ordering::SeqCst), "headless store scenario must run");
+            assert!(
+                passed.load(Ordering::SeqCst),
+                "headless store scenario must run"
+            );
         });
     }
 
@@ -198,11 +212,15 @@ mod tests {
     #[test]
     fn send_clears_composer_same_frame_and_shows_optimistic_bubble() {
         with_store(|store, window, cx| {
-            store
-                .composer
-                .update(cx, |composer, cx| composer.set_value("检查一下", window, cx));
+            store.composer.update(cx, |composer, cx| {
+                composer.set_value("检查一下", window, cx)
+            });
             assert_eq!(store.composer_send(window, cx), None);
-            assert_eq!(store.composer.read(cx).value(), "", "发送同帧输入框必须清空");
+            assert_eq!(
+                store.composer.read(cx).value(),
+                "",
+                "发送同帧输入框必须清空"
+            );
             let pending = store.pending_send.clone().expect("pending send recorded");
             assert_eq!(pending.text, "检查一下");
             assert_eq!(
@@ -227,9 +245,9 @@ mod tests {
     #[test]
     fn authoritative_user_block_clears_optimistic_bubble() {
         with_store(|store, window, cx| {
-            store
-                .composer
-                .update(cx, |composer, cx| composer.set_value("检查一下", window, cx));
+            store.composer.update(cx, |composer, cx| {
+                composer.set_value("检查一下", window, cx)
+            });
             assert_eq!(store.composer_send(window, cx), None);
             if let Some(outbox) = &mut store.outbox {
                 outbox.state = DeliveryState::Accepted;
@@ -246,7 +264,10 @@ mod tests {
                 cx,
             );
             assert!(applied);
-            assert!(store.pending_send.is_none(), "权威用户块到达必须结清 pending_send");
+            assert!(
+                store.pending_send.is_none(),
+                "权威用户块到达必须结清 pending_send"
+            );
             assert_eq!(
                 store.outbox.as_ref().map(|outbox| outbox.state),
                 Some(DeliveryState::Succeeded)
@@ -268,12 +289,17 @@ mod tests {
     #[test]
     fn rejected_command_restores_draft_and_drops_optimistic_bubble() {
         with_store(|store, window, cx| {
-            store.attachments.push(ContentRef::Inline { text: "附件".into() });
-            store
-                .composer
-                .update(cx, |composer, cx| composer.set_value("检查一下", window, cx));
+            store.attachments.push(ContentRef::Inline {
+                text: "附件".into(),
+            });
+            store.composer.update(cx, |composer, cx| {
+                composer.set_value("检查一下", window, cx)
+            });
             assert_eq!(store.composer_send(window, cx), None);
-            assert!(store.attachments.is_empty(), "发送时附件已移交 pending_send");
+            assert!(
+                store.attachments.is_empty(),
+                "发送时附件已移交 pending_send"
+            );
             if let Some(outbox) = &mut store.outbox {
                 outbox.state = DeliveryState::Rejected;
                 outbox.detail = "PermissionDenied: 被拒绝".into();
@@ -281,7 +307,11 @@ mod tests {
             store.restore_outbox(window, cx);
             assert!(store.outbox.is_none());
             assert!(store.pending_send.is_none());
-            assert_eq!(store.composer.read(cx).value(), "检查一下", "被拒后必须恢复草稿文本");
+            assert_eq!(
+                store.composer.read(cx).value(),
+                "检查一下",
+                "被拒后必须恢复草稿文本"
+            );
             assert_eq!(store.attachments.len(), 1, "被拒后必须恢复附件");
             let projection = build_timeline_items(store, false);
             assert!(

@@ -30,10 +30,22 @@ pub fn is_markdown_path(path: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FsOp {
-    List { path: String },
-    Stat { path: String },
-    Read { path: String, offset: u64, expected_gen: u64, preview_only: bool },
-    Write { path: String, expected_gen: u64 },
+    List {
+        path: String,
+    },
+    Stat {
+        path: String,
+    },
+    Read {
+        path: String,
+        offset: u64,
+        expected_gen: u64,
+        preview_only: bool,
+    },
+    Write {
+        path: String,
+        expected_gen: u64,
+    },
 }
 
 /// 当前打开的文本/预览文件状态。
@@ -111,11 +123,7 @@ pub fn normalize_rel_path(raw: &str) -> String {
     while s.ends_with('/') {
         s.pop();
     }
-    if s == "." {
-        String::new()
-    } else {
-        s
-    }
+    if s == "." { String::new() } else { s }
 }
 
 /// 默认折叠/灰显的高噪目录名（不硬隐藏，受 `show_ignored` 控制）。
@@ -287,10 +295,7 @@ impl WorkspaceFsState {
                 path: path.clone(),
                 offset,
                 expected_gen,
-                preview_only: self
-                    .open_file
-                    .as_ref()
-                    .is_some_and(|f| f.untracked_preview),
+                preview_only: self.open_file.as_ref().is_some_and(|f| f.untracked_preview),
             },
         );
         let _ = tx.unbounded_send(BridgeRequest::Fs {
@@ -344,11 +349,7 @@ impl WorkspaceFsState {
     }
 
     /// 处理一条 `BridgeMsg::Fs` 回执。返回 `true` 表示本状态确实消费了该 `request_id`。
-    pub fn apply_response(
-        &mut self,
-        request_id: u64,
-        result: Result<FsResponse, String>,
-    ) -> bool {
+    pub fn apply_response(&mut self, request_id: u64, result: Result<FsResponse, String>) -> bool {
         let Some(op) = self.inflight.remove(&request_id) else {
             return false;
         };
@@ -401,9 +402,8 @@ impl WorkspaceFsState {
                         bytes,
                     }) => {
                         if got_offset != offset {
-                            file.error = Some(format!(
-                                "读取偏移失配：期望 {offset}，收到 {got_offset}"
-                            ));
+                            file.error =
+                                Some(format!("读取偏移失配：期望 {offset}，收到 {got_offset}"));
                             return true;
                         }
                         if bytes.contains(&0) {

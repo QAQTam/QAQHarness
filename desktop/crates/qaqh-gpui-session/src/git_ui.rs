@@ -68,7 +68,6 @@ pub fn render(
     }
 
     let summary_bar = render_summary_bar(store, t, cx);
-    let github_panel = crate::github::panel::render(store, t, cx);
     let main_body = if card_width >= 480.0 {
         let rail = render_file_rail(store, t, cx);
         let detail = render_detail_pane(store, wrap, t, cx);
@@ -102,7 +101,6 @@ pub fn render(
         .flex()
         .flex_col()
         .child(summary_bar)
-        .children(github_panel)
         .child(main_body)
         .child(commit_bar)
 }
@@ -129,17 +127,17 @@ fn ensure_commit_input(
     entity
 }
 
-fn render_summary_bar(
-    store: &SessionStore,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
+fn render_summary_bar(store: &SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
     let status = store.git_state.status.as_ref();
     let loading = store.git_state.status_loading;
     let err = store.git_state.status_error.clone();
-    let branch_label = status
-        .map(branch_display)
-        .unwrap_or_else(|| if loading { "读取中…".into() } else { "未读取".into() });
+    let branch_label = status.map(branch_display).unwrap_or_else(|| {
+        if loading {
+            "读取中…".into()
+        } else {
+            "未读取".into()
+        }
+    });
     let dirty = status.is_some_and(|s| s.dirty);
     let ahead_behind = status.and_then(|s| match (s.ahead, s.behind) {
         (Some(a), Some(b)) if a > 0 || b > 0 => Some(format!("↑{a} ↓{b}")),
@@ -290,7 +288,9 @@ pub fn render_worktree_popover(
         .label(branch_label)
         .tooltip("查看/切换托管工作树")
         .on_click(cx.listener(|store, _, _, cx| {
-            store.git_state.refresh_worktrees(&store.session_id, &store.requests);
+            store
+                .git_state
+                .refresh_worktrees(&store.session_id, &store.requests);
             cx.notify();
         }));
 
@@ -414,8 +414,9 @@ pub(crate) fn render_worktrees_popover_body(
                 .gap_2()
                 .when(is_current, |el| el.bg(t.accent_soft))
                 .when(clickable, |el| {
-                    el.cursor_pointer().hover(|s| s.bg(t.hover)).on_click(
-                        move |_, _, cx| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .on_click(move |_, _, cx| {
                             if let Some(session_id) = target_sid.clone() {
                                 let _ = weak_click.update(cx, |_, cx| {
                                     cx.emit(SessionNavEvent::OpenSession {
@@ -424,8 +425,7 @@ pub(crate) fn render_worktrees_popover_body(
                                     });
                                 });
                             }
-                        },
-                    )
+                        })
                 })
                 .child(
                     div()
@@ -471,11 +471,7 @@ fn badge_color(letter: &'static str, t: &Palette) -> gpui_kit::Hsla {
     }
 }
 
-fn render_file_rail(
-    store: &SessionStore,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
+fn render_file_rail(store: &SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
     let files: Vec<GitFileStatus> = store
         .git_state
         .status
@@ -520,10 +516,17 @@ fn render_file_rail(
             })
             .on_click(cx.listener(|store, _, _, cx| {
                 store.reset_git_view_caches();
-                store.git_state.load_diff(&store.session_id, None, &store.requests);
+                store
+                    .git_state
+                    .load_diff(&store.session_id, None, &store.requests);
                 cx.notify();
             }))
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("全部改动"))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("全部改动"),
+            )
             .child(
                 div()
                     .font_family(qaqh_gpui_kit::fonts::mono_font_family())
@@ -540,7 +543,12 @@ fn render_file_rail(
         let untracked = is_untracked(file);
         let path_for_click = file.path.clone();
         let full_tip = file.path.clone();
-        let short_name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+        let short_name = file
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&file.path)
+            .to_owned();
         list = list.child(
             div()
                 .id(SharedString::from(format!("git-file-row-{idx}")))
@@ -658,11 +666,7 @@ fn render_file_rail(
         .child(list)
 }
 
-fn render_file_strip(
-    store: &SessionStore,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
+fn render_file_strip(store: &SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
     let files: Vec<GitFileStatus> = store
         .git_state
         .status
@@ -693,7 +697,9 @@ fn render_file_strip(
                 .when(!all_active, |el| el.bg(t.card).text_color(t.dim))
                 .on_click(cx.listener(|store, _, _, cx| {
                     store.reset_git_view_caches();
-                    store.git_state.load_diff(&store.session_id, None, &store.requests);
+                    store
+                        .git_state
+                        .load_diff(&store.session_id, None, &store.requests);
                     cx.notify();
                 }))
                 .child(SharedString::from(format!("全部 ({})", files.len()))),
@@ -705,7 +711,12 @@ fn render_file_strip(
         let active = selected_path == Some(file.path.as_str());
         let untracked = is_untracked(file);
         let path_for_click = file.path.clone();
-        let short_name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+        let short_name = file
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&file.path)
+            .to_owned();
         strip = strip.child(
             div()
                 .id(SharedString::from(format!("git-strip-file-{idx}")))
@@ -799,7 +810,9 @@ fn render_detail_pane(
             Some(GitDiffContent::AwaitingBlob { len, .. }) => div()
                 .text_xs()
                 .text_color(t.dim)
-                .child(SharedString::from(format!("正在拉取大差异对象（{len} B）…")))
+                .child(SharedString::from(format!(
+                    "正在拉取大差异对象（{len} B）…"
+                )))
                 .into_any_element(),
             Some(GitDiffContent::Error(err)) => div()
                 .text_xs()
@@ -845,12 +858,17 @@ fn render_detail_pane(
                         .into_any_element()
                 } else {
                     let diff_gen = store.git_state.diff_gen();
-                    let cache_valid = store.overview.diff_highlight_cache.as_ref().is_some_and(|c| {
-                        c.diff_gen == diff_gen
-                            && c.palette_key == palette_key
-                            && c.syntax_on == syntax_on
-                            && c.expanded == expanded
-                    });
+                    let cache_valid =
+                        store
+                            .overview
+                            .diff_highlight_cache
+                            .as_ref()
+                            .is_some_and(|c| {
+                                c.diff_gen == diff_gen
+                                    && c.palette_key == palette_key
+                                    && c.syntax_on == syntax_on
+                                    && c.expanded == expanded
+                            });
                     if !cache_valid {
                         store.overview.diff_highlight_cache = Some(DiffHighlightCache {
                             diff_gen,
@@ -908,11 +926,16 @@ fn render_detail_pane(
                                 .as_mut()
                                 .expect("cache initialized");
                             let entry = cache.patches.entry(idx).or_insert_with(|| {
-                                (row_limit, Arc::new(highlight_patch_rows(patch, row_limit, t)))
+                                (
+                                    row_limit,
+                                    Arc::new(highlight_patch_rows(patch, row_limit, t)),
+                                )
                             });
                             if entry.0 < row_limit {
-                                *entry =
-                                    (row_limit, Arc::new(highlight_patch_rows(patch, row_limit, t)));
+                                *entry = (
+                                    row_limit,
+                                    Arc::new(highlight_patch_rows(patch, row_limit, t)),
+                                );
                             }
                             Some(Arc::clone(&entry.1))
                         } else {
@@ -1287,7 +1310,11 @@ fn render_commit_bar(
             .border_color(t.border_subtle)
             .px_2()
             .py_1()
-            .child(Textarea::new(commit_input).appearance(false).bordered(false)),
+            .child(
+                Textarea::new(commit_input)
+                    .appearance(false)
+                    .bordered(false),
+            ),
     );
 
     bar.child(
@@ -1330,18 +1357,28 @@ fn render_commit_bar(
                     .rounded(px(RADIUS_CONTROL))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .bg(if can_submit { t.accent } else { soft(t.faint, 0.25) })
+                    .bg(if can_submit {
+                        t.accent
+                    } else {
+                        soft(t.faint, 0.25)
+                    })
                     .text_color(if can_submit { t.on_accent } else { t.faint })
                     .when(can_submit, |el| {
                         el.cursor_pointer()
                             .hover(|s| s.bg(t.accent_hover))
                             .on_click(cx.listener(move |store, _, _, cx| {
                                 let msg = input_for_submit.read(cx).value().to_string();
-                                store.git_state.commit(&store.session_id, msg, &store.requests);
+                                store
+                                    .git_state
+                                    .commit(&store.session_id, msg, &store.requests);
                                 cx.notify();
                             }))
                     })
-                    .child(if pending { "提交中…" } else { "全部提交" }),
+                    .child(if pending {
+                        "提交中…"
+                    } else {
+                        "全部提交"
+                    }),
             ),
     )
 }

@@ -93,7 +93,7 @@ async fn run_command(
         .stderr(Stdio::piped());
 
     let payload = envelope.to_hook_json().to_string();
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.kill_on_drop(true).spawn() {
         Ok(child) => child,
         Err(error) => return RunnerOutcome::SpawnFailed(format!("spawn `{command}`: {error}")),
     };
@@ -105,13 +105,27 @@ async fn run_command(
         log::warn!("[hooks] {} stdin write: {error}", entry.name);
     }
 
-    let wait = async {
-        let output = child.wait_with_output().await;
-        output
-    };
+    // 有界读取：MAX_OUTPUT_SIZE 是硬预算，超限即丢弃余量并标记超限，
+    // 防止失控 hook 在超时窗口内把内存打爆（原 wait_with_output 无上界）。
+    const READ_BUDGET: usize = MAX_OUTPUT_SIZE + 1;
+    let collected = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        collect_output(child, READ_BUDGET),
+    )
+    .await;
 
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), wait).await {
+    match collected {
+        // 超时：collect_output 持有 child，仅在其 Drop（kill_on_drop）时兜底终止；
+        // future 被 drop 即杀进程并回收。
+        Err(_elapsed) => RunnerOutcome::TimedOut,
+        Ok(Err(error)) => RunnerOutcome::SpawnFailed(format!("wait `{command}`: {error}")),
         Ok(Ok(output)) => {
+            if output.stdout_overflow || output.stderr_overflow {
+                log::warn!(
+                    "[hooks] {} output exceeded {READ_BUDGET} bytes; excess dropped",
+                    entry.name
+                );
+            }
             let stdout = clip_output(&String::from_utf8_lossy(&output.stdout));
             let stderr = String::from_utf8_lossy(&output.stderr);
             RunnerOutcome::Completed {
@@ -123,9 +137,68 @@ async fn run_command(
                     .map(|line| line.chars().take(200).collect()),
             }
         }
-        Ok(Err(error)) => RunnerOutcome::SpawnFailed(format!("wait `{command}`: {error}")),
-        Err(_) => RunnerOutcome::TimedOut,
     }
+}
+
+/// 有界收集：`budget` 字节处截断；截断后保持读取但丢弃字节直到进程退出，
+/// 避免截断端 close 管道令子进程 EPIPE 提前死掉、退出码失真。
+/// Future 被 drop（超时）时 kill_on_drop 终止子进程并回收。
+struct CollectedOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stdout_overflow: bool,
+    stderr: Vec<u8>,
+    stderr_overflow: bool,
+}
+
+async fn collect_output(
+    mut child: tokio::process::Child,
+    budget: usize,
+) -> std::io::Result<CollectedOutput> {
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+
+    let (status_result, (stdout, stdout_overflow), (stderr, stderr_overflow)) = tokio::join!(
+        child.wait(),
+        read_bounded(stdout.as_mut(), budget),
+        read_bounded(stderr.as_mut(), budget)
+    );
+    Ok(CollectedOutput {
+        status: status_result?,
+        stdout,
+        stdout_overflow,
+        stderr,
+        stderr_overflow,
+    })
+}
+
+/// 有界读取单一管道流：`budget` 字节处截断收集，余量继续读但丢弃。
+async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+    stream: Option<&mut R>,
+    budget: usize,
+) -> (Vec<u8>, bool) {
+    use tokio::io::AsyncReadExt;
+
+    let mut collected = Vec::with_capacity(budget.min(64 * 1024));
+    let mut overflow = false;
+    let Some(stream) = stream else {
+        return (collected, overflow);
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if collected.len() < budget {
+                    let take = (budget - collected.len()).min(n);
+                    collected.extend_from_slice(&chunk[..take]);
+                } else {
+                    overflow = true;
+                }
+            }
+        }
+    }
+    (collected, overflow)
 }
 
 async fn run_http(
@@ -134,13 +207,15 @@ async fn run_http(
     timeout_secs: u64,
 ) -> RunnerOutcome {
     let url = entry.handler.url.clone().unwrap_or_default();
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-    {
-        Ok(client) => client,
-        Err(error) => return RunnerOutcome::SpawnFailed(format!("http client: {error}")),
-    };
+    // 进程级复用：连接池与 TLS 握手只付一次；per-call Client 每次 HTTP hook
+    // 都重建连接器（审计 2.4）。池本身有 idle 连接回收，无泄漏面。
+    static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = HTTP.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
     let response = match client
         .post(&url)
         .json(&envelope.to_hook_json())

@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, ExternalPaths, ImageFormat,
     KeyDownEvent, MouseButton, SharedString, Window, div, prelude::*, px,
 };
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Sizable, Size};
 use qaqh_gpui_kit::kit::RADIUS_CONTROL;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;

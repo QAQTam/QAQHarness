@@ -39,7 +39,11 @@ pub fn snapshot(cx: &App, reference: &GitHubRef) -> (Option<GitHubCardData>, boo
     let now = Instant::now();
     match cache.entries.get(&reference.cache_key()) {
         Some(CacheEntry::Loading) => (None, true),
-        Some(CacheEntry::Ready { data, fetched_at, ttl }) => {
+        Some(CacheEntry::Ready {
+            data,
+            fetched_at,
+            ttl,
+        }) => {
             if now.saturating_duration_since(*fetched_at) <= *ttl {
                 (Some(data.clone()), false)
             } else {
@@ -50,45 +54,12 @@ pub fn snapshot(cx: &App, reference: &GitHubRef) -> (Option<GitHubCardData>, boo
     }
 }
 
-/// 判断指定引用是否需要立即发起抓取（跳过加载中、未过期与退避期）。
-pub fn is_due(cx: &App, reference: &GitHubRef) -> bool {
-    let Some(cache) = cx.try_global::<GitHubPreviewCache>() else {
-        return true;
-    };
-    let now = Instant::now();
-    match cache.entries.get(&reference.cache_key()) {
-        Some(CacheEntry::Loading) => false,
-        Some(CacheEntry::Ready { fetched_at, ttl, .. }) => {
-            now.saturating_duration_since(*fetched_at) > *ttl
-        }
-        Some(CacheEntry::Failed { failed_at }) => {
-            now.saturating_duration_since(*failed_at) > FAILURE_COOLDOWN
-        }
-        None => true,
-    }
-}
-
 /// 鼠标悬停触发懒加载；命中新鲜缓存、加载中或退避期内不重复请求。
-pub fn request_on_hover(
-    reference: GitHubRef,
-    session: WeakEntity<SessionStore>,
-    cx: &mut App,
-) {
-    request_fetch_inner(reference, false, true, session, cx);
+pub fn request_on_hover(reference: GitHubRef, session: WeakEntity<SessionStore>, cx: &mut App) {
+    request_fetch(reference, false, true, session, cx);
 }
 
-/// 发起抓取（不在当前调用栈同步 `session.update`，可安全在 `SessionStore` 更新或渲染期调用）。
-/// `force = true` 时忽略 TTL 与退避冷却，仅跳过已在加载中的同一条目。
-pub fn request_fetch(
-    reference: GitHubRef,
-    force: bool,
-    session: WeakEntity<SessionStore>,
-    cx: &mut App,
-) -> bool {
-    request_fetch_inner(reference, force, false, session, cx)
-}
-
-fn request_fetch_inner(
+fn request_fetch(
     reference: GitHubRef,
     force: bool,
     notify_now: bool,
@@ -101,9 +72,9 @@ fn request_fetch_inner(
         let cache = cx.default_global::<GitHubPreviewCache>();
         match cache.entries.get(&key) {
             Some(CacheEntry::Loading) => false,
-            Some(CacheEntry::Ready { fetched_at, ttl, .. }) => {
-                force || now.saturating_duration_since(*fetched_at) > *ttl
-            }
+            Some(CacheEntry::Ready {
+                fetched_at, ttl, ..
+            }) => force || now.saturating_duration_since(*fetched_at) > *ttl,
             Some(CacheEntry::Failed { failed_at }) => {
                 force || now.saturating_duration_since(*failed_at) > FAILURE_COOLDOWN
             }
@@ -197,7 +168,7 @@ mod tests {
                         let gh_ref = parse_url("https://github.com/openai/codex/pull/1")
                             .expect("valid github url");
                         store.update(cx, |_, cx| {
-                            let started = request_fetch(gh_ref, true, cx.weak_entity(), cx);
+                            let started = request_fetch(gh_ref, true, false, cx.weak_entity(), cx);
                             assert!(started);
                         });
                         flag.store(true, Ordering::SeqCst);

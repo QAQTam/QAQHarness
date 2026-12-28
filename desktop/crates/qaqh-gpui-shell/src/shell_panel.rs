@@ -9,10 +9,10 @@
 //! 应答自动回写、鼠标选区复制、滚轮回滚与 Windows 中文 IME 组合输入;数据面直走
 //! `RingingV3` `ShellPty` 流,零转换层。
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, px};
-use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
-use gpui_kit::assets::IconName;
 use qaqh_gpui_kit::icons::{render_app_icon, shell_kind_icon};
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, button, shadow_card,
@@ -95,7 +95,10 @@ fn ensure_tab<'a>(
             },
         );
     }
-    daemon.shell_tabs.get_mut(shell_id).expect("tab just inserted")
+    daemon
+        .shell_tabs
+        .get_mut(shell_id)
+        .expect("tab just inserted")
 }
 
 /// 提取终端程序简名(如 `C:\...\pwsh.exe` → `pwsh`)。
@@ -149,7 +152,11 @@ fn status_color(status: &ShellUiStatus, t: &Palette) -> Hsla {
 
 /// `shell.list` 权威全量。已消失的 shell:标签与终态屏面保留,由 ShellStatus
 /// 收尾;尚未建页签态的 shell 补齐初始态并按需自动选中末项。
-pub fn sync_shells(daemon: &mut DaemonStore, shells: Vec<ShellView>, cx: &mut Context<DaemonStore>) {
+pub fn sync_shells(
+    daemon: &mut DaemonStore,
+    shells: Vec<ShellView>,
+    cx: &mut Context<DaemonStore>,
+) {
     daemon.shells = shells.clone();
     for info in &shells {
         ensure_tab(daemon, &info.shell_id, Some((info.cols, info.rows)), cx);
@@ -180,7 +187,10 @@ pub fn opened(
         .clone();
     daemon.shell_active = Some(info.shell_id);
     daemon.shell_dock_open = true;
-    if let Some(kind) = SHELL_KINDS.iter().find(|kind| info.shell.starts_with(**kind)) {
+    if let Some(kind) = SHELL_KINDS
+        .iter()
+        .find(|kind| info.shell.starts_with(**kind))
+    {
         daemon.shell_last_kind = kind;
     }
     view.read(cx).focus_handle().focus(window, cx);
@@ -250,7 +260,10 @@ pub fn on_error(
 ) {
     daemon.shell_opening = None;
     daemon.shell_error = Some(error.clone());
-    window.push_notification(gpui_kit::component::notification::Notification::error(error), cx);
+    window.push_notification(
+        gpui_kit::component::notification::Notification::error(error),
+        cx,
+    );
     cx.notify();
 }
 
@@ -295,7 +308,8 @@ fn initial_shell_size(daemon: &DaemonStore, window: &mut Window, cx: &App) -> (u
     } else {
         0.0
     };
-    let est_w = (f32::from(window.viewport_size().width) - sidebar_w - SHELL_DOCK_CHROME_W).max(120.0);
+    let est_w =
+        (f32::from(window.viewport_size().width) - sidebar_w - SHELL_DOCK_CHROME_W).max(120.0);
     let est_h = (SHELL_DOCK_HEIGHT - SHELL_DOCK_CHROME_H).max(48.0);
     let (cols, rows) = compute_terminal_grid(est_w, est_h, cell_w, font_size);
     (cols as u16, rows as u16)
@@ -335,9 +349,11 @@ pub fn open(
 
 /// 显式关标签 = 真收进程:先退订阅(桥 ShellClose 内先 drop 流)再服务面 kill。
 pub fn close_tab(daemon: &mut DaemonStore, shell_id: String, cx: &mut Context<DaemonStore>) {
-    let _ = daemon.requests.unbounded_send(BridgeRequest::Shell(ShellRequest::Close {
-        shell_id: shell_id.clone(),
-    }));
+    let _ = daemon
+        .requests
+        .unbounded_send(BridgeRequest::Shell(ShellRequest::Close {
+            shell_id: shell_id.clone(),
+        }));
     removed(daemon, &shell_id, cx);
 }
 
@@ -351,12 +367,10 @@ pub fn clear_screen(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
         if let Some(view) = view {
             view.update(cx, |view, cx| view.reset(cx));
         }
-        let _ = daemon
-            .requests
-            .unbounded_send(BridgeRequest::ShellAttach {
-                shell_id: id,
-                from_offset: 0,
-            });
+        let _ = daemon.requests.unbounded_send(BridgeRequest::ShellAttach {
+            shell_id: id,
+            from_offset: 0,
+        });
     }
     cx.notify();
 }
@@ -367,7 +381,9 @@ pub fn toggle(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Da
     if daemon.shell_dock_open {
         let _ = daemon
             .requests
-            .unbounded_send(BridgeRequest::Shell(ShellRequest::List { session_id: None }));
+            .unbounded_send(BridgeRequest::Shell(ShellRequest::List {
+                session_id: None,
+            }));
         if let Some(view) = daemon
             .shell_active
             .as_ref()
@@ -383,7 +399,11 @@ pub fn toggle(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Da
 // ── 渲染 ─────────────────────────────────────────────────────────────────
 
 /// 终端坞:标签条 + 原生虚拟终端屏 + 状态行。物理弹簧平滑开合,关闭归零后卸载(不断流)。
-pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<DaemonStore>) -> Option<Div> {
+pub fn dock(
+    daemon: &mut DaemonStore,
+    window: &mut Window,
+    cx: &mut Context<DaemonStore>,
+) -> Option<Div> {
     let full_height = SHELL_DOCK_HEIGHT;
     let target_height = if daemon.shell_dock_open {
         full_height
@@ -405,13 +425,14 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
 
     // 标签条:弹簧滑块跟位;终端画面本身不淡入(PTY 逐帧淡化会拖进重绘)。
     let shell_slots = daemon.desk_motion.shell.clone();
-    let active_index = daemon.shells.iter().position(|info| {
-        daemon.shell_active.as_deref() == Some(info.shell_id.as_str())
-    });
+    let active_index = daemon
+        .shells
+        .iter()
+        .position(|info| daemon.shell_active.as_deref() == Some(info.shell_id.as_str()));
     let thumb_ready = active_index.is_some_and(|index| shell_slots.local(index).is_some());
-    let thumb = active_index.filter(|_| thumb_ready).and_then(|index| {
-        sample_tab_thumb("shell-tabs", &shell_slots, index, window, cx)
-    });
+    let thumb = active_index
+        .filter(|_| thumb_ready)
+        .and_then(|index| sample_tab_thumb("shell-tabs", &shell_slots, index, window, cx));
     let mut tabs_row = div()
         .relative()
         .flex()
@@ -524,9 +545,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
                 .text_color(t.dim)
                 .hover(|style| style.text_color(t.text).bg(t.btn_hover))
                 .on_click(cx.listener(move |daemon, _, window, cx| open(daemon, kind, window, cx)))
-                .children(
-                    shell_kind_icon(kind).map(|icon| render_app_icon(icon, 12.0, t.dim)),
-                )
+                .children(shell_kind_icon(kind).map(|icon| render_app_icon(icon, 12.0, t.dim)))
                 .child(SharedString::from(format!("+ {kind}"))),
         );
     }

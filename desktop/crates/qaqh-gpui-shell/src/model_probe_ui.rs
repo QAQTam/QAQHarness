@@ -70,11 +70,12 @@ pub fn open(
         selected: BTreeSet::new(),
         filter,
     });
-    let _ = daemon
-        .requests
-        .unbounded_send(BridgeRequest::Config(ConfigRequest::ProbeProviderModels {
-            provider_id,
-        }));
+    let _ =
+        daemon
+            .requests
+            .unbounded_send(BridgeRequest::Config(ConfigRequest::ProbeProviderModels {
+                provider_id,
+            }));
 }
 
 fn retry(daemon: &mut DaemonStore) {
@@ -84,11 +85,12 @@ fn retry(daemon: &mut DaemonStore) {
     state.loading = true;
     state.error = None;
     let provider_id = state.provider_id.clone();
-    let _ = daemon
-        .requests
-        .unbounded_send(BridgeRequest::Config(ConfigRequest::ProbeProviderModels {
-            provider_id,
-        }));
+    let _ =
+        daemon
+            .requests
+            .unbounded_send(BridgeRequest::Config(ConfigRequest::ProbeProviderModels {
+                provider_id,
+            }));
 }
 
 fn probed_to_model_payload(view: &ProbedModelView) -> serde_json::Value {
@@ -135,11 +137,7 @@ fn token_label(tokens: u32) -> String {
     }
 }
 
-pub fn render(
-    daemon: &DaemonStore,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> Div {
+pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Div {
     let Some(state) = daemon.model_probe.as_ref() else {
         return div();
     };
@@ -239,23 +237,17 @@ pub fn render(
                     .text_color(t.bad)
                     .child(SharedString::from(error.clone())),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(button(
-                        cx,
-                        BtnKind::Soft,
-                        "model-probe-retry-btn",
-                        "重试",
-                        t,
-                        cx.listener(|daemon, _, _, cx| {
-                            retry(daemon);
-                            cx.notify();
-                        }),
-                    )),
-            );
+            .child(div().flex().justify_end().gap_2().child(button(
+                cx,
+                BtnKind::Soft,
+                "model-probe-retry-btn",
+                "重试",
+                t,
+                cx.listener(|daemon, _, _, cx| {
+                    retry(daemon);
+                    cx.notify();
+                }),
+            )));
         return card_padded(t).child(body);
     }
 
@@ -338,18 +330,13 @@ pub fn render(
         .rounded(px(RADIUS_CONTROL));
 
     if visible.is_empty() {
-        list = list.child(
-            div()
-                .px_4()
-                .py_6()
-                .text_xs()
-                .text_color(t.faint)
-                .child(if state.models.is_empty() {
-                    "上游未返回任何可用模型"
-                } else {
-                    "无匹配模型"
-                }),
-        );
+        list = list.child(div().px_4().py_6().text_xs().text_color(t.faint).child(
+            if state.models.is_empty() {
+                "上游未返回任何可用模型"
+            } else {
+                "无匹配模型"
+            },
+        ));
     } else {
         for (idx, model) in visible.iter().enumerate() {
             let checked = state.selected.contains(&model.id);
@@ -523,8 +510,8 @@ pub fn render(
                             .as_deref()
                             .map(|c| c.revision)
                             .unwrap_or(st.revision);
-                        let raw = serde_json::to_string(&payloads)
-                            .expect("Vec<Value> 序列化不可能失败");
+                        let raw =
+                            serde_json::to_string(&payloads).expect("Vec<Value> 序列化不可能失败");
                         let _ = daemon.requests.unbounded_send(BridgeRequest::Config(
                             ConfigRequest::UpsertProviderModelsBatch {
                                 provider_id,

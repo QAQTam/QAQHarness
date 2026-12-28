@@ -3,20 +3,19 @@
 //! - 右侧弹簧 Inspector(任务进度条 + 团队协作板合一);
 //! - 居中悬浮模态设置工作台(分段滑块 + 风格/动效切换) + 新建会话面板。
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, FontWeight, Radians,
     SharedString, Window, div, px,
 };
-use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
-use gpui_kit::assets::IconName;
 use qaqh_config_schema::profile::ConfigPatch;
-use qaqh_protocol::ConfigRequest;
 use qaqh_gpui_kit::kit::{
-    BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, pill, segmented_item, segmented_strip,
-    soft, stage_surface,
+    BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, pill, segmented_item, segmented_strip, soft,
+    stage_surface,
 };
 use qaqh_gpui_kit::motion::{spring_f32, spring_panel_policy};
 use qaqh_gpui_kit::primitives::{
@@ -26,6 +25,7 @@ use qaqh_gpui_kit::settings::{self, Density, MotionLevel, TerminalScheme};
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette, ThemeMode};
 use qaqh_gpui_session::store::{SessionRow, SettingsEditor};
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState};
+use qaqh_protocol::ConfigRequest;
 
 use crate::daemon::DaemonStore;
 
@@ -140,7 +140,9 @@ pub(crate) fn sidebar_row(
             .flex_shrink_0()
             .flex()
             .items_center()
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
             .child(
                 Icon::new(IconName::GitFork)
                     .with_size(Size::XSmall)
@@ -254,7 +256,11 @@ pub(crate) fn inspector_dock(
                 .justify_center()
                 .cursor_pointer()
                 .hover(|style| style.bg(t.hover))
-                .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.dim))
+                .child(
+                    Icon::new(IconName::X)
+                        .with_size(Size::XSmall)
+                        .text_color(t.dim),
+                )
                 .on_click(cx.listener(|daemon, _, _, cx| {
                     daemon.inspector_open = false;
                     cx.notify();
@@ -327,7 +333,11 @@ pub(crate) fn inspector_dock(
     let body = list.into_any_element();
 
     let full_width = 300.0_f32;
-    let target_width = if daemon.inspector_open { full_width } else { 0.0 };
+    let target_width = if daemon.inspector_open {
+        full_width
+    } else {
+        0.0
+    };
     let width = spring_f32(
         "inspector-dock-width",
         target_width,
@@ -391,13 +401,33 @@ pub(crate) fn settings_page(
 
     let archived_count = daemon.sessions.iter().filter(|row| row.archived).count();
     let nav_items = [
-        (SettingsEditor::Local, IconName::SlidersHorizontal, "本机偏好", None),
+        (
+            SettingsEditor::Local,
+            IconName::SlidersHorizontal,
+            "本机偏好",
+            None,
+        ),
         (SettingsEditor::Config, IconName::Shield, "全局策略", None),
         (SettingsEditor::Catalog, IconName::Cpu, "服务商与模型", None),
-        (SettingsEditor::Accounts, IconName::CircleUser, "账号与额度", None),
+        (
+            SettingsEditor::Accounts,
+            IconName::CircleUser,
+            "账号与额度",
+            None,
+        ),
         (SettingsEditor::Acp, IconName::Wrench, "外部 ACP", None),
-        (SettingsEditor::Session, IconName::MessageSquare, "当前会话", None),
-        (SettingsEditor::Workspaces, IconName::FolderKanban, "工作区", None),
+        (
+            SettingsEditor::Session,
+            IconName::MessageSquare,
+            "当前会话",
+            None,
+        ),
+        (
+            SettingsEditor::Workspaces,
+            IconName::FolderKanban,
+            "工作区",
+            None,
+        ),
         (
             SettingsEditor::Archived,
             IconName::Archive,
@@ -507,18 +537,19 @@ pub(crate) fn settings_page(
                 let default_blur = def.background.default_blur_px;
                 let default_scrim = def.background.default_scrim;
 
-                let swatch_row = div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(swatches.into_iter().map(|color| {
-                        div()
-                            .size(px(10.))
-                            .rounded_full()
-                            .bg(color)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                    }));
+                let swatch_row =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(swatches.into_iter().map(|color| {
+                            div()
+                                .size(px(10.))
+                                .rounded_full()
+                                .bg(color)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                        }));
 
                 let badge_text = if !is_builtin {
                     Some("自定义")
@@ -535,7 +566,11 @@ pub(crate) fn settings_page(
                     .rounded(px(RADIUS_CONTROL))
                     .border_1()
                     .border_color(if selected { t.accent } else { t.border_subtle })
-                    .bg(if selected { t.selected } else { t.surface_subtle })
+                    .bg(if selected {
+                        t.selected
+                    } else {
+                        t.surface_subtle
+                    })
                     .hover(|s| s.bg(t.card_hover))
                     .cursor_pointer()
                     .flex()
@@ -710,8 +745,7 @@ pub(crate) fn settings_page(
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
                         content.appearance.background_scrim =
-                            ((content.appearance.background_scrim - 0.04) * 100.0).round()
-                                / 100.0;
+                            ((content.appearance.background_scrim - 0.04) * 100.0).round() / 100.0;
                     });
                 }),
             ))
@@ -730,30 +764,26 @@ pub(crate) fn settings_page(
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
                         content.appearance.background_scrim =
-                            ((content.appearance.background_scrim + 0.04) * 100.0).round()
-                                / 100.0;
+                            ((content.appearance.background_scrim + 0.04) * 100.0).round() / 100.0;
                     });
                 }),
             ));
 
-        let motion_buttons: Vec<AnyElement> = [
-            MotionLevel::Full,
-            MotionLevel::Reduced,
-            MotionLevel::Off,
-        ]
-        .into_iter()
-        .map(|level| {
-            segmented_item(
-                format!("motion-{level:?}"),
-                level.label(),
-                appearance.motion_level == level,
-                &t,
-                cx.listener(move |_, _, _, cx| {
-                    settings::update(cx, |content| content.appearance.motion_level = level);
-                }),
-            )
-        })
-        .collect();
+        let motion_buttons: Vec<AnyElement> =
+            [MotionLevel::Full, MotionLevel::Reduced, MotionLevel::Off]
+                .into_iter()
+                .map(|level| {
+                    segmented_item(
+                        format!("motion-{level:?}"),
+                        level.label(),
+                        appearance.motion_level == level,
+                        &t,
+                        cx.listener(move |_, _, _, cx| {
+                            settings::update(cx, |content| content.appearance.motion_level = level);
+                        }),
+                    )
+                })
+                .collect();
 
         let densities = [Density::Compact, Density::Standard, Density::Comfortable];
         let density_buttons: Vec<AnyElement> = densities
@@ -812,7 +842,11 @@ pub(crate) fn settings_page(
             .flex()
             .items_center()
             .gap_2()
-            .child(div().w(px(200.)).child(Input::new(&daemon.font_field).small()))
+            .child(
+                div()
+                    .w(px(200.))
+                    .child(Input::new(&daemon.font_field).small()),
+            )
             .child(button(
                 cx,
                 BtnKind::Soft,
@@ -941,20 +975,23 @@ pub(crate) fn settings_page(
             })
             .into_any_element();
 
-        let tail_buttons: Vec<AnyElement> = [(4096usize, "4KB"), (16 * 1024, "16KB"), (64 * 1024, "64KB")]
-            .into_iter()
-            .map(|(bytes, label)| {
-                segmented_item(
-                    format!("tail-{label}"),
-                    label,
-                    behavior.output_tail_max == bytes,
-                    &t,
-                    cx.listener(move |_, _, _, cx| {
-                        settings::update(cx, |content| content.behavior.output_tail_max = bytes);
-                    }),
-                )
-            })
-            .collect();
+        let tail_buttons: Vec<AnyElement> =
+            [(4096usize, "4KB"), (16 * 1024, "16KB"), (64 * 1024, "64KB")]
+                .into_iter()
+                .map(|(bytes, label)| {
+                    segmented_item(
+                        format!("tail-{label}"),
+                        label,
+                        behavior.output_tail_max == bytes,
+                        &t,
+                        cx.listener(move |_, _, _, cx| {
+                            settings::update(cx, |content| {
+                                content.behavior.output_tail_max = bytes
+                            });
+                        }),
+                    )
+                })
+                .collect();
 
         // V3 `config.reloadAgents` 是全局动作(全部会话代理配置 + MCP),不再按会话开。
         let reload_control: AnyElement = button(
@@ -1183,7 +1220,11 @@ pub(crate) fn settings_page(
                         .justify_center()
                         .cursor_pointer()
                         .hover(|style| style.bg(t.hover))
-                        .child(Icon::new(IconName::X).with_size(Size::Small).text_color(t.dim))
+                        .child(
+                            Icon::new(IconName::X)
+                                .with_size(Size::Small)
+                                .text_color(t.dim),
+                        )
                         .on_click(cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
                             daemon.settings_open = false;
                             daemon.settings_form = None;
@@ -1227,7 +1268,11 @@ pub(crate) fn settings_page(
                         daemon.last_operation = None;
                         cx.notify();
                     }))
-                    .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.bad)),
+                    .child(
+                        Icon::new(IconName::X)
+                            .with_size(Size::XSmall)
+                            .text_color(t.bad),
+                    ),
             )
     });
 
@@ -1272,31 +1317,27 @@ pub(crate) fn permission_row(
 ) -> Div {
     let control = match &daemon.config {
         Some(config) => {
-            let buttons = [
-                (1u8, "只读"),
-                (2, "工作区沙箱"),
-                (3, "跳过授权"),
-            ]
-            .into_iter()
-            .map(|(level, label)| {
-                segmented_button(
-                    format!("perm-{level}"),
-                    label,
-                    config.permission_level == level,
-                    t,
-                    cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
-                        let res = crate::settings_ui::save(
-                            daemon,
-                            ConfigPatch {
-                                permission_level: Some(u64::from(level)),
-                                ..Default::default()
-                            },
-                        );
-                        crate::settings_ui::report(daemon, res);
-                        cx.notify();
-                    }),
-                )
-            });
+            let buttons = [(1u8, "只读"), (2, "工作区沙箱"), (3, "跳过授权")]
+                .into_iter()
+                .map(|(level, label)| {
+                    segmented_button(
+                        format!("perm-{level}"),
+                        label,
+                        config.permission_level == level,
+                        t,
+                        cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
+                            let res = crate::settings_ui::save(
+                                daemon,
+                                ConfigPatch {
+                                    permission_level: Some(u64::from(level)),
+                                    ..Default::default()
+                                },
+                            );
+                            crate::settings_ui::report(daemon, res);
+                            cx.notify();
+                        }),
+                    )
+                });
             div().flex().flex_wrap().gap_1().children(buttons)
         }
         None => div().text_xs().text_color(t.dim).child("读取中…"),

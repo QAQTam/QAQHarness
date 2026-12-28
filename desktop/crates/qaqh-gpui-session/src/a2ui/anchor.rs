@@ -172,8 +172,14 @@ mod tests {
 
     #[test]
     fn parses_standalone_anchor_and_rejects_invalid_forms() {
-        assert_eq!(parse_surface_anchor_line("[[surface:build-summary]]"), Some("build-summary"));
-        assert_eq!(parse_surface_anchor_line("  [[surface: dash_1.v2 ]]  "), Some("dash_1.v2"));
+        assert_eq!(
+            parse_surface_anchor_line("[[surface:build-summary]]"),
+            Some("build-summary")
+        );
+        assert_eq!(
+            parse_surface_anchor_line("  [[surface: dash_1.v2 ]]  "),
+            Some("dash_1.v2")
+        );
         assert_eq!(parse_surface_anchor_line("[[surface:]]"), None);
         assert_eq!(parse_surface_anchor_line("[[surface:bad id]]"), None);
         assert_eq!(parse_surface_anchor_line("inline [[surface:a]] text"), None);
@@ -187,6 +193,8 @@ mod tests {
         assert_eq!(chunks.len(), 3);
         assert!(matches!(&chunks[0], AnchorChunk::Prose(p) if p.contains("前文")));
         assert!(matches!(&chunks[1], AnchorChunk::Surface("card-1")));
-        assert!(matches!(&chunks[2], AnchorChunk::Prose(p) if p.contains("inside-code") && p.contains("后文")));
+        assert!(
+            matches!(&chunks[2], AnchorChunk::Prose(p) if p.contains("inside-code") && p.contains("后文"))
+        );
     }
 }

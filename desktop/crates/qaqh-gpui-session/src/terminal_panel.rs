@@ -34,14 +34,18 @@ use qaqh_protocol::ExecSessionId;
 use qaqh_protocol::{ExecOutcomeView, ExecSessionSnapshot, ExecSessionStateView};
 
 use crate::store::SessionStore;
+pub use crate::terminal_panel_state::{
+    ActiveTerminal, BACKEND_EXEC_PTY_COLS, BACKEND_EXEC_PTY_ROWS, TerminalPanel,
+};
 use crate::terminal_panel_state::{EXEC_FONT_MAX, EXEC_FONT_MIN, PanelMode};
-pub use crate::terminal_panel_state::{ActiveTerminal, BACKEND_EXEC_PTY_COLS, BACKEND_EXEC_PTY_ROWS, TerminalPanel};
 use crate::terminal_view::ColsMode;
 
 /// 终态同步标记:终态权威 output 只 rehydrate 一次,此后屏面静态。
 const FINAL_END: u64 = u64::MAX;
 
-fn backend_cols_for(_session: Option<&ExecSessionSnapshot>) -> usize { BACKEND_EXEC_PTY_COLS }
+fn backend_cols_for(_session: Option<&ExecSessionSnapshot>) -> usize {
+    BACKEND_EXEC_PTY_COLS
+}
 
 fn state_code(state: &ExecSessionStateView) -> u8 {
     match state {
@@ -57,7 +61,10 @@ fn default_pick(store: &SessionStore) -> Option<ExecSessionId> {
         .exec_sessions
         .iter()
         .min_by_key(|session| {
-            (usize::from(session.finished), Reverse(session.started_at_ms))
+            (
+                usize::from(session.finished),
+                Reverse(session.started_at_ms),
+            )
         })
         .map(|session| session.exec_session_id.clone())
 }
@@ -150,13 +157,21 @@ fn copy_text(store: &SessionStore, id: &ExecSessionId, cx: &App) -> String {
     {
         return selected;
     }
-    let Some(session) = store.exec_sessions.iter().find(|session| &session.exec_session_id == id) else {
+    let Some(session) = store
+        .exec_sessions
+        .iter()
+        .find(|session| &session.exec_session_id == id)
+    else {
         return String::new();
     };
     if let Some(text) = session.output.as_ref().filter(|_| session.finished) {
         return store.content_text(text);
     }
-    match store.exec_output_tail.iter().find(|(slot, _, _)| slot == id) {
+    match store
+        .exec_output_tail
+        .iter()
+        .find(|(slot, _, _)| slot == id)
+    {
         Some((_, _, text)) => text.clone(),
         None => session.output_preview.clone(),
     }
@@ -209,7 +224,11 @@ pub fn sync(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
         }
         return;
     };
-    let Some(session) = store.exec_sessions.iter().find(|session| session.exec_session_id == id) else {
+    let Some(session) = store
+        .exec_sessions
+        .iter()
+        .find(|session| session.exec_session_id == id)
+    else {
         // 会话消失(裁剪/清除):屏面一并释放,等下一次选中重建。
         store.terminal_panel.active = None;
         store.terminal_panel.synced = None;
@@ -369,7 +388,10 @@ fn sorted_order(store: &SessionStore) -> Vec<usize> {
     let mut order: Vec<usize> = (0..store.exec_sessions.len()).collect();
     order.sort_by_key(|&index| {
         let session = &store.exec_sessions[index];
-        (usize::from(session.finished), Reverse(session.started_at_ms))
+        (
+            usize::from(session.finished),
+            Reverse(session.started_at_ms),
+        )
     });
     order
 }
@@ -527,9 +549,7 @@ fn render_header(
                         .id(SharedString::from(format!("{prefix}-cols-meta")))
                         .text_size(px(10.))
                         .text_color(t.faint)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(meta_tip.clone()).build(window, cx)
-                        })
+                        .tooltip(move |window, cx| Tooltip::new(meta_tip.clone()).build(window, cx))
                         .child(meta_label),
                 ),
         )
@@ -576,7 +596,11 @@ fn render_header(
                         },
                         t.dim,
                         t.text,
-                        if collapsed { "展开会话列表" } else { "折叠会话列表" },
+                        if collapsed {
+                            "展开会话列表"
+                        } else {
+                            "折叠会话列表"
+                        },
                         t,
                         move |_, window, cx| {
                             let _ = list_entity.update(cx, |store, cx| toggle_list(store, cx));
@@ -838,7 +862,9 @@ fn render_body(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .children(selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)))
+        .children(
+            selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)),
+        )
         .child(render_canvas_box(store, prefix, t, cx));
 
     match mode {
@@ -920,9 +946,12 @@ pub fn render_embedded(
         .selected
         .clone()
         .or_else(|| default_pick(store));
-    let selected_session = selected_id
-        .as_ref()
-        .and_then(|id| store.exec_sessions.iter().find(|session| &session.exec_session_id == id));
+    let selected_session = selected_id.as_ref().and_then(|id| {
+        store
+            .exec_sessions
+            .iter()
+            .find(|session| &session.exec_session_id == id)
+    });
     let prefix = "ov-bg";
     let running_count = store
         .exec_sessions
@@ -990,7 +1019,9 @@ pub fn render_embedded(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .children(selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)))
+        .children(
+            selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)),
+        )
         .child(render_canvas_box(store, prefix, t, cx));
 
     div()
@@ -1046,11 +1077,12 @@ pub fn render(
         .iter()
         .filter(|session| !session.finished)
         .count();
-    let selected_session = store
-        .terminal_panel
-        .selected
-        .as_ref()
-        .and_then(|id| store.exec_sessions.iter().find(|session| &session.exec_session_id == id));
+    let selected_session = store.terminal_panel.selected.as_ref().and_then(|id| {
+        store
+            .exec_sessions
+            .iter()
+            .find(|session| &session.exec_session_id == id)
+    });
 
     let entity = cx.entity();
     let card = div()
@@ -1108,11 +1140,12 @@ pub fn render_modal(
         .iter()
         .filter(|item| !item.finished)
         .count();
-    let selected_session = store
-        .terminal_panel
-        .selected
-        .as_ref()
-        .and_then(|id| store.exec_sessions.iter().find(|item| &item.exec_session_id == id));
+    let selected_session = store.terminal_panel.selected.as_ref().and_then(|id| {
+        store
+            .exec_sessions
+            .iter()
+            .find(|item| &item.exec_session_id == id)
+    });
 
     let p = progress.clamp(0.0, 1.0);
     let backdrop_entity = session.clone();

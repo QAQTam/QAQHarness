@@ -10,7 +10,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, px};
 use qaqh_config_schema::hooks::event::MatcherPolicy;
 use qaqh_config_schema::hooks::{FailurePolicy, HookEventName, HookHandler};
-use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, button, card, pill, segmented_item, segmented_strip};
+use qaqh_gpui_kit::kit::{
+    BtnKind, RADIUS_CHIP, button, card, pill, segmented_item, segmented_strip,
+};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{HookEntryView, HookSourceView, HooksOverviewView};
 
@@ -46,7 +48,10 @@ pub fn render(
 
     // 顶部说明 + 刷新
     let refresh_tx = tx.clone();
-    let refresh_ws = wb.selected_workspace.clone().or_else(|| workspace_options.first().cloned());
+    let refresh_ws = wb
+        .selected_workspace
+        .clone()
+        .or_else(|| workspace_options.first().cloned());
     root = root.child(
         card(t)
             .p_3()
@@ -92,9 +97,12 @@ pub fn render(
             .selected_workspace
             .as_deref()
             .or_else(|| workspace_options.first().map(String::as_str));
-        let mut ws_row = div().flex().flex_wrap().items_center().gap_1p5().child(
-            div().text_xs().text_color(t.dim).child("检查工作区："),
-        );
+        let mut ws_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(div().text_xs().text_color(t.dim).child("检查工作区："));
         for (idx, path) in workspace_options.iter().enumerate() {
             let active = current_ws == Some(path.as_str());
             let label = std::path::Path::new(path)
@@ -105,7 +113,11 @@ pub fn render(
             let pick_tx = tx.clone();
             ws_row = ws_row.child(button(
                 cx,
-                if active { BtnKind::Primary } else { BtnKind::Ghost },
+                if active {
+                    BtnKind::Primary
+                } else {
+                    BtnKind::Ghost
+                },
                 format!("hooks-ws-{idx}"),
                 label,
                 t,
@@ -121,22 +133,31 @@ pub fn render(
     // 错误与提示
     if let Some(err) = &wb.error {
         root = root.child(
-            card(t)
-                .p_2p5()
-                .border_color(t.bad)
-                .child(div().text_xs().text_color(t.bad).child(SharedString::from(err.clone()))),
+            card(t).p_2p5().border_color(t.bad).child(
+                div()
+                    .text_xs()
+                    .text_color(t.bad)
+                    .child(SharedString::from(err.clone())),
+            ),
         );
     } else if let Some(notice) = &wb.notice {
         root = root.child(
-            card(t)
-                .p_2p5()
-                .child(div().text_xs().text_color(t.ok).child(SharedString::from(notice.clone()))),
+            card(t).p_2p5().child(
+                div()
+                    .text_xs()
+                    .text_color(t.ok)
+                    .child(SharedString::from(notice.clone())),
+            ),
         );
     }
 
     // KPI 概览条
     let config_count = wb.config.handler_count();
-    let total_discovered = wb.overview.as_ref().map(|o| o.entries.len()).unwrap_or(config_count);
+    let total_discovered = wb
+        .overview
+        .as_ref()
+        .map(|o| o.entries.len())
+        .unwrap_or(config_count);
     let warn_count = wb.overview.as_ref().map(|o| o.warnings.len()).unwrap_or(0);
     let trust_pill = match wb.overview.as_ref().and_then(|o| o.project_trust.as_ref()) {
         None => pill("未选工作区", t.dim, t),
@@ -151,7 +172,11 @@ pub fn render(
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(pill(&format!("config.toml 规则 ×{config_count}"), t.text, t))
+            .child(pill(
+                &format!("config.toml 规则 ×{config_count}"),
+                t.text,
+                t,
+            ))
             .child(pill(&format!("三来源总计 ×{total_discovered}"), t.dim, t))
             .child(pill(
                 &format!("告警 ×{warn_count}"),
@@ -167,13 +192,21 @@ pub fn render(
     }
 
     // 主配置：拦截门（5）
-    root = root.child(section_title("拦截门（5 · 已接线）", "可阻断、改写输入/输出或触发续跑", t));
+    root = root.child(section_title(
+        "拦截门（5 · 已接线）",
+        "可阻断、改写输入/输出或触发续跑",
+        t,
+    ));
     for event in GATE_EVENTS {
         root = root.child(event_card(daemon, *event, window, cx, t));
     }
 
     // 主配置：观察事件（7）
-    root = root.child(section_title("观察事件（7 · 已接线）", "只读触发通知，不改变执行流程", t));
+    root = root.child(section_title(
+        "观察事件（7 · 已接线）",
+        "只读触发通知，不改变执行流程",
+        t,
+    ));
     for event in OBSERVE_WIRED_EVENTS {
         root = root.child(event_card(daemon, *event, window, cx, t));
     }
@@ -181,7 +214,13 @@ pub fn render(
     // 主配置：预留事件（5，默认折叠）
     let reserved_count: usize = RESERVED_EVENTS
         .iter()
-        .map(|e| wb.config.groups_for(*e).iter().map(|g| g.hooks.len()).sum::<usize>())
+        .map(|e| {
+            wb.config
+                .groups_for(*e)
+                .iter()
+                .map(|g| g.hooks.len())
+                .sum::<usize>()
+        })
         .sum();
     root = root.child(
         div()
@@ -209,7 +248,11 @@ pub fn render(
                 cx,
                 BtnKind::Ghost,
                 "hooks-toggle-reserved",
-                if wb.show_reserved { "收起" } else { "展开查看" },
+                if wb.show_reserved {
+                    "收起"
+                } else {
+                    "展开查看"
+                },
                 t,
                 cx.listener(|daemon: &mut DaemonStore, _, _, cx| {
                     daemon.hooks.show_reserved = !daemon.hooks.show_reserved;
@@ -268,7 +311,10 @@ fn overview_section(
                 div()
                     .text_xs()
                     .text_color(t.dim)
-                    .child(SharedString::from(format!("全局 JSON 目录：{}", overview.global_dir))),
+                    .child(SharedString::from(format!(
+                        "全局 JSON 目录：{}",
+                        overview.global_dir
+                    ))),
             )
             .when_some(overview.project_dir.as_ref(), |d, dir| {
                 d.child(
@@ -300,7 +346,10 @@ fn overview_section(
             let status_text = if trust.trusted {
                 format!("已信任当前项目 Hooks（摘要 {}）", short_digest(current))
             } else if trust.recorded_digest.is_some() {
-                format!("项目 Hooks 已变更，需重新审批（新摘要 {}）", short_digest(current))
+                format!(
+                    "项目 Hooks 已变更，需重新审批（新摘要 {}）",
+                    short_digest(current)
+                )
             } else {
                 format!("项目 Hooks 尚未信任（摘要 {}）", short_digest(current))
             };
@@ -320,7 +369,12 @@ fn overview_section(
                 );
             }
         } else {
-            info = info.child(div().text_xs().text_color(t.dim).child("当前工作区未发现项目级 Hooks（.qaqh/hooks/*.json）。"));
+            info = info.child(
+                div()
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child("当前工作区未发现项目级 Hooks（.qaqh/hooks/*.json）。"),
+            );
         }
         trust_row = trust_row.child(info);
 
@@ -337,7 +391,9 @@ fn overview_section(
                         "撤销信任",
                         t,
                         cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
-                            daemon.hooks.set_project_trust(&rtx, ws.clone(), false, dig.clone());
+                            daemon
+                                .hooks
+                                .set_project_trust(&rtx, ws.clone(), false, dig.clone());
                             cx.notify();
                         }),
                     ));
@@ -352,7 +408,9 @@ fn overview_section(
                         "信任当前摘要",
                         t,
                         cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
-                            daemon.hooks.set_project_trust(&atx, ws.clone(), true, dig.clone());
+                            daemon
+                                .hooks
+                                .set_project_trust(&atx, ws.clone(), true, dig.clone());
                             cx.notify();
                         }),
                     ));
@@ -377,10 +435,18 @@ fn overview_section(
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.warn)
-                    .child(SharedString::from(format!("发现告警（{}）", overview.warnings.len()))),
+                    .child(SharedString::from(format!(
+                        "发现告警（{}）",
+                        overview.warnings.len()
+                    ))),
             );
         for w in &overview.warnings {
-            warns = warns.child(div().text_xs().text_color(t.warn).child(SharedString::from(w.clone())));
+            warns = warns.child(
+                div()
+                    .text_xs()
+                    .text_color(t.warn)
+                    .child(SharedString::from(w.clone())),
+            );
         }
         box_ = box_.child(warns);
     }
@@ -398,7 +464,10 @@ fn overview_section(
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.dim)
-                .child(SharedString::from(format!("只读外部条目（{}）", external.len()))),
+                .child(SharedString::from(format!(
+                    "只读外部条目（{}）",
+                    external.len()
+                ))),
         );
         for entry in external {
             let source_badge = match &entry.source {
@@ -419,7 +488,9 @@ fn overview_section(
                     .child(source_badge)
                     .child(pill(&entry.event, t.text, t))
                     .child(pill(&entry.kind, t.dim, t))
-                    .when_some(entry.matcher.as_ref(), |d, m| d.child(pill(&format!("matcher:{m}"), t.dim, t)))
+                    .when_some(entry.matcher.as_ref(), |d, m| {
+                        d.child(pill(&format!("matcher:{m}"), t.dim, t))
+                    })
                     .child(
                         div()
                             .font_family(qaqh_gpui_kit::fonts::mono_font_family())
@@ -427,9 +498,13 @@ fn overview_section(
                             .text_color(t.text)
                             .child(SharedString::from(entry.target.clone())),
                     )
-                    .when(entry.block_on_failure, |d| d.child(pill("失败阻断", t.bad, t)))
+                    .when(entry.block_on_failure, |d| {
+                        d.child(pill("失败阻断", t.bad, t))
+                    })
                     .when(entry.async_run, |d| d.child(pill("异步", t.dim, t)))
-                    .when(entry.env_count > 0, |d| d.child(pill(&format!("env ×{}", entry.env_count), t.dim, t))),
+                    .when(entry.env_count > 0, |d| {
+                        d.child(pill(&format!("env ×{}", entry.env_count), t.dim, t))
+                    }),
             );
         }
         box_ = box_.child(list);
@@ -588,7 +663,9 @@ fn handler_row(
                 .gap_1p5()
                 .child(pill(&handler.kind, t.dim, t))
                 .child(pill(
-                    &matcher.map(|m| format!("matcher:{m}")).unwrap_or_else(|| "全部".to_string()),
+                    &matcher
+                        .map(|m| format!("matcher:{m}"))
+                        .unwrap_or_else(|| "全部".to_string()),
                     t.dim,
                     t,
                 ))
@@ -599,7 +676,9 @@ fn handler_row(
                         .text_color(t.text)
                         .child(SharedString::from(target.to_string())),
                 )
-                .when_some(handler.timeout, |d, s| d.child(pill(&format!("{s}s"), t.dim, t)))
+                .when_some(handler.timeout, |d, s| {
+                    d.child(pill(&format!("{s}s"), t.dim, t))
+                })
                 .when(handler.async_run, |d| d.child(pill("异步", t.dim, t)))
                 .when(handler.on_failure == FailurePolicy::Block, |d| {
                     d.child(pill("失败阻断", t.bad, t))
@@ -628,7 +707,11 @@ fn handler_row(
                 ))
                 .child(button(
                     cx,
-                    if confirming { BtnKind::Danger } else { BtnKind::Ghost },
+                    if confirming {
+                        BtnKind::Danger
+                    } else {
+                        BtnKind::Ghost
+                    },
                     format!("hooks-del-{}-{group_idx}-{handler_idx}", event.key()),
                     if confirming { "确认删除" } else { "删除" },
                     t,
@@ -717,16 +800,13 @@ fn draft_form(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child(if draft.kind == DraftKind::Command {
-                            "命令（command）"
-                        } else {
-                            "URL（http:// 或 https://）"
-                        }),
-                )
+                .child(div().text_xs().text_color(t.dim).child(
+                    if draft.kind == DraftKind::Command {
+                        "命令（command）"
+                    } else {
+                        "URL（http:// 或 https://）"
+                    },
+                ))
                 .child(Input::new(&draft.target).small()),
         );
 
@@ -736,7 +816,12 @@ fn draft_form(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().text_color(t.dim).child("Matcher 正则（可选）"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.dim)
+                        .child("Matcher 正则（可选）"),
+                )
                 .child(Input::new(&draft.matcher).small()),
         );
     } else {
@@ -768,7 +853,12 @@ fn draft_form(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_xs().text_color(t.dim).child("环境变量（可选，K=V; K2=V2）"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.dim)
+                                .child("环境变量（可选，K=V; K2=V2）"),
+                        )
                         .child(Input::new(&draft.env_text).small()),
                 ),
         )
@@ -818,12 +908,22 @@ fn draft_form(
                                     });
                                 }),
                         )
-                        .child(div().text_xs().text_color(t.text).child("失败时阻断（onFailure=block）")),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text)
+                                .child("失败时阻断（onFailure=block）"),
+                        ),
                 ),
         );
 
     if let Some(err) = &draft.form_error {
-        form = form.child(div().text_xs().text_color(t.bad).child(SharedString::from(err.clone())));
+        form = form.child(
+            div()
+                .text_xs()
+                .text_color(t.bad)
+                .child(SharedString::from(err.clone())),
+        );
     }
 
     form.child(

@@ -7,16 +7,14 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, px,
-};
+use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, RADIUS_CONTROL, button, card, pill, soft};
 use qaqh_gpui_kit::motion::{effective_motion, shimmer_label, stagger_enter};
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{
-    SkillCatalogEntry, ToolAvailability, ToolCatalogEntry, ToolIcon, ToolMode,
-    ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
+    SkillCatalogEntry, ToolAvailability, ToolCatalogEntry, ToolIcon, ToolMode, ToolOrigin,
+    ToolRiskLevel, ToolUnavailableReason,
 };
 
 use crate::daemon::DaemonStore;
@@ -363,7 +361,11 @@ pub(crate) fn render_skills(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(Icon::new(IconName::RefreshCw).with_size(Size::XSmall).text_color(t.dim))
+                .child(
+                    Icon::new(IconName::RefreshCw)
+                        .with_size(Size::XSmall)
+                        .text_color(t.dim),
+                )
                 .child(shimmer_label(
                     "tools-scan-shimmer",
                     "正在扫描 daemon Skills 目录…",
@@ -388,7 +390,11 @@ pub(crate) fn render_skills(
 
     if !report.diagnostics.is_empty() {
         let issue_rows = report.diagnostics.iter().map(|issue| {
-            let color = if issue.severity == "error" { t.bad } else { t.warn };
+            let color = if issue.severity == "error" {
+                t.bad
+            } else {
+                t.warn
+            };
             div()
                 .px_3()
                 .py_2()
@@ -404,17 +410,9 @@ pub(crate) fn render_skills(
                         .with_size(Size::XSmall)
                         .text_color(color),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(t.text)
-                        .child(SharedString::from(format!(
-                            "{} · {}",
-                            issue.path, issue.message
-                        ))),
-                )
+                .child(div().flex_1().min_w_0().text_xs().text_color(t.text).child(
+                    SharedString::from(format!("{} · {}", issue.path, issue.message)),
+                ))
         });
         blocks.push(
             div()
@@ -543,17 +541,15 @@ fn skill_group_grid(
                 .min_w_0()
                 .p_3()
                 .rounded(px(RADIUS_CARD))
-                .bg(if selected { soft(t.accent, 0.06) } else { t.card })
+                .bg(if selected {
+                    soft(t.accent, 0.06)
+                } else {
+                    t.card
+                })
                 .border_1()
                 .border_color(if selected { t.accent } else { t.border })
                 .cursor_pointer()
-                .hover(|s| {
-                    s.border_color(if selected {
-                        t.accent
-                    } else {
-                        soft(tint, 0.45)
-                    })
-                })
+                .hover(|s| s.border_color(if selected { t.accent } else { soft(tint, 0.45) }))
                 .on_click(cx.listener(move |daemon, _, _, cx| {
                     if !daemon.expanded_skills.remove(&toggle_path) {
                         daemon.expanded_skills.clear();
@@ -586,7 +582,15 @@ fn skill_group_grid(
                                         .truncate()
                                         .child(SharedString::from(item.name.clone())),
                                 )
-                                .child(pill(origin_label, if item.origin == "bundled" { t.accent } else { t.dim }, t)),
+                                .child(pill(
+                                    origin_label,
+                                    if item.origin == "bundled" {
+                                        t.accent
+                                    } else {
+                                        t.dim
+                                    },
+                                    t,
+                                )),
                         )
                         .when(!item.description.is_empty(), |col| {
                             col.child(

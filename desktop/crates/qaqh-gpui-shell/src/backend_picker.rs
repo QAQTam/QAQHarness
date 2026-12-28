@@ -4,11 +4,11 @@
 //! 「配置外部 ACP…」直接跳转 `SettingsEditor::Acp`。会话列表中的 ACP 会话
 //! 由 `backend_badge` 统一给出具体 Agent 短标签。
 
-use gpui_kit::prelude::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, AnyElement, Context, SharedString, WeakEntity, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_POPOVER, shadow_popover, soft};
 use qaqh_gpui_kit::theme::Palette;
@@ -72,7 +72,11 @@ fn trigger(cx: &gpui_kit::App, label: SharedString, t: &Palette) -> Button {
                 .hover(t.hover)
                 .active(t.selected),
         )
-        .icon(Icon::new(IconName::Cpu).with_size(Size::XSmall).text_color(t.dim))
+        .icon(
+            Icon::new(IconName::Cpu)
+                .with_size(Size::XSmall)
+                .text_color(t.dim),
+        )
         .label(label)
         .tooltip("选择执行引擎")
 }
@@ -114,9 +118,7 @@ fn option_row(
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .child(title),
                 )
-                .children(subtitle.map(|sub| {
-                    div().text_xs().text_color(t.faint).child(sub)
-                })),
+                .children(subtitle.map(|sub| div().text_xs().text_color(t.faint).child(sub))),
         )
         .children(selected.then(|| {
             Icon::new(IconName::Check)
@@ -198,7 +200,8 @@ pub fn render(
                 ));
             }
             for agent in &agents {
-                let ready = agent.enabled && matches!(agent.availability, AcpAvailability::Ready { .. });
+                let ready =
+                    agent.enabled && matches!(agent.availability, AcpAvailability::Ready { .. });
                 let is_selected = matches!(
                     &selected,
                     MemberBackend::Acp { agent_id } if agent_id == &agent.id
@@ -223,9 +226,7 @@ pub fn render(
                         }
                         let agent_id = agent_id.clone();
                         let _ = subject.update(cx, |daemon, cx| {
-                            daemon.selected_backend = MemberBackend::Acp {
-                                agent_id,
-                            };
+                            daemon.selected_backend = MemberBackend::Acp { agent_id };
                             cx.notify();
                         });
                         let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
@@ -262,14 +263,8 @@ pub fn hosted_hint(agent_id: &str, agents: &[AcpAgentView], t: &Palette) -> AnyE
         .find(|agent| agent.id == agent_id)
         .and_then(unavailable_reason);
     let (text, color) = match unavailable {
-        Some(reason) => (
-            format!("ACP · {reason}"),
-            t.warn,
-        ),
-        None => (
-            "由外部 Agent 提供模型与工具".to_string(),
-            t.dim,
-        ),
+        Some(reason) => (format!("ACP · {reason}"), t.warn),
+        None => ("由外部 Agent 提供模型与工具".to_string(), t.dim),
     };
     div()
         .px_2()
@@ -307,9 +302,7 @@ mod tests {
         assert!(!acp_available(&[agent(AcpAvailability::NotFound)], "agy"));
         assert!(!acp_available(&[agent(AcpAvailability::Disabled)], "agy"));
         assert!(!acp_available(
-            &[agent(AcpAvailability::ProbeFailed {
-                reason: "x".into()
-            })],
+            &[agent(AcpAvailability::ProbeFailed { reason: "x".into() })],
             "agy"
         ));
         assert!(acp_available(
@@ -339,14 +332,25 @@ mod tests {
 
     #[test]
     fn unavailable_reasons_are_explicit() {
-        assert_eq!(unavailable_reason(&agent(AcpAvailability::NotFound)).as_deref(), Some("未检测到可执行文件"));
-        assert_eq!(unavailable_reason(&agent(AcpAvailability::Disabled)).as_deref(), Some("已停用"));
         assert_eq!(
-            unavailable_reason(&agent(AcpAvailability::ProbeFailed { reason: "bad".into() })).as_deref(),
+            unavailable_reason(&agent(AcpAvailability::NotFound)).as_deref(),
+            Some("未检测到可执行文件")
+        );
+        assert_eq!(
+            unavailable_reason(&agent(AcpAvailability::Disabled)).as_deref(),
+            Some("已停用")
+        );
+        assert_eq!(
+            unavailable_reason(&agent(AcpAvailability::ProbeFailed {
+                reason: "bad".into()
+            }))
+            .as_deref(),
             Some("握手失败：bad")
         );
         assert_eq!(
-            unavailable_reason(&agent(AcpAvailability::Ready { resolved_path: "/x".into() })),
+            unavailable_reason(&agent(AcpAvailability::Ready {
+                resolved_path: "/x".into()
+            })),
             None
         );
     }

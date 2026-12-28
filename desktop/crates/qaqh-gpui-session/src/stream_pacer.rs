@@ -461,10 +461,7 @@ mod tests {
             pacer.on_answer_delta(&id, "我先检查一下代码", t0 + Duration::from_millis(20)),
             PaceDecision::Defer
         );
-        assert_eq!(
-            pacer.visible_slice(&id, "我先检查一下代码"),
-            ""
-        );
+        assert_eq!(pacer.visible_slice(&id, "我先检查一下代码"), "");
 
         // 到达段落空行：整段一次性释放
         let para = "我先检查一下代码结构。\n\n下一段起头";
@@ -483,7 +480,10 @@ mod tests {
         let t0 = Instant::now();
 
         let partial = "```rust\nlet a = 1;\n";
-        assert_eq!(pacer.on_answer_delta(&id, partial, t0), PaceDecision::CommitNow);
+        assert_eq!(
+            pacer.on_answer_delta(&id, partial, t0),
+            PaceDecision::CommitNow
+        );
         assert_eq!(pacer.visible_slice(&id, partial), "");
 
         let two_lines = "```rust\nlet a = 1;\nlet b = 2;\n";
@@ -511,8 +511,10 @@ mod tests {
         let streaming = vec![(id.clone(), BlockKind::Answer, raw.to_string())];
 
         // 180ms 兜底：切在未闭合反引号之前，不把半截 `timeline 放出去闪胶囊
-        let (committed, still_pending) =
-            pacer.flush_due(&streaming, t0 + FALLBACK_FLUSH_INTERVAL + Duration::from_millis(5));
+        let (committed, still_pending) = pacer.flush_due(
+            &streaming,
+            t0 + FALLBACK_FLUSH_INTERVAL + Duration::from_millis(5),
+        );
         assert!(committed);
         assert!(still_pending);
         assert_eq!(pacer.visible_slice(&id, raw), "正在分析核心模块，重点排查 ");

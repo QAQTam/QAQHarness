@@ -1,5 +1,5 @@
-//! 右侧统一弹簧 Overview 抽屉（`Git | 文件 | 预览`）：
-//! 复用 `CodePanel` 的抽屉尺寸/动效与 `sample_split_drawer`，不造第四栏，
+//! 右侧统一弹簧抽屉：Overview 四页（`Git | 文件 | 预览 | 后台`），
+//! GitHub 复用同一框但单独一页，不进入这些页签。
 //! 与右侧 `inspector_dock`（团队任务）通过 `SidePanelOpenChanged` 互斥展开。
 
 use std::cell::Cell;
@@ -12,18 +12,15 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{HandleEdge, InteractiveElementExt as _, ResizeHandleState, resize_handle};
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Axis, Bounds, Context, Div, Empty, Entity, HighlightStyle, Pixels, Render, Task,
     Window, canvas, div, px,
 };
-use qaqh_gpui_kit::kit::{
-    RADIUS_CHIP, RADIUS_STAGE, segmented_tab, sliding_segmented, shadow_stage,
-};
+use qaqh_gpui_kit::kit::{segmented_tab, sliding_segmented};
 use qaqh_gpui_kit::motion::{
-    clamp_overview_ratio, sample_overview_drawer, tab_enter, wrap_split_drawer, TabSwitch,
+    TabSwitch, clamp_overview_ratio, sample_overview_drawer, tab_enter, wrap_split_drawer,
 };
 use qaqh_gpui_kit::settings::Typography;
 use qaqh_gpui_kit::theme::Palette;
@@ -64,40 +61,26 @@ pub struct UntrackedHighlightCache {
 }
 
 fn git_status_poll_active(store: &SessionStore) -> bool {
-    store.code_panel.is_open()
-        && matches!(store.code_panel.tab, DrawerTab::Git | DrawerTab::GitHub)
-        && !store.git_state.poll_paused
+    let want = store.github.drawer_open
+        || (store.code_panel.is_open() && store.code_panel.tab == DrawerTab::Git);
+    want && !store.git_state.poll_paused
 }
 
-fn github_tab_button(active: bool, t: &Palette, cx: &mut Context<SessionStore>) -> AnyElement {
-    div()
-        .id("ov-tab-github")
-        .size(px(24.))
-        .rounded(px(RADIUS_CHIP))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(active, |el| el.bg(t.accent_soft))
-        .hover(|el| el.bg(t.hover))
-        .tooltip(|window, cx| Tooltip::new("GitHub：当前分支的 PR 与检查").build(window, cx))
-        .on_click(cx.listener(|store, _, _, cx| {
-            crate::code_panel::open_tab(store, DrawerTab::GitHub, cx);
-        }))
-        .child(
-            Icon::new(IconName::Github)
-                .with_size(Size::XSmall)
-                .text_color(if active { t.accent } else { t.dim }),
-        )
-        .into_any_element()
-}
-
-/// Git 状态轮询间隔（抽屉展开且处于 Git / GitHub 页签时运行，收起即取消）。
+/// Git 状态轮询间隔（Overview 的 Git 页或 GitHub 单页展开时运行，收起即取消）。
 const GIT_STATUS_POLL_INTERVAL: Duration = Duration::from_secs(10);
+
+/// 抽屉当前显示的一页。收起动画期间保留最后一页，避免中途换成另一页。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DrawerFace {
+    #[default]
+    Overview,
+    GitHub,
+}
 
 /// Overview 抽屉 UI 专属惰性控件状态（与传输状态机解耦）。
 #[derive(Default)]
 pub struct OverviewState {
+    pub(crate) face: DrawerFace,
     pub commit_input: Option<Entity<TextareaState>>,
     pub fs_editor: Option<(String, Entity<TextareaState>)>,
     /// 用户拖定的 Overview 占比（`None` 时走黄金分割默认比例）。
@@ -120,8 +103,6 @@ pub(crate) fn drawer_index(tab: DrawerTab) -> i32 {
         DrawerTab::Files => 1,
         DrawerTab::Preview => 2,
         DrawerTab::Background => 3,
-        // 不在四格分段条里，滑块不落在任一文字页签上。
-        DrawerTab::GitHub => 4,
     }
 }
 
@@ -156,8 +137,8 @@ impl SessionStore {
         let Some(bounds) = self.overview.stage_bounds.get() else {
             return;
         };
-        let available = (f32::from(bounds.size.width) - 8.0)
-            .max(qaqh_gpui_kit::motion::MIN_OVERVIEW_WIDTH);
+        let available =
+            (f32::from(bounds.size.width) - 8.0).max(qaqh_gpui_kit::motion::MIN_OVERVIEW_WIDTH);
         let right = f32::from(bounds.origin.x + bounds.size.width);
         let desired_width = right - f32::from(pointer_x);
         let ratio = clamp_overview_ratio(desired_width, available);
@@ -206,7 +187,8 @@ impl SessionStore {
 
     /// 刷新 Git 状态；仅当用户已显式选中文件或「全部改动」时才重拉 Diff。
     pub fn refresh_git_view(&mut self) {
-        self.git_state.refresh_status(&self.session_id, &self.requests);
+        self.git_state
+            .refresh_status(&self.session_id, &self.requests);
         if self.git_state.has_tracked_selection() {
             let path = self.git_state.selected_path.clone();
             self.reset_git_view_caches();
@@ -241,7 +223,9 @@ impl SessionStore {
         let weak = cx.weak_entity();
         self.overview.git_poll_task = Some(cx.spawn(async move |_, cx| {
             loop {
-                cx.background_executor().timer(GIT_STATUS_POLL_INTERVAL).await;
+                cx.background_executor()
+                    .timer(GIT_STATUS_POLL_INTERVAL)
+                    .await;
                 let keep_going = weak
                     .update(cx, |store, _| {
                         let still_active = git_status_poll_active(store);
@@ -279,14 +263,23 @@ pub fn render(
     if store.overview.dragging && !cx.has_active_drag() {
         store.finish_overview_drag(cx);
     }
-    let container_width = store
-        .overview
-        .stage_bounds
-        .get()
-        .map(|bounds| (f32::from(bounds.size.width) - 8.0).max(qaqh_gpui_kit::motion::MIN_OVERVIEW_WIDTH));
+    let github_open = store.github.drawer_open;
+    let overview_open = store.code_panel.is_open();
+    if github_open {
+        store.overview.face = DrawerFace::GitHub;
+    } else if overview_open {
+        store.overview.face = DrawerFace::Overview;
+    }
+    let face = store.overview.face;
+    store.sync_git_poll_task(git_status_poll_active(store), cx);
+    store.sync_github_pulse(github_open, cx);
+
+    let container_width = store.overview.stage_bounds.get().map(|bounds| {
+        (f32::from(bounds.size.width) - 8.0).max(qaqh_gpui_kit::motion::MIN_OVERVIEW_WIDTH)
+    });
     let Some(sample) = sample_overview_drawer(
         "code-panel-width",
-        store.code_panel.is_open(),
+        overview_open || github_open,
         sibling_open,
         store.overview.ratio,
         store.overview.dragging,
@@ -294,19 +287,97 @@ pub fn render(
         window,
         cx,
     ) else {
-        store.sync_git_poll_task(false, cx);
-        store.sync_github_poll_task(false, cx);
-        store.sync_github_pulse(false, cx);
         store.code_panel.clear_view_when_closed();
         return None;
     };
 
-    let tab = store.code_panel.tab;
-    store.sync_git_poll_task(git_status_poll_active(store), cx);
-    store.sync_github_poll_task(store.code_panel.is_open() && tab == DrawerTab::Git, cx);
-    store.sync_github_pulse(store.code_panel.is_open() && tab == DrawerTab::GitHub, cx);
     let wrap = store.code_panel.wrap();
+    let card_width = sample.card_width;
+    let (header, body) = match face {
+        DrawerFace::GitHub => github_pane(store, card_width, wrap, t, cx),
+        DrawerFace::Overview => overview_pane(store, card_width, wrap, t, ty, window, cx),
+    };
+    let card = crate::drawer_frame::card(card_width, header, body, t);
+    let wrapper = wrap_split_drawer(sample, card.into_any_element(), cx).relative();
+    if !(overview_open || github_open) || sibling_open {
+        return Some(wrapper);
+    }
 
+    let hover_pill = t.dim;
+    let active_pill = t.accent;
+    let handle = resize_handle("overview-resize-handle", Axis::Horizontal)
+        .inside(HandleEdge::Leading)
+        .with_appearance(Rc::new(move |ctx, _, _| {
+            let pill = match ctx.state() {
+                ResizeHandleState::Idle => None,
+                ResizeHandleState::Hovered => Some((px(36.), hover_pill, 0.45)),
+                ResizeHandleState::Pressed => Some((px(48.), active_pill, 0.75)),
+                ResizeHandleState::Dragging => Some((px(64.), active_pill, 0.95)),
+            };
+            Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(pill.map(|(height, color, opacity)| {
+                        div()
+                            .w(px(3.))
+                            .h(height)
+                            .rounded_full()
+                            .bg(color)
+                            .opacity(opacity)
+                    }))
+                    .into_any_element(),
+            )
+        }))
+        .on_double_click(cx.listener(|store, _, _, cx| {
+            store.reset_overview_ratio(cx);
+        }))
+        .on_drag(OverviewDrag, |_, _, _, cx| cx.new(|_| OverviewDragGhost));
+
+    Some(wrapper.child(handle))
+}
+
+fn github_pane(
+    store: &mut SessionStore,
+    card_width: f32,
+    wrap: bool,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> (AnyElement, AnyElement) {
+    let tools = crate::drawer_frame::tools(
+        wrap,
+        "close-github-drawer",
+        "关闭 GitHub",
+        t,
+        cx,
+        crate::github::drawer::close,
+    )
+    .into_any_element();
+    let header = crate::drawer_frame::header(github_mark(t).into_any_element(), tools, t);
+    let body = crate::github::page::render(store, card_width, wrap, t, cx).into_any_element();
+    (header.into_any_element(), body)
+}
+
+fn github_mark(t: &Palette) -> Div {
+    div().h(px(24.)).flex().items_center().child(
+        Icon::new(IconName::Github)
+            .with_size(Size::XSmall)
+            .text_color(t.text),
+    )
+}
+
+fn overview_pane(
+    store: &mut SessionStore,
+    card_width: f32,
+    wrap: bool,
+    t: &Palette,
+    ty: &Typography,
+    window: &mut Window,
+    cx: &mut Context<SessionStore>,
+) -> (AnyElement, AnyElement) {
+    let tab = store.code_panel.tab;
     let slots = store.overview.tab_switch.slots.clone();
     let active = drawer_index(tab) as usize;
     let raised = slots.local(active).is_none();
@@ -368,89 +439,23 @@ pub fn render(
         window,
         cx,
     );
-    let github_tab = github_tab_button(tab == DrawerTab::GitHub, t, cx);
-
-    let header = div()
-        .h(px(42.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_3()
-        .rounded_t(px(RADIUS_STAGE - 1.0))
-        .bg(t.surface_subtle)
-        .border_b_1()
-        .border_color(t.border_subtle)
-        .child(tabs)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .flex_shrink_0()
-                .child(github_tab)
-                .child(
-                    div()
-                        .id("toggle-code-wrap")
-                        .size(px(24.))
-                        .rounded(px(RADIUS_CHIP))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(wrap, |el| el.bg(t.accent_soft))
-                        .hover(|style| style.bg(t.hover))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if wrap {
-                                "自动换行：已开启（点击切换为横向滚动）"
-                            } else {
-                                "自动换行：已关闭（点击开启自动换行）"
-                            })
-                            .build(window, cx)
-                        })
-                        .child(
-                            Icon::new(IconName::TextWrap)
-                                .with_size(Size::XSmall)
-                                .text_color(if wrap { t.accent } else { t.dim }),
-                        )
-                        .on_click(cx.listener(|store, _, _, cx| {
-                            store.code_panel.toggle_wrap();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id("close-code-panel")
-                        .size(px(24.))
-                        .rounded(px(RADIUS_CHIP))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(t.hover))
-                        .tooltip(|window, cx| Tooltip::new("关闭概览面板").build(window, cx))
-                        .child(
-                            Icon::new(IconName::X)
-                                .with_size(Size::XSmall)
-                                .text_color(t.dim),
-                        )
-                        .on_click(cx.listener(|store, _, _, cx| {
-                            crate::code_panel::close(store, cx);
-                        })),
-                ),
-        );
-
+    let tools = crate::drawer_frame::tools(
+        wrap,
+        "close-code-panel",
+        "关闭概览面板",
+        t,
+        cx,
+        crate::code_panel::close,
+    )
+    .into_any_element();
+    let header = crate::drawer_frame::header(tabs.into_any_element(), tools, t);
     let raw = match tab {
-        DrawerTab::Git => crate::git_ui::render(store, sample.card_width, wrap, t, window, cx),
-        DrawerTab::GitHub => crate::github::page::render(store, sample.card_width, wrap, t, cx),
+        DrawerTab::Git => crate::git_ui::render(store, card_width, wrap, t, window, cx),
         DrawerTab::Files => {
-            crate::workspace_fs_ui::render(store, sample.card_width, wrap, t, ty, window, cx)
+            crate::workspace_fs_ui::render(store, card_width, wrap, t, ty, window, cx)
         }
         DrawerTab::Preview => crate::code_panel::render_preview_pane(store, t, ty, window, cx),
-        DrawerTab::Background => {
-            crate::terminal_panel::render_embedded(store, cx.entity(), t, cx)
-        }
+        DrawerTab::Background => crate::terminal_panel::render_embedded(store, cx.entity(), t, cx),
     };
     let epoch = store.overview.tab_switch.epoch;
     let dir = store.overview.tab_switch.dir;
@@ -466,59 +471,5 @@ pub fn render(
             cx,
         )
     };
-
-    let card = div()
-        .w(px(sample.card_width))
-        .h_full()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .rounded(px(RADIUS_STAGE))
-        .bg(t.stage)
-        .border_1()
-        .border_color(t.border_subtle)
-        .shadow(shadow_stage(t))
-        .overflow_hidden()
-        .child(header)
-        .child(body);
-
-    let wrapper = wrap_split_drawer(sample, card.into_any_element(), cx).relative();
-    if !store.code_panel.is_open() || sibling_open {
-        return Some(wrapper);
-    }
-
-    let hover_pill = t.dim;
-    let active_pill = t.accent;
-    let handle = resize_handle("overview-resize-handle", Axis::Horizontal)
-        .inside(HandleEdge::Leading)
-        .with_appearance(Rc::new(move |ctx, _, _| {
-            let pill = match ctx.state() {
-                ResizeHandleState::Idle => None,
-                ResizeHandleState::Hovered => Some((px(36.), hover_pill, 0.45)),
-                ResizeHandleState::Pressed => Some((px(48.), active_pill, 0.75)),
-                ResizeHandleState::Dragging => Some((px(64.), active_pill, 0.95)),
-            };
-            Some(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .children(pill.map(|(height, color, opacity)| {
-                        div()
-                            .w(px(3.))
-                            .h(height)
-                            .rounded_full()
-                            .bg(color)
-                            .opacity(opacity)
-                    }))
-                    .into_any_element(),
-            )
-        }))
-        .on_double_click(cx.listener(|store, _, _, cx| {
-            store.reset_overview_ratio(cx);
-        }))
-        .on_drag(OverviewDrag, |_, _, _, cx| cx.new(|_| OverviewDragGhost));
-
-    Some(wrapper.child(handle))
+    (header.into_any_element(), body)
 }

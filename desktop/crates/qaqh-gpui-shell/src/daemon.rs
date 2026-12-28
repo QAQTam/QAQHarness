@@ -62,7 +62,10 @@ pub struct GlobalConfigInputs {
 
 /// 侧栏右键菜单目标:会话行或工作区标题行。
 pub enum SidebarCtxTarget {
-    Session { session_id: SessionId, archived: bool },
+    Session {
+        session_id: SessionId,
+        archived: bool,
+    },
     Workspace {
         workspace_id: WorkspaceId,
         title: String,
@@ -425,7 +428,7 @@ impl DaemonStore {
             && !self.new_session_open
             && self.current.as_ref().is_some_and(|store| {
                 let s = store.read(cx);
-                s.code_panel.is_open() || s.terminal_panel.open
+                s.code_panel.is_open() || s.github.drawer_open || s.terminal_panel.open
             })
     }
 
@@ -562,7 +565,9 @@ impl DaemonStore {
                     .and(self.sessions.iter().find(|s| !s.archived))
                     .and_then(|row| row.cwd.clone())
             });
-        self.send(BridgeRequest::Session(SessionRequest::GetSkillsCatalog { cwd }));
+        self.send(BridgeRequest::Session(SessionRequest::GetSkillsCatalog {
+            cwd,
+        }));
     }
 
     /// 刷新当前选中会话的后端工具目录（`ToolCatalogRequest::Get`）。
@@ -609,10 +614,7 @@ impl DaemonStore {
             if self.provider_presets.is_empty() {
                 self.refresh_presets();
             }
-            if matches!(
-                editor,
-                SettingsEditor::Accounts | SettingsEditor::Catalog
-            ) {
+            if matches!(editor, SettingsEditor::Accounts | SettingsEditor::Catalog) {
                 self.refresh_accounts();
                 self.refresh_account_balances();
             }
@@ -648,11 +650,9 @@ impl DaemonStore {
                     self.shell_error = None;
                     self.refresh_accounts();
                     if self.shell_dock_open {
-                        let _ = self
-                            .requests
-                            .unbounded_send(BridgeRequest::Shell(ShellRequest::List {
-                                session_id: None,
-                            }));
+                        let _ = self.requests.unbounded_send(BridgeRequest::Shell(
+                            ShellRequest::List { session_id: None },
+                        ));
                     }
                 }
                 for store in &self.stores {
@@ -680,9 +680,11 @@ impl DaemonStore {
                 result,
             } => {
                 if let Ok(qaqh_protocol::CommandResponse::AcpOptionsUpdated(options)) = &result
-                    && let Some(store) = session_id
-                        .as_ref()
-                        .and_then(|seed| self.stores.iter().find(|store| &store.read(cx).session_id == seed))
+                    && let Some(store) = session_id.as_ref().and_then(|seed| {
+                        self.stores
+                            .iter()
+                            .find(|store| &store.read(cx).session_id == seed)
+                    })
                 {
                     let options = options.clone();
                     store.update(cx, |store, cx| {
@@ -693,7 +695,11 @@ impl DaemonStore {
                 let failure = result.as_ref().err().cloned();
                 let store = session_id
                     .as_ref()
-                    .and_then(|seed| self.stores.iter().find(|store| &store.read(cx).session_id == seed))
+                    .and_then(|seed| {
+                        self.stores
+                            .iter()
+                            .find(|store| &store.read(cx).session_id == seed)
+                    })
                     .cloned()
                     .or_else(|| {
                         self.stores
@@ -742,7 +748,9 @@ impl DaemonStore {
                             store.pending_send = None;
                         }
                         // 被拒:原消息回填草稿区并清空 outbox,不丢用户输入。
-                        if was_pending && delivered == qaqh_gpui_wire::delivery::DeliveryState::Rejected {
+                        if was_pending
+                            && delivered == qaqh_gpui_wire::delivery::DeliveryState::Rejected
+                        {
                             store.restore_outbox(window, cx);
                             store.operation_error = failure
                                 .clone()
@@ -973,11 +981,11 @@ impl DaemonStore {
                             tool_call_id,
                             tool_name,
                             ..
-                        } if tool_name == "apply_patch" => Some(
-                            qaqh_gpui_session::code_panel::LivePatchEvent::Delta(
+                        } if tool_name == "apply_patch" => {
+                            Some(qaqh_gpui_session::code_panel::LivePatchEvent::Delta(
                                 tool_call_id.clone(),
-                            ),
-                        ),
+                            ))
+                        }
                         SessionEvent::ToolCallUpdated { call, .. }
                             if is_terminal_tool_status(call.status) =>
                         {
@@ -1057,11 +1065,9 @@ impl DaemonStore {
                     }
                 }
                 if refresh_team {
-                    let _ = self
-                        .requests
-                        .unbounded_send(BridgeRequest::Session(SessionRequest::GetTeam {
-                            session_id: seed,
-                        }));
+                    let _ = self.requests.unbounded_send(BridgeRequest::Session(
+                        SessionRequest::GetTeam { session_id: seed },
+                    ));
                 }
             }
             BridgeMsg::Stream(seed, progress) => {
@@ -1134,7 +1140,9 @@ impl DaemonStore {
                 }
             }
             BridgeMsg::Watchdog(label) => {
-                let Ok(seed) = SessionId::new(label) else { return };
+                let Ok(seed) = SessionId::new(label) else {
+                    return;
+                };
                 // 取消看门狗到点:仍在运行则本地收口暂态并重灌快照。
                 let store = self
                     .stores
@@ -1199,15 +1207,16 @@ impl DaemonStore {
                 self.creating_session = false;
                 self.last_operation = Some(format!("会话操作失败：{error}"));
                 // 乐观更新回滚：任何会话写失败都重取权威名册，绝不留下假状态。
-                let _ = self
-                    .requests
-                    .unbounded_send(BridgeRequest::RefreshRoster);
+                let _ = self.requests.unbounded_send(BridgeRequest::RefreshRoster);
                 // 翻页失败(StaleCursor/代际失配):一律重取快照,禁止拼接。
                 let reason = error;
                 if let Some(store) = self.current.clone() {
                     store.update(cx, |store, cx| {
                         store.transcript_loading = false;
-                        if reason.contains("Stale") || reason.contains("cursor") || reason.contains("epoch") {
+                        if reason.contains("Stale")
+                            || reason.contains("cursor")
+                            || reason.contains("epoch")
+                        {
                             store.snapshot_pending = true;
                             store.operation_error = Some("时间线已变更，正在重新同步".into());
                             let _ = store
@@ -1246,11 +1255,7 @@ impl DaemonStore {
                 cx.notify();
             }
             Ok(SessionResponse::Snapshot(snapshot)) => {
-                self.handle(
-                    BridgeMsg::Snapshot(snapshot),
-                    window,
-                    cx,
-                );
+                self.handle(BridgeMsg::Snapshot(snapshot), window, cx);
             }
             Ok(SessionResponse::Page(page)) => {
                 qaqh_gpui_wire::diagnostics::record("transcript", None, None, None);
@@ -1411,7 +1416,10 @@ impl DaemonStore {
                 if self.hooks.saving || self.tools_tab == ToolsTab::Hooks {
                     let tx = self.requests.clone();
                     let ws = self.hooks.selected_workspace.clone().or_else(|| {
-                        self.workspaces.iter().find(|w| !w.missing_dir).map(|w| w.path.clone())
+                        self.workspaces
+                            .iter()
+                            .find(|w| !w.missing_dir)
+                            .map(|w| w.path.clone())
                     });
                     self.hooks.refresh(&tx, ws);
                 }
@@ -1560,8 +1568,7 @@ impl DaemonStore {
                         self.refresh_providers();
                         self.account_line = Some("DeepSeek 账号已登录".into());
                     }
-                    qaqh_protocol::DsFlowState::Failed
-                    | qaqh_protocol::DsFlowState::Cancelled => {
+                    qaqh_protocol::DsFlowState::Failed | qaqh_protocol::DsFlowState::Cancelled => {
                         self.sign_in = None;
                         self.account_line = Some(match status.error {
                             Some(error) => format!("登录未完成:{error}"),
@@ -1607,9 +1614,9 @@ impl DaemonStore {
     }
 
     pub fn siwc_ready(&self) -> bool {
-        self.siwc.as_ref().is_some_and(|s| {
-            s.status == SiwcConnectionState::Connected && s.sharing
-        })
+        self.siwc
+            .as_ref()
+            .is_some_and(|s| s.status == SiwcConnectionState::Connected && s.sharing)
     }
 
     pub fn dsaccount_signed_in(&self) -> bool {
@@ -1654,7 +1661,11 @@ impl DaemonStore {
 
     /// 浏览器登录入口:起流程并打开授权页;轮询由 2s 定时器驱动。
     pub fn sign_in_start(&mut self, service: AccountService) {
-        if self.sign_in.as_ref().is_some_and(|flow| flow.service != service) {
+        if self
+            .sign_in
+            .as_ref()
+            .is_some_and(|flow| flow.service != service)
+        {
             self.sign_in_cancel();
         }
         let request = match service {
@@ -1706,7 +1717,9 @@ impl DaemonStore {
         self.ds_bonuses.retain(|bonus| bonus.order_id != order_id);
         let _ = self
             .requests
-            .unbounded_send(BridgeRequest::Account(AccountRequest::DsAckBonus { order_id }));
+            .unbounded_send(BridgeRequest::Account(AccountRequest::DsAckBonus {
+                order_id,
+            }));
     }
 
     pub fn sync_dsaccount_models(&mut self) {
@@ -1772,12 +1785,7 @@ impl DaemonStore {
     }
 
     /// 交接分叉:建会话 → 快照落定后把交接文档以权威 `handoff-doc:` 指纹直发（不经输入框）。
-    pub fn fork_handoff(
-        &mut self,
-        from_session_id: SessionId,
-        title: Option<String>,
-        doc: String,
-    ) {
+    pub fn fork_handoff(&mut self, from_session_id: SessionId, title: Option<String>, doc: String) {
         if self.creating_session {
             return;
         }
@@ -1786,13 +1794,16 @@ impl DaemonStore {
             .iter()
             .find(|row| row.id == from_session_id)
             .and_then(|row| row.cwd.clone())
-            .or_else(|| self.workspaces.get(self.new_workspace).map(|w| w.path.clone()));
-        self.pending_first_message = Some(
-            qaqh_gpui_session::store::PendingFirstMessage::HandoffDoc {
+            .or_else(|| {
+                self.workspaces
+                    .get(self.new_workspace)
+                    .map(|w| w.path.clone())
+            });
+        self.pending_first_message =
+            Some(qaqh_gpui_session::store::PendingFirstMessage::HandoffDoc {
                 from_session_id: from_session_id.clone(),
                 doc,
-            },
-        );
+            });
         self.creating_session = self
             .requests
             .unbounded_send(BridgeRequest::Session(SessionRequest::Create {
@@ -1874,8 +1885,7 @@ impl DaemonStore {
                 started_at: std::time::Instant::now(),
             });
             cx.notify();
-            let dur =
-                std::time::Duration::from_secs_f32(qaqh_gpui_session::handoff::FLY_BOX_SECS);
+            let dur = std::time::Duration::from_secs_f32(qaqh_gpui_session::handoff::FLY_BOX_SECS);
             cx.spawn_in(window, async move |daemon, cx| {
                 cx.background_executor().timer(dur).await;
                 let _ = daemon.update_in(cx, |daemon, window, cx| {

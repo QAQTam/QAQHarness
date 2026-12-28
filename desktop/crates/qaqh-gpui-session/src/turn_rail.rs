@@ -89,7 +89,11 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
                 } else {
                     "用户提问".to_owned()
                 };
-                (prompt, turn_id.as_ref(), (*created_at_ms > 0).then_some(*created_at_ms))
+                (
+                    prompt,
+                    turn_id.as_ref(),
+                    (*created_at_ms > 0).then_some(*created_at_ms),
+                )
             }
             _ => continue,
         };
@@ -99,7 +103,12 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
         let mut last_answer_at_ms: Option<u64> = None;
         let mut last_reasoning_at_ms: Option<u64> = None;
 
-        for entry in store.entries.get(start_entry + 1..end_entry).into_iter().flatten() {
+        for entry in store
+            .entries
+            .get(start_entry + 1..end_entry)
+            .into_iter()
+            .flatten()
+        {
             let BlockView {
                 kind,
                 content,
@@ -155,15 +164,13 @@ fn collect_turns(store: &SessionStore, display_items: &[TimelineItem]) -> Vec<Tu
             }
         }
 
-        let reply_preview = answer_preview
-            .or(reasoning_preview)
-            .unwrap_or_else(|| {
-                if idx == last_turn_idx && store.current_turn_id.is_some() {
-                    "回复生成中…".to_owned()
-                } else {
-                    "无正文摘要".to_owned()
-                }
-            });
+        let reply_preview = answer_preview.or(reasoning_preview).unwrap_or_else(|| {
+            if idx == last_turn_idx && store.current_turn_id.is_some() {
+                "回复生成中…".to_owned()
+            } else {
+                "无正文摘要".to_owned()
+            }
+        });
 
         let time_label = last_answer_at_ms
             .or(last_reasoning_at_ms)
@@ -289,7 +296,11 @@ impl TurnRail {
             .gap_2()
             .text_xs()
             .text_color(t.faint)
-            .child(SharedString::from(format!("{} / {}", display_idx + 1, total)))
+            .child(SharedString::from(format!(
+                "{} / {}",
+                display_idx + 1,
+                total
+            )))
             .children(turn.time_label.as_ref().map(|label| {
                 div()
                     .font_family(qaqh_gpui_kit::fonts::mono_font_family())
@@ -364,10 +375,7 @@ impl Render for TurnRail {
             (turns, active)
         };
         let visible = turns.len() >= 2
-            && (self.near_left
-                || self.hovered
-                || self.card_hovered
-                || self.hovered_idx.is_some());
+            && (self.near_left || self.hovered || self.card_hovered || self.hovered_idx.is_some());
 
         let sample = presence_overlay("timeline-turn-rail", visible, 160, window, cx);
         if !sample.should_render() || turns.len() < 2 {
@@ -414,10 +422,7 @@ impl Render for TurnRail {
                             rail.last_idx = Some(idx);
                             cx.notify();
                         }
-                    } else if rail.hovered_idx == Some(idx)
-                        && !rail.hovered
-                        && !rail.card_hovered
-                    {
+                    } else if rail.hovered_idx == Some(idx) && !rail.hovered && !rail.card_hovered {
                         rail.hovered_idx = None;
                         cx.notify();
                     }

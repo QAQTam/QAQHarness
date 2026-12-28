@@ -26,7 +26,10 @@ pub(crate) fn apply(config: &mut ConfigDto, patch: &ConfigPatch) {
     if let Some(value) = patch.soft_handoff_tokens {
         config.soft_handoff_tokens = value;
     }
-    if let Some(level) = patch.permission_level.and_then(|level| u8::try_from(level).ok()) {
+    if let Some(level) = patch
+        .permission_level
+        .and_then(|level| u8::try_from(level).ok())
+    {
         config.permission_level = level;
     }
     if let Some(secs) = patch.session_idle_unload_secs {
@@ -121,7 +124,10 @@ mod tests {
         assert_eq!(config.soft_handoff_tokens, 12_000);
         assert_eq!(config.permission_level, 3);
         assert!(config.tool_allowlist_enabled);
-        assert_eq!(config.tool_allowlist, vec!["read_file".to_string(), "write_file".to_string()]);
+        assert_eq!(
+            config.tool_allowlist,
+            vec!["read_file".to_string(), "write_file".to_string()]
+        );
         assert_eq!(config.session_idle_unload_secs, 900);
         assert!(config.sandbox.enabled);
         assert!(config.goals.enabled);

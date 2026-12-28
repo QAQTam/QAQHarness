@@ -24,22 +24,26 @@ impl ComposerDock {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sub = cx.subscribe_in(composer, window, |dock, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                // 延迟一拍回写会话并携带窗口:同帧清空输入框(订阅回调内不能同时借用 SessionStore)。
-                let store_weak = dock.store.clone();
-                cx.defer_in(window, move |_, window, cx| {
-                    let Some(store_entity) = store_weak.upgrade() else {
-                        return;
-                    };
-                    store_entity.update(cx, |store, cx| {
-                        store.composer_send(window, cx);
-                        cx.notify();
+        let sub = cx.subscribe_in(
+            composer,
+            window,
+            |dock, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                    // 延迟一拍回写会话并携带窗口:同帧清空输入框(订阅回调内不能同时借用 SessionStore)。
+                    let store_weak = dock.store.clone();
+                    cx.defer_in(window, move |_, window, cx| {
+                        let Some(store_entity) = store_weak.upgrade() else {
+                            return;
+                        };
+                        store_entity.update(cx, |store, cx| {
+                            store.composer_send(window, cx);
+                            cx.notify();
+                        });
                     });
-                });
-            }
-            cx.notify();
-        });
+                }
+                cx.notify();
+            },
+        );
         Self {
             store,
             _subscriptions: vec![sub],
@@ -105,7 +109,11 @@ mod tests {
             });
             cx.spawn(async move |cx| {
                 let result = open_task.await;
-                assert!(result.is_ok(), "headless open_window failed: {:?}", result.err());
+                assert!(
+                    result.is_ok(),
+                    "headless open_window failed: {:?}",
+                    result.err()
+                );
                 cx.update(|cx| cx.quit());
             })
             .detach();

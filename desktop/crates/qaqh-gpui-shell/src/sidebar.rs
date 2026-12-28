@@ -5,20 +5,20 @@
 
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, KeyDownEvent,
     MouseButton, SharedString, Window, div, px, relative,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
 use qaqh_gpui_kit::kit::{
     RADIUS_CONTROL, RADIUS_POPOVER, shadow_card, shadow_popover, soft, stage_surface,
 };
 use qaqh_gpui_kit::motion::{
-    accordion_reveal, effective_motion, page_enter, presence_overlay, spring_chevron,
-    spring_f32, spring_panel_policy,
+    accordion_reveal, effective_motion, page_enter, presence_overlay, spring_chevron, spring_f32,
+    spring_panel_policy,
 };
 use qaqh_gpui_kit::primitives::{icon_button, nav_pill};
 use qaqh_gpui_kit::settings;
@@ -50,7 +50,8 @@ impl Render for DaemonStore {
             })
             .cloned()
             .collect();
-        let groups: Vec<WorkspaceGroup> = qaqh_gpui_session::store::groups(&visible, &self.workspaces);
+        let groups: Vec<WorkspaceGroup> =
+            qaqh_gpui_session::store::groups(&visible, &self.workspaces);
         let daemon_entity = cx.entity();
         let active_id = self.projection.session_id.clone();
         let active_tone = self.projection.turn_tone;
@@ -122,9 +123,9 @@ impl Render for DaemonStore {
             });
 
             let is_renaming_ws = group_id.as_ref().is_some_and(|wid| {
-                self.rename_draft
-                    .as_ref()
-                    .is_some_and(|(target, _)| *target == crate::daemon::RenameTarget::Workspace(wid.clone()))
+                self.rename_draft.as_ref().is_some_and(|(target, _)| {
+                    *target == crate::daemon::RenameTarget::Workspace(wid.clone())
+                })
             });
             if is_renaming_ws {
                 let draft = self.rename_draft.as_ref().unwrap().1.clone();
@@ -381,11 +382,13 @@ impl Render for DaemonStore {
             .rounded(px(RADIUS_CONTROL))
             .bg(t.card)
             .border_1()
-            .border_color(if self.section == PrimarySection::Home && self.new_session_open {
-                t.accent
-            } else {
-                t.border_subtle
-            })
+            .border_color(
+                if self.section == PrimarySection::Home && self.new_session_open {
+                    t.accent
+                } else {
+                    t.border_subtle
+                },
+            )
             .shadow(shadow_card(&t))
             .flex()
             .items_center()
@@ -680,7 +683,8 @@ impl Render for DaemonStore {
             })
             .flatten();
 
-        let settings_sample = presence_overlay("settings-modal", self.settings_open, 200, window, cx);
+        let settings_sample =
+            presence_overlay("settings-modal", self.settings_open, 200, window, cx);
         let settings_modal = settings_sample.should_render().then(|| {
             let p = settings_sample.progress.clamp(0.0, 1.0);
             div()
@@ -778,7 +782,9 @@ impl Render for DaemonStore {
                         && let Some(current) = &daemon.current
                     {
                         current.update(cx, |store, cx| {
-                            if store.code_panel.is_open() {
+                            if store.github.drawer_open {
+                                qaqh_gpui_session::github::drawer::close(store, cx);
+                            } else if store.code_panel.is_open() {
                                 qaqh_gpui_session::code_panel::close(store, cx);
                             } else if store.terminal_panel.open {
                                 qaqh_gpui_session::terminal_panel::close(store, cx);
@@ -915,8 +921,10 @@ fn ctx_menu_element(
                             },
                         )
                         .detach();
-                        daemon.rename_draft =
-                            Some((crate::daemon::RenameTarget::Session(session_id.clone()), state));
+                        daemon.rename_draft = Some((
+                            crate::daemon::RenameTarget::Session(session_id.clone()),
+                            state,
+                        ));
                         daemon.ctx_menu = None;
                         cx.notify();
                     }
@@ -987,11 +995,11 @@ fn ctx_menu_element(
                             return;
                         }
                         daemon.remove_session_summary(&session_id, cx);
-                        let _ = daemon
-                            .requests
-                            .unbounded_send(BridgeRequest::Session(SessionRequest::Delete {
+                        let _ = daemon.requests.unbounded_send(BridgeRequest::Session(
+                            SessionRequest::Delete {
                                 session_id: session_id.clone(),
-                            }));
+                            },
+                        ));
                         if daemon.rename_draft.as_ref().is_some_and(|(target, _)| {
                             *target == crate::daemon::RenameTarget::Session(session_id.clone())
                         }) {
@@ -1029,8 +1037,8 @@ fn ctx_menu_element(
                     let workspace_id = workspace_id.clone();
                     let current_title = current_title.clone();
                     move |daemon: &mut DaemonStore, _, window: &mut Window, cx| {
-                        let state = cx
-                            .new(|cx| InputState::new(window, cx).placeholder("输入工作区名称…"));
+                        let state =
+                            cx.new(|cx| InputState::new(window, cx).placeholder("输入工作区名称…"));
                         state.update(cx, |field, cx| {
                             field.set_value(&current_title, window, cx);
                             field.focus(window, cx);
@@ -1136,11 +1144,11 @@ fn ctx_menu_element(
                             cx.notify();
                             return;
                         }
-                        let _ = daemon
-                            .requests
-                            .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::Delete {
+                        let _ = daemon.requests.unbounded_send(BridgeRequest::Workspace(
+                            WorkspaceRequest::Delete {
                                 workspace_id: workspace_id.clone(),
-                            }));
+                            },
+                        ));
                         if daemon.rename_draft.as_ref().is_some_and(|(target, _)| {
                             *target == crate::daemon::RenameTarget::Workspace(workspace_id.clone())
                         }) {
@@ -1297,27 +1305,28 @@ fn render_session_rows(
                 cx.notify();
             });
         };
-        let on_aux_click = move |event: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
-            if !event.is_secondary() {
-                return;
-            }
-            let _ = daemon_aux.update(cx, |daemon, cx| {
-                let position = event.mouse_position().unwrap_or_default();
-                let size = window.viewport_size();
-                daemon.ctx_menu = Some(crate::daemon::SidebarCtxMenu {
-                    target: crate::daemon::SidebarCtxTarget::Session {
-                        session_id: aux_id.clone(),
-                        archived,
-                    },
-                    position: gpui_kit::point(
-                        position.x.min(size.width - px(180.)).max(px(0.)),
-                        position.y.min(size.height - px(120.)).max(px(0.)),
-                    ),
-                    confirm_delete: false,
+        let on_aux_click =
+            move |event: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+                if !event.is_secondary() {
+                    return;
+                }
+                let _ = daemon_aux.update(cx, |daemon, cx| {
+                    let position = event.mouse_position().unwrap_or_default();
+                    let size = window.viewport_size();
+                    daemon.ctx_menu = Some(crate::daemon::SidebarCtxMenu {
+                        target: crate::daemon::SidebarCtxTarget::Session {
+                            session_id: aux_id.clone(),
+                            archived,
+                        },
+                        position: gpui_kit::point(
+                            position.x.min(size.width - px(180.)).max(px(0.)),
+                            position.y.min(size.height - px(120.)).max(px(0.)),
+                        ),
+                        confirm_delete: false,
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            });
-        };
+            };
         let tone = if selected {
             active_tone
         } else if failed_sessions.contains(&row.id) {

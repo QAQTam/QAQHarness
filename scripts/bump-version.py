@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bump QAQHarness version across core/desktop/tui workspaces and refresh all 4 lockfiles.
+"""Bump QAQHarness version across core/desktop/tui/pets and refresh all 4 lockfiles.
 
 Supports stable (e.g. 27.3.0) and prerelease/canary (e.g. 27.3.0-canary.1) semver.
 Accepts an optional leading 'v' (stripped automatically for Cargo.toml).
@@ -18,6 +18,7 @@ MANIFESTS = [
     (ROOT / "core" / "Cargo.toml", "[workspace.package]"),
     (ROOT / "desktop" / "Cargo.toml", "[workspace.package]"),
     (ROOT / "tui" / "Cargo.toml", "[package]"),
+    (ROOT / "pets" / "Cargo.toml", "[package]"),
 ]
 LOCK_DIRS = ["core", "desktop", "tui", "pets"]
 SEMVER_RE = re.compile(
@@ -69,7 +70,7 @@ def refresh_lockfiles() -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Bump version across core/desktop/tui workspaces.")
+    parser = argparse.ArgumentParser(description="Bump version across core/desktop/tui/pets.")
     parser.add_argument("version", help="Target semver (e.g. 27.3.0 or 27.3.0-canary.1)")
     parser.add_argument("--dry-run", action="store_true", help="Show changes without writing files")
     parser.add_argument("--no-lock", action="store_true", help="Skip refreshing Cargo.lock files")
@@ -96,7 +97,7 @@ def main() -> int:
     tag = f"v{version}"
     print(
         f"\nNext steps:\n"
-        f"  git add core/Cargo.toml core/Cargo.lock desktop/Cargo.toml desktop/Cargo.lock tui/Cargo.toml tui/Cargo.lock pets/Cargo.lock\n"
+        f"  git add core/Cargo.toml core/Cargo.lock desktop/Cargo.toml desktop/Cargo.lock tui/Cargo.toml tui/Cargo.lock pets/Cargo.toml pets/Cargo.lock\n"
         f"  git commit -m \"chore(release): bump to {tag}\"\n"
         f"  git tag -a {tag} -m \"Release {tag}\"\n"
         f"  git push origin main {tag}"

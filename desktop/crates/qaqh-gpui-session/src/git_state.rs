@@ -27,9 +27,14 @@ pub const DIFF_INITIAL_VISIBLE_ROWS: usize = 500;
 enum GitOp {
     Status,
     Worktrees,
-    Diff { path: Option<String>, expected_gen: u64 },
+    Diff {
+        path: Option<String>,
+        expected_gen: u64,
+    },
     Commit,
-    Blame { expected_gen: u64 },
+    Blame {
+        expected_gen: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,7 +183,11 @@ pub fn short_sha(sha: &str) -> &str {
 
 /// 统计未追踪文件数量（用于 Commit Bar 诚实提示）。
 pub fn untracked_count(status: &GitStatus) -> usize {
-    status.files.iter().filter(|file| is_untracked(file)).count()
+    status
+        .files
+        .iter()
+        .filter(|file| is_untracked(file))
+        .count()
 }
 
 /// Branch 展示标签（游离头时带短 SHA）。
@@ -413,8 +422,7 @@ impl GitState {
                         self.worktrees = Some(worktrees);
                     }
                     Ok(other) => {
-                        self.worktrees_error =
-                            Some(format!("worktrees 回执形状异常：{other:?}"));
+                        self.worktrees_error = Some(format!("worktrees 回执形状异常：{other:?}"));
                     }
                     Err(error) => {
                         self.worktrees_error = Some(error);
@@ -531,7 +539,10 @@ mod tests {
 
         state.apply_response(s2, Ok(GitxResponse::Status(status("feat/new", true))));
         state.apply_response(s1, Ok(GitxResponse::Status(status("old", false))));
-        assert_eq!(state.status.as_ref().map(|s| s.branch.as_str()), Some("feat/new"));
+        assert_eq!(
+            state.status.as_ref().map(|s| s.branch.as_str()),
+            Some("feat/new")
+        );
 
         let d1 = state.load_diff(&sid(), Some("a.rs".into()), &tx);
         let d2 = state.load_diff(&sid(), Some("b.rs".into()), &tx);
@@ -600,7 +611,10 @@ mod tests {
         );
         assert!(consumed);
         assert_eq!(fetch_hash, Some(hash));
-        assert!(matches!(state.diff, Some(GitDiffContent::AwaitingBlob { .. })));
+        assert!(matches!(
+            state.diff,
+            Some(GitDiffContent::AwaitingBlob { .. })
+        ));
 
         assert!(!state.apply_blob(ContentHash::from_bytes([9u8; 32]), b"wrong"));
         assert!(state.apply_blob(hash, b"diff --git a/x b/x"));
@@ -617,17 +631,20 @@ mod tests {
         let (tx, _rx) = futures::channel::mpsc::unbounded();
 
         let s1 = state.refresh_status(&sid(), &tx);
-        let (changed1, _) = state.apply_response(s1, Ok(GitxResponse::Status(status("main", true))));
+        let (changed1, _) =
+            state.apply_response(s1, Ok(GitxResponse::Status(status("main", true))));
         assert!(changed1);
 
         // 10s 轮询返回完全相同的 Status 时不触发 UI 重绘。
         let s2 = state.refresh_status(&sid(), &tx);
-        let (changed2, _) = state.apply_response(s2, Ok(GitxResponse::Status(status("main", true))));
+        let (changed2, _) =
+            state.apply_response(s2, Ok(GitxResponse::Status(status("main", true))));
         assert!(!changed2);
 
         // 文件集合或 dirty 变化时才触发重绘。
         let s3 = state.refresh_status(&sid(), &tx);
-        let (changed3, _) = state.apply_response(s3, Ok(GitxResponse::Status(status("main", false))));
+        let (changed3, _) =
+            state.apply_response(s3, Ok(GitxResponse::Status(status("main", false))));
         assert!(changed3);
 
         // 非 Git 仓库或缺失 git 可执行文件时暂停轮询，手动 refresh_status 后自动解除。
@@ -683,7 +700,11 @@ mod tests {
         ));
 
         // 再次点击同一行应收起。
-        assert!(state.blame_line(&sid(), "src/b.rs".into(), 20, &tx).is_none());
+        assert!(
+            state
+                .blame_line(&sid(), "src/b.rs".into(), 20, &tx)
+                .is_none()
+        );
         assert!(state.blame.is_none());
         assert!(state.blame_target.is_none());
     }

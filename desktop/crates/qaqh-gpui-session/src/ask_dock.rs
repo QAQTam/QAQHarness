@@ -14,9 +14,7 @@ use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Hsla, KeyDownEvent,
     SharedString, Window, div, px, relative,
 };
-use qaqh_gpui_kit::kit::{
-    RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, shadow_card, soft,
-};
+use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, shadow_card, soft};
 use qaqh_gpui_kit::motion::accordion_reveal;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::InteractionId;
@@ -24,12 +22,7 @@ use qaqh_protocol::{AskQuestionView, InteractionView};
 
 use crate::store::SessionStore;
 
-fn keycap(
-    label: impl Into<SharedString>,
-    selected: bool,
-    multiple: bool,
-    t: &Palette,
-) -> Div {
+fn keycap(label: impl Into<SharedString>, selected: bool, multiple: bool, t: &Palette) -> Div {
     let base = div()
         .w(px(20.))
         .h(px(20.))
@@ -75,7 +68,11 @@ fn header_icon_btn(
         .icon(Icon::new(icon).with_size(Size::XSmall).text_color(fg))
         .tooltip(tooltip)
         .on_click(listener);
-    let button = if disabled { button.disabled(true) } else { button };
+    let button = if disabled {
+        button.disabled(true)
+    } else {
+        button
+    };
     button.into_any_element()
 }
 
@@ -192,37 +189,36 @@ fn action_footer(
         footer = footer.child(div().flex_1());
     }
 
-    footer
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("ask-skip-{iid}")))
-                        .h(px(28.))
-                        .px_2p5()
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.dim)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(t.hover).text_color(t.text))
-                        .on_click(on_skip)
-                        .child("跳过"),
-                )
-                .child(primary_pill(
-                    SharedString::from(format!("ask-next-{iid}")),
-                    primary_label,
-                    current_answered,
-                    t,
-                    on_primary,
-                )),
-        )
+    footer.child(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                div()
+                    .id(SharedString::from(format!("ask-skip-{iid}")))
+                    .h(px(28.))
+                    .px_2p5()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.dim)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(t.hover).text_color(t.text))
+                    .on_click(on_skip)
+                    .child("跳过"),
+            )
+            .child(primary_pill(
+                SharedString::from(format!("ask-next-{iid}")),
+                primary_label,
+                current_answered,
+                t,
+                on_primary,
+            )),
+    )
 }
 
 fn card_shell(id: SharedString, t: &Palette) -> gpui_kit::Stateful<Div> {
@@ -303,9 +299,10 @@ fn render_structured(
         .gap_2()
         .when(collapsed, |row| {
             let iid_expand = iid.clone();
-            row.cursor_pointer().on_click(cx.listener(move |store, _, _, cx| {
-                store.ask_toggle_collapsed(&iid_expand, cx);
-            }))
+            row.cursor_pointer()
+                .on_click(cx.listener(move |store, _, _, cx| {
+                    store.ask_toggle_collapsed(&iid_expand, cx);
+                }))
         })
         .child(
             div().mt(px(2.)).flex_shrink_0().child(
@@ -431,7 +428,11 @@ fn render_structured(
                 IconName::ChevronDown
             },
             t.dim,
-            if collapsed { "展开提问" } else { "折叠提问" },
+            if collapsed {
+                "展开提问"
+            } else {
+                "折叠提问"
+            },
             false,
             t,
             cx.listener(move |store, _, _, cx| {
@@ -746,9 +747,10 @@ fn render_fallback(
                 .gap_2()
                 .when(collapsed, |row| {
                     let iid_expand = iid.clone();
-                    row.cursor_pointer().on_click(cx.listener(move |store, _, _, cx| {
-                        store.ask_toggle_collapsed(&iid_expand, cx);
-                    }))
+                    row.cursor_pointer()
+                        .on_click(cx.listener(move |store, _, _, cx| {
+                            store.ask_toggle_collapsed(&iid_expand, cx);
+                        }))
                 })
                 .child(
                     Icon::new(IconName::CircleQuestionMark)
@@ -779,7 +781,11 @@ fn render_fallback(
                         IconName::ChevronDown
                     },
                     t.dim,
-                    if collapsed { "展开提问" } else { "折叠提问" },
+                    if collapsed {
+                        "展开提问"
+                    } else {
+                        "折叠提问"
+                    },
                     false,
                     t,
                     cx.listener(move |store, _, _, cx| {

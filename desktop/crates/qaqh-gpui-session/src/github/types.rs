@@ -36,10 +36,16 @@ impl GitHubRef {
     pub fn short_label(&self) -> String {
         match &self.target {
             GitHubTarget::Number(n) => format!("{}#{n}", self.repo),
-            GitHubTarget::ActionRun { run_id, job_id: Some(job_id) } => {
+            GitHubTarget::ActionRun {
+                run_id,
+                job_id: Some(job_id),
+            } => {
                 format!("{} run #{run_id}/{job_id}", self.repo)
             }
-            GitHubTarget::ActionRun { run_id, job_id: None } => {
+            GitHubTarget::ActionRun {
+                run_id,
+                job_id: None,
+            } => {
                 format!("{} run #{run_id}", self.repo)
             }
             GitHubTarget::Commit(sha) => {
@@ -53,10 +59,16 @@ impl GitHubRef {
     pub fn full_label(&self) -> String {
         match &self.target {
             GitHubTarget::Number(n) => format!("{}/{}#{n}", self.owner, self.repo),
-            GitHubTarget::ActionRun { run_id, job_id: Some(job_id) } => {
+            GitHubTarget::ActionRun {
+                run_id,
+                job_id: Some(job_id),
+            } => {
                 format!("{}/{} · run {run_id} / job {job_id}", self.owner, self.repo)
             }
-            GitHubTarget::ActionRun { run_id, job_id: None } => {
+            GitHubTarget::ActionRun {
+                run_id,
+                job_id: None,
+            } => {
                 format!("{}/{} · run {run_id}", self.owner, self.repo)
             }
             GitHubTarget::Commit(sha) => {
@@ -90,18 +102,28 @@ impl GitHubRef {
             GitHubTarget::ActionRun { run_id, job_id } => {
                 (*run_id as usize) ^ (job_id.unwrap_or(0) as usize)
             }
-            GitHubTarget::Commit(sha) => sha.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31) ^ (b as usize)),
-            GitHubTarget::ReleaseTag(tag) => tag.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31) ^ (b as usize)),
+            GitHubTarget::Commit(sha) => sha
+                .bytes()
+                .fold(0usize, |acc, b| acc.wrapping_mul(31) ^ (b as usize)),
+            GitHubTarget::ReleaseTag(tag) => tag
+                .bytes()
+                .fold(0usize, |acc, b| acc.wrapping_mul(31) ^ (b as usize)),
         }
     }
 
     pub fn cache_key(&self) -> GitHubCacheKey {
         let target_key = match &self.target {
             GitHubTarget::Number(n) => format!("n:{n}"),
-            GitHubTarget::ActionRun { run_id, job_id: Some(job_id) } => {
+            GitHubTarget::ActionRun {
+                run_id,
+                job_id: Some(job_id),
+            } => {
                 format!("r:{run_id}:j:{job_id}")
             }
-            GitHubTarget::ActionRun { run_id, job_id: None } => format!("r:{run_id}"),
+            GitHubTarget::ActionRun {
+                run_id,
+                job_id: None,
+            } => format!("r:{run_id}"),
             GitHubTarget::Commit(sha) => format!("c:{}", sha.to_ascii_lowercase()),
             GitHubTarget::ReleaseTag(tag) => format!("t:{tag}"),
         };
@@ -137,9 +159,13 @@ impl GitHubRef {
 
     pub fn job_api_endpoint(&self) -> Option<String> {
         match &self.target {
-            GitHubTarget::ActionRun { job_id: Some(job_id), .. } => {
-                Some(format!("repos/{}/{}/actions/jobs/{job_id}", self.owner, self.repo))
-            }
+            GitHubTarget::ActionRun {
+                job_id: Some(job_id),
+                ..
+            } => Some(format!(
+                "repos/{}/{}/actions/jobs/{job_id}",
+                self.owner, self.repo
+            )),
             _ => None,
         }
     }
@@ -247,7 +273,10 @@ impl ActionRunMeta {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self.status, ActionRunStatus::Queued | ActionRunStatus::InProgress)
+        matches!(
+            self.status,
+            ActionRunStatus::Queued | ActionRunStatus::InProgress
+        )
     }
 }
 

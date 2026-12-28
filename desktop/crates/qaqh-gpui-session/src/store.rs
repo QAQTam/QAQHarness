@@ -17,19 +17,19 @@ use gpui_kit::Focusable;
 use gpui_kit::ScrollHandle;
 use gpui_kit::Subscription;
 use gpui_kit::Window;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{ListAlignment, ListState, px};
+use qaqh_config_schema::profile::ProfilesDocument;
+use qaqh_gpui_wire::bridge::BridgeRequest;
+use qaqh_protocol::{
+    AccountRequest, AskAnswer, BlockKind, BlockView, CompactionSummary, ExecSessionSnapshot,
+    GoalView, ImageRefView, InteractionView, SessionEventFrame, SessionRequest,
+    SessionSettingsPatch, SessionSummary, SubagentSummary, ToolArtifactView, ToolCallView,
+    TurnSummary, WorkspaceEntry,
+};
 use qaqh_protocol::{
     ActivityState, BlockId, ContentRef, ExecSessionId, GoalStatus, InputId, InteractionId,
     ModelSelection, SessionId, SettingOverride, ToolCallId, ToolMode, TurnId, WorkspaceId,
-};
-use qaqh_gpui_wire::bridge::BridgeRequest;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use qaqh_config_schema::profile::ProfilesDocument;
-use qaqh_protocol::{
-    AccountRequest, AskAnswer, BlockKind, BlockView, CompactionSummary, ExecSessionSnapshot,
-    GoalView, ImageRefView, InteractionView, SessionEventFrame, SessionRequest, SessionSummary,
-    SessionSettingsPatch, SubagentSummary, ToolArtifactView, ToolCallView, TurnSummary,
-    WorkspaceEntry,
 };
 
 /// 单会话事件流状态(由 V3 `StreamProgress` 映射,避免 store 依赖传输细节)。
@@ -103,7 +103,9 @@ pub enum SessionNavEvent {
         doc: String,
     },
     /// 会话已被 daemon 删除(壳层据此关闭/淘汰对应 store)。
-    SessionRemoved { session_id: SessionId },
+    SessionRemoved {
+        session_id: SessionId,
+    },
     /// 低频投影跳变:仅当会话 id / 活动态 / 回合色调 / 终端浮窗真正变化时才发。
     Projection {
         projection: crate::nav_projection::SessionProjection,
@@ -355,7 +357,7 @@ pub struct SessionStore {
     pub workspace_fs: crate::workspace_fs::WorkspaceFsState,
     /// Git 状态机（`GitxRequest` / `GitxResponse`）。
     pub git_state: crate::git_state::GitState,
-    /// 会话级被动发现的 GitHub 引用与轮询状态（纯前端增强）。
+    /// GitHub 抽屉状态：登录态与工作区脉搏（纯前端增强）。
     pub github: crate::github::GitHubSessionState,
     /// Overview 抽屉惰性控件状态。
     pub overview: crate::overview_panel::OverviewState,
@@ -377,7 +379,9 @@ impl SessionStore {
         self.composer_send(window, cx);
         self.requests = original;
     }
-    pub fn requests(&self) -> &UnboundedSender<BridgeRequest> { &self.requests }
+    pub fn requests(&self) -> &UnboundedSender<BridgeRequest> {
+        &self.requests
+    }
     pub fn new(
         session_id: SessionId,
         requests: UnboundedSender<BridgeRequest>,
@@ -397,18 +401,19 @@ impl SessionStore {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索消息…"));
         // 搜索结果随输入实时过滤,Change 驱动父视图重渲染。
         // 事件类型需显式标注:InputState 同时发 InputEvent/InputEditsEvent/NumberInputEvent。
-        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         if !draft.text.is_empty() {
-            composer.update(cx, |state, cx| state.set_value(draft.text.as_str(), window, cx));
+            composer.update(cx, |state, cx| {
+                state.set_value(draft.text.as_str(), window, cx)
+            });
         }
         // 滚动条跟随滚动位置重绘:滚动帧经 defer 通知实体(gpui list 的内部
         // 借用释放后再 update,MessageScroller 同款防借用模式)。
         let overlay = cx.new(|overlay_cx| {
             crate::timeline_overlay::TimelineOverlay::new(weak_store.clone(), overlay_cx)
         });
-        let rail = cx.new(|rail_cx| {
-            crate::turn_rail::TurnRail::new(weak_store.clone(), rail_cx)
-        });
+        let rail = cx.new(|rail_cx| crate::turn_rail::TurnRail::new(weak_store.clone(), rail_cx));
         let dock = cx.new(|dock_cx| {
             crate::composer_dock::ComposerDock::new(weak_store.clone(), &composer, window, dock_cx)
         });
@@ -481,7 +486,7 @@ impl SessionStore {
             handoff_ritual_done: HashSet::new(),
             handoff_open_ritual: None,
             handoff_open_ritual_done: false,
-provider_retry: None,
+            provider_retry: None,
             exec_sessions: Vec::new(),
             surfaces: Vec::new(),
             streaming_surfaces: std::collections::HashSet::new(),
@@ -493,7 +498,8 @@ provider_retry: None,
             timeline_list,
             overlay,
             dock,
-            timeline_items: Arc::new(Vec::new()), timeline_cache: None,
+            timeline_items: Arc::new(Vec::new()),
+            timeline_cache: None,
             terminal_panel: crate::terminal_panel::TerminalPanel::new(cx),
             settings: None,
             settings_pending: false,
@@ -527,10 +533,12 @@ provider_retry: None,
         self.catalog
             .as_ref()
             .and_then(|catalog| catalog.providers.get(provider_id))
-            .is_some_and(|provider| match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
-                qaqh_protocol::CredentialSource::ApiKey => false,
-                qaqh_protocol::CredentialSource::ChatgptPlan => !self.siwc_ready,
-                qaqh_protocol::CredentialSource::DeepseekAccount => !self.dsaccount_signed_in,
+            .is_some_and(|provider| {
+                match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
+                    qaqh_protocol::CredentialSource::ApiKey => false,
+                    qaqh_protocol::CredentialSource::ChatgptPlan => !self.siwc_ready,
+                    qaqh_protocol::CredentialSource::DeepseekAccount => !self.dsaccount_signed_in,
+                }
             })
     }
 
@@ -603,11 +611,23 @@ provider_retry: None,
         if !matches!(self.stream, StreamState::Open) {
             return Some("等待连接恢复");
         }
-        if self.snapshot_pending { return Some("会话状态正在同步"); }
-        if self.handoff_seal.is_some() { return Some("当前会话已封箱，请在后继会话继续"); }
-        if self.attachment_state.is_pending() { return Some("附件正在准备"); }
-        if self.outbox.as_ref().is_some_and(|o| matches!(o.state,
-            qaqh_gpui_wire::delivery::DeliveryState::Sending | qaqh_gpui_wire::delivery::DeliveryState::Accepted | qaqh_gpui_wire::delivery::DeliveryState::Uncertain)) {
+        if self.snapshot_pending {
+            return Some("会话状态正在同步");
+        }
+        if self.handoff_seal.is_some() {
+            return Some("当前会话已封箱，请在后继会话继续");
+        }
+        if self.attachment_state.is_pending() {
+            return Some("附件正在准备");
+        }
+        if self.outbox.as_ref().is_some_and(|o| {
+            matches!(
+                o.state,
+                qaqh_gpui_wire::delivery::DeliveryState::Sending
+                    | qaqh_gpui_wire::delivery::DeliveryState::Accepted
+                    | qaqh_gpui_wire::delivery::DeliveryState::Uncertain
+            )
+        }) {
             return Some("上一条消息尚未确认，请先重试或撤回");
         }
         if !self.interactions.is_empty() {
@@ -634,7 +654,11 @@ provider_retry: None,
     }
 
     /// 发送 composer 内容:同帧清空输入框并由时间线乐观气泡占位;受阻返回原因,空文本静默忽略。
-    pub fn composer_send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<&'static str> {
+    pub fn composer_send(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
         crate::optimistic::composer_send(self, window, cx)
     }
 
@@ -653,14 +677,14 @@ provider_retry: None,
             return None;
         }
         let command_id = qaqh_gpui_wire::ids::new_id("cmd");
-        let input_id = match InputId::new(format!("handoff-doc:{}:manual", from_session_id.as_str()))
-        {
-            Ok(input_id) => input_id,
-            Err(error) => {
-                self.operation_error = Some(format!("交接输入 id 生成失败：{error}"));
-                return Some("交接文档未能发送");
-            }
-        };
+        let input_id =
+            match InputId::new(format!("handoff-doc:{}:manual", from_session_id.as_str())) {
+                Ok(input_id) => input_id,
+                Err(error) => {
+                    self.operation_error = Some(format!("交接输入 id 生成失败：{error}"));
+                    return Some("交接文档未能发送");
+                }
+            };
         self.pending_send = Some(PendingSend {
             input_id,
             text,
@@ -785,12 +809,12 @@ provider_retry: None,
             cx.notify();
             return;
         }
-        let _ = self.requests.unbounded_send(BridgeRequest::Session(
-            SessionRequest::Truncate {
+        let _ = self
+            .requests
+            .unbounded_send(BridgeRequest::Session(SessionRequest::Truncate {
                 session_id: self.session_id.clone(),
                 turn_id,
-            },
-        ));
+            }));
         if let Some(text) = prefill_text {
             self.composer.update(cx, |composer, cx| {
                 composer.set_value(text.as_str(), window, cx);
@@ -803,28 +827,30 @@ provider_retry: None,
 
     /// goal 控制(ADR-0015):`SetGoal` 一次给齐正文/状态/预算(V3 语义)。
     pub fn goal_set(&mut self, objective: String, status: GoalStatus, token_budget: Option<u64>) {
-        let _ = self.requests.unbounded_send(BridgeRequest::Session(
-            SessionRequest::SetGoal {
+        let _ = self
+            .requests
+            .unbounded_send(BridgeRequest::Session(SessionRequest::SetGoal {
                 session_id: self.session_id.clone(),
                 objective,
                 status: Some(status),
                 token_budget,
-            },
-        ));
+            }));
     }
 
     /// 状态迁移:沿用当前目标正文,只改状态(`SetGoal` 是全量写)。
     pub fn goal_transition(&mut self, status: GoalStatus) {
-        let Some(goal) = self.goal.clone() else { return };
+        let Some(goal) = self.goal.clone() else {
+            return;
+        };
         self.goal_set(goal.objective, status, goal.token_budget);
     }
 
     pub fn goal_clear(&mut self) {
-        let _ = self.requests.unbounded_send(BridgeRequest::Session(
-            SessionRequest::ClearGoal {
+        let _ = self
+            .requests
+            .unbounded_send(BridgeRequest::Session(SessionRequest::ClearGoal {
                 session_id: self.session_id.clone(),
-            },
-        ));
+            }));
     }
     fn new_ask_draft(
         interaction_id: &InteractionId,
@@ -845,16 +871,12 @@ provider_retry: None,
                     InputEvent::Change => {
                         let has_text = !field.read(cx).value().trim().is_empty();
                         if has_text {
-                            if let Some((_, draft)) = store
-                                .ask_drafts
-                                .iter_mut()
-                                .find(|(id, _)| id == &iid_sub)
+                            if let Some((_, draft)) =
+                                store.ask_drafts.iter_mut().find(|(id, _)| id == &iid_sub)
                             {
                                 let is_multiple =
                                     draft.multiples.get(q_idx).copied().unwrap_or(false);
-                                if !is_multiple
-                                    && let Some(slot) = draft.answers.get_mut(q_idx)
-                                {
+                                if !is_multiple && let Some(slot) = draft.answers.get_mut(q_idx) {
                                     slot.clear();
                                 }
                                 if let Some(flag) = draft.skipped.get_mut(q_idx) {
@@ -1034,11 +1056,7 @@ provider_retry: None,
         }
     }
 
-    pub fn ask_toggle_collapsed(
-        &mut self,
-        interaction_id: &InteractionId,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn ask_toggle_collapsed(&mut self, interaction_id: &InteractionId, cx: &mut Context<Self>) {
         if let Some((_, draft)) = self
             .ask_drafts
             .iter_mut()
@@ -1341,7 +1359,12 @@ provider_retry: None,
     /// 侧栏终态着色:本会话最近一回合的权威结果。Finished 无错 = ok(true),
     /// Interrupted 或带错 = bad(false);无终态回合 = None(保持 run-status 点)。
     pub fn last_turn_tone(&self) -> Option<bool> {
-        let terminal = &self.turns.iter().rev().find(|turn| turn.terminal.is_some())?.terminal;
+        let terminal = &self
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| turn.terminal.is_some())?
+            .terminal;
         terminal.as_ref().map(|terminal| terminal.is_success())
     }
 
@@ -1382,9 +1405,7 @@ provider_retry: None,
     }
 
     pub fn is_tool_mode_locked(&self) -> bool {
-        !self.turns.is_empty()
-            || !self.entries.is_empty()
-            || self.activity != ActivityState::Idle
+        !self.turns.is_empty() || !self.entries.is_empty() || self.activity != ActivityState::Idle
     }
 
     /// 工具模式切换；会话开始后禁止中途切换。
@@ -1449,13 +1470,16 @@ provider_retry: None,
         let routing_only_input = match &self.model_params_routing_only {
             Some(input) => input.clone(),
             None => {
-                let input =
-                    cx.new(|cx| InputState::new(window, cx).placeholder("如 tencent/fp8；留空继承默认"));
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("如 tencent/fp8；留空继承默认")
+                });
                 self.model_params_routing_only = Some(input.clone());
                 input
             }
         };
-        routing_only_input.update(cx, |state, cx| state.set_value(&routing_only_val, window, cx));
+        routing_only_input.update(cx, |state, cx| {
+            state.set_value(&routing_only_val, window, cx)
+        });
 
         let custom_tools_input = match &self.model_params_custom_tools {
             Some(input) => input.clone(),
@@ -1465,7 +1489,9 @@ provider_retry: None,
                 input
             }
         };
-        custom_tools_input.update(cx, |state, cx| state.set_value(&custom_tools_val, window, cx));
+        custom_tools_input.update(cx, |state, cx| {
+            state.set_value(&custom_tools_val, window, cx)
+        });
 
         self.model_params_open = true;
         cx.notify();
@@ -1646,23 +1672,23 @@ pub fn model_options_from(catalog: &ProfilesDocument) -> Vec<ModelSelection> {
         .providers
         .iter()
         .flat_map(|(provider_id, provider)| {
-            provider
-                .models
-                .keys()
-                .map(move |model_id| ModelSelection {
-                    provider_id: provider_id.clone(),
-                    model_id: model_id.clone(),
-                    options: Default::default(),
-                })
+            provider.models.keys().map(move |model_id| ModelSelection {
+                provider_id: provider_id.clone(),
+                model_id: model_id.clone(),
+                options: Default::default(),
+            })
         })
         .filter(|model| {
-            qaqh_config_schema::profile::resolve_model_selection(catalog, &profile_selection(model)).is_ok()
+            qaqh_config_schema::profile::resolve_model_selection(catalog, &profile_selection(model))
+                .is_ok()
         })
         .collect()
 }
 
 /// 配置文档的模型选择 → V3 会话绑定(同名字段跨 crate 的唯二接缝之一)。
-pub fn selection_from_profile(selection: &qaqh_config_schema::profile::ModelSelection) -> ModelSelection {
+pub fn selection_from_profile(
+    selection: &qaqh_config_schema::profile::ModelSelection,
+) -> ModelSelection {
     ModelSelection {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
@@ -1680,7 +1706,9 @@ pub fn selection_from_profile(selection: &qaqh_config_schema::profile::ModelSele
 }
 
 /// V3 会话绑定 → 配置文档的模型选择(目录解析/预设匹配用)。
-pub fn profile_selection(selection: &ModelSelection) -> qaqh_config_schema::profile::ModelSelection {
+pub fn profile_selection(
+    selection: &ModelSelection,
+) -> qaqh_config_schema::profile::ModelSelection {
     qaqh_config_schema::profile::ModelSelection {
         provider_id: selection.provider_id.clone(),
         model_id: selection.model_id.clone(),
@@ -1770,7 +1798,9 @@ pub struct TodoRow {
 pub fn todos_from(value: &qaqh_protocol::TodoListSnapshot) -> Vec<TodoRow> {
     // D1-1 §6.4：TodoItemView 收敛后 status 为 TodoStatus 强类型（snake_case
     // wire 值与旧字符串词表逐字节一致）。
-    value.items.iter()
+    value
+        .items
+        .iter()
         .map(|item| TodoRow {
             title: item.title.clone(),
             description: item.description.clone(),
@@ -1793,16 +1823,16 @@ pub struct WorkspaceGroup {
 }
 
 pub fn groups(sessions: &[SessionRow], workspaces: &[WorkspaceEntry]) -> Vec<WorkspaceGroup> {
-    let mut ordered: Vec<(Option<&WorkspaceEntry>, Vec<&SessionRow>)> = workspaces.iter().map(|entry| (Some(entry), Vec::new())).collect();
+    let mut ordered: Vec<(Option<&WorkspaceEntry>, Vec<&SessionRow>)> = workspaces
+        .iter()
+        .map(|entry| (Some(entry), Vec::new()))
+        .collect();
     for row in sessions {
         let workspace = row
             .workspace_id
             .as_ref()
             .and_then(|id| workspaces.iter().find(|entry| &entry.id == id));
-        match ordered
-            .iter_mut()
-            .find(|(entry, _)| *entry == workspace)
-        {
+        match ordered.iter_mut().find(|(entry, _)| *entry == workspace) {
             Some((_, rows)) => rows.push(row),
             None => ordered.push((workspace, vec![row])),
         }
@@ -1820,7 +1850,9 @@ pub fn groups(sessions: &[SessionRow], workspaces: &[WorkspaceEntry]) -> Vec<Wor
             });
             WorkspaceGroup {
                 id: entry.map(|entry| entry.id.clone()),
-                title: entry.map(|entry| entry.title.clone()).unwrap_or_else(|| "未分组".into()),
+                title: entry
+                    .map(|entry| entry.title.clone())
+                    .unwrap_or_else(|| "未分组".into()),
                 rows,
             }
         })
@@ -2011,17 +2043,25 @@ pub fn next_model<'a>(
     options: &'a [ModelSelection],
     current: Option<&ModelSelection>,
 ) -> Option<&'a ModelSelection> {
-    let current = current.and_then(|current| options.iter().find(|model| {
-        model.provider_id == current.provider_id && model.model_id == current.model_id
-    }));
+    let current = current.and_then(|current| {
+        options.iter().find(|model| {
+            model.provider_id == current.provider_id && model.model_id == current.model_id
+        })
+    });
     next_option(options, current)
 }
 
-pub fn model_effort_levels(catalog: &qaqh_config_schema::profile::ProfilesDocument, model: &ModelSelection) -> Vec<String> {
-    catalog.providers.get(&model.provider_id)
+pub fn model_effort_levels(
+    catalog: &qaqh_config_schema::profile::ProfilesDocument,
+    model: &ModelSelection,
+) -> Vec<String> {
+    catalog
+        .providers
+        .get(&model.provider_id)
         .and_then(|provider| provider.models.get(&model.model_id))
         .filter(|model| model.capabilities.reasoning)
-        .map(|model| model.reasoning_levels.clone()).unwrap_or_default()
+        .map(|model| model.reasoning_levels.clone())
+        .unwrap_or_default()
 }
 
 pub fn model_default_effort(
@@ -2036,7 +2076,6 @@ pub fn model_default_effort(
         .and_then(|model| model.defaults.reasoning_effort.clone())
         .filter(|effort| !effort.is_empty())
 }
-
 
 impl SessionStore {
     pub fn apply_surface_op(&mut self, op: qaqh_protocol::a2ui::A2uiSurfaceOp) {

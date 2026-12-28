@@ -95,6 +95,9 @@ mod tests {
     #[test]
     fn sanitize_single_line_replaces_line_breaks() {
         assert_eq!(sanitize_single_line("a\nb\rc").as_ref(), "a b c");
-        assert_eq!(sanitize_single_line("TitleBar.cpp:248").as_ref(), "TitleBar.cpp:248");
+        assert_eq!(
+            sanitize_single_line("TitleBar.cpp:248").as_ref(),
+            "TitleBar.cpp:248"
+        );
     }
 }

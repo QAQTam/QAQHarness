@@ -139,9 +139,8 @@ pub(crate) fn render_streaming_document(
                             let el = crate::a2ui::anchor::render_anchor_element(
                                 surface_id, &session, cx, t,
                             );
-                            stack = stack.child(
-                                div().w_full().max_w(prose_max).mx_auto().px_4().child(el),
-                            );
+                            stack = stack
+                                .child(div().w_full().max_w(prose_max).mx_auto().px_4().child(el));
                         }
                     }
                 }
@@ -175,15 +174,24 @@ mod tests {
     #[test]
     fn contains_pipe_simd_matches_scalar_across_lengths_and_positions() {
         assert!(!contains_pipe_simd(""));
-        assert!(!contains_pipe_simd("纯中文与 ASCII 段落没有任何表格管道符 0123456789abcdef"));
+        assert!(!contains_pipe_simd(
+            "纯中文与 ASCII 段落没有任何表格管道符 0123456789abcdef"
+        ));
         assert!(contains_pipe_simd("| col |"));
         assert!(contains_pipe_simd(&format!("{}|tail", "a".repeat(31))));
-        assert!(contains_pipe_simd(&format!("{}|mid{}", "x".repeat(48), "y".repeat(19))));
+        assert!(contains_pipe_simd(&format!(
+            "{}|mid{}",
+            "x".repeat(48),
+            "y".repeat(19)
+        )));
     }
 
     #[test]
     fn streaming_prefix_ranges_stay_stable_as_tail_grows_and_never_split_fences() {
-        let block1 = format!("{}\n\n", "第一段稳定正文，用于验证前缀块封口后永不变动。".repeat(16));
+        let block1 = format!(
+            "{}\n\n",
+            "第一段稳定正文，用于验证前缀块封口后永不变动。".repeat(16)
+        );
         let fenced = format!(
             "```rust\n{}\n\n{}\n```\n\n",
             "let a = 1;".repeat(40),

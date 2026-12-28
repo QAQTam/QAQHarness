@@ -5,12 +5,10 @@
 //! - 行内表单：新增/编辑（名称、ID、可执行文件路径、参数、环境变量、启用）。
 //! - 操作：测试握手、启用/停用、编辑、删除（内置 `agy` 不可删除，只能编辑/停用）。
 
-use gpui_kit::prelude::*;
 use gpui_kit::component::input::Input;
+use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, px};
-use qaqh_gpui_kit::kit::{
-    BtnKind, RADIUS_CARD, RADIUS_CHIP, button, card_padded, pill, soft,
-};
+use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, RADIUS_CHIP, button, card_padded, pill, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
@@ -21,14 +19,10 @@ use crate::daemon::DaemonStore;
 
 fn availability_badge(agent: &AcpAgentView, t: &Palette) -> Div {
     let (label, color) = match &agent.availability {
-        AcpAvailability::Ready { resolved_path } => {
-            (format!("已就绪 · {resolved_path}"), t.accent)
-        }
+        AcpAvailability::Ready { resolved_path } => (format!("已就绪 · {resolved_path}"), t.accent),
         AcpAvailability::NotFound => ("未检测到".to_string(), t.warn),
         AcpAvailability::Disabled => ("已禁用".to_string(), t.faint),
-        AcpAvailability::ProbeFailed { reason } => {
-            (format!("握手失败 · {reason}"), t.bad)
-        }
+        AcpAvailability::ProbeFailed { reason } => (format!("握手失败 · {reason}"), t.bad),
     };
     pill(&label, color, t)
 }
@@ -97,7 +91,8 @@ fn save_form(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
         Ok(agent) => {
             let id = agent.id.clone();
             send_config(daemon, ConfigRequest::UpsertAcpAgent { agent });
-            daemon.acp_settings.notice = Some(format!("已保存 ACP Agent `{id}`，请测试握手确认可用性"));
+            daemon.acp_settings.notice =
+                Some(format!("已保存 ACP Agent `{id}`，请测试握手确认可用性"));
             daemon.acp_settings.cancel();
         }
         Err(error) => {
@@ -119,7 +114,11 @@ fn row_actions(
         cx,
         BtnKind::Soft,
         "acp-probe",
-        if probing { "探测中…" } else { "测试握手" },
+        if probing {
+            "探测中…"
+        } else {
+            "测试握手"
+        },
         t,
         cx.listener(move |daemon, _, _, cx| {
             probe(daemon, id_for_probe.clone(), cx);
@@ -157,8 +156,11 @@ fn row_actions(
                         },
                     },
                 );
-                daemon.acp_settings.notice =
-                    Some(format!("已{} ACP Agent `{}`", if enabled { "停用" } else { "启用" }, agent_id));
+                daemon.acp_settings.notice = Some(format!(
+                    "已{} ACP Agent `{}`",
+                    if enabled { "停用" } else { "启用" },
+                    agent_id
+                ));
                 cx.notify();
             }),
         ))
@@ -299,12 +301,7 @@ fn agent_card(
                 )
                 .child(availability_badge(agent, t)),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.dim)
-                .child(command_line),
-        )
+        .child(div().text_xs().text_color(t.dim).child(command_line))
         .children(env_summary.map(|text| div().text_xs().text_color(t.faint).child(text)))
         .children(probe_line.map(|text| div().text_xs().text_color(t.dim).child(text)))
         .child(row_actions(agent, probing, t, cx))
@@ -352,7 +349,15 @@ fn form_view(
     // 渲染期禁止把草稿回写进输入框：set_value 会覆盖用户刚输入的文字并重置光标，
     // 且无条件 notify 会驱动重复重绘。同步只在打开表单的按钮回调里做。
 
-    let id_input = text_field(daemon, window, cx, FormField::Id, "Agent ID（slug，如 my-acp）", creating, t);
+    let id_input = text_field(
+        daemon,
+        window,
+        cx,
+        FormField::Id,
+        "Agent ID（slug，如 my-acp）",
+        creating,
+        t,
+    );
     let name_input = text_field(daemon, window, cx, FormField::Name, "展示名称", true, t);
     let command_input = text_field(
         daemon,
@@ -363,8 +368,24 @@ fn form_view(
         true,
         t,
     );
-    let args_input = text_field(daemon, window, cx, FormField::Args, "启动参数（空白或换行分隔）", true, t);
-    let env_input = text_field(daemon, window, cx, FormField::Env, "环境变量（每行 KEY=VALUE）", true, t);
+    let args_input = text_field(
+        daemon,
+        window,
+        cx,
+        FormField::Args,
+        "启动参数（空白或换行分隔）",
+        true,
+        t,
+    );
+    let env_input = text_field(
+        daemon,
+        window,
+        cx,
+        FormField::Env,
+        "环境变量（每行 KEY=VALUE）",
+        true,
+        t,
+    );
     let command_row = div()
         .flex()
         .items_end()
@@ -394,7 +415,8 @@ fn form_view(
                             let _ = entity.update(cx, |daemon, cx| {
                                 daemon.acp_settings.command = text.clone();
                                 if let Some(input) = daemon.acp_settings.command_input.clone() {
-                                    input.update(cx, |input, cx| input.set_value(&text, window, cx));
+                                    input
+                                        .update(cx, |input, cx| input.set_value(&text, window, cx));
                                 }
                                 cx.notify();
                             });
@@ -407,7 +429,11 @@ fn form_view(
         ));
     let enabled_btn = button(
         cx,
-        if enabled { BtnKind::Soft } else { BtnKind::Ghost },
+        if enabled {
+            BtnKind::Soft
+        } else {
+            BtnKind::Ghost
+        },
         "acp-form-enabled",
         if enabled { "已启用" } else { "已停用" },
         t,
@@ -436,7 +462,14 @@ fn form_view(
                     "编辑 ACP Agent"
                 }),
         )
-        .child(div().flex().gap_2().items_start().child(id_input).child(name_input))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_start()
+                .child(id_input)
+                .child(name_input),
+        )
         .child(command_row)
         .child(args_input)
         .child(env_input)
@@ -471,7 +504,7 @@ fn form_view(
                             t,
                             cx.listener(|daemon, _, _, cx| {
                                 read_inputs(daemon, cx);
-        save_form(daemon, cx);
+                                save_form(daemon, cx);
                             }),
                         )),
                 ),
@@ -490,51 +523,55 @@ pub fn render(
     let notice = daemon.acp_settings.notice.clone();
     let form_open = daemon.acp_settings.form_open();
 
-    let header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .pb_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.text).child("外部 ACP Agent"))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child("管理本机或自定义的 ACP CLI；每个 Agent 可单独测试握手、启停与编辑。"),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(button(
-                    cx,
-                    BtnKind::Soft,
-                    "acp-rescan",
-                    "重新扫描本机 CLI",
-                    t,
-                    cx.listener(|daemon, _, _, cx| rescan(daemon, cx)),
-                ))
-                .child(button(
-                    cx,
-                    BtnKind::Primary,
-                    "acp-add",
-                    "添加自定义 ACP",
-                    t,
-                    cx.listener(|daemon, _, window, cx| {
-                        daemon.acp_settings.begin_create();
-                        daemon.acp_settings.sync_inputs(window, cx);
-                        cx.notify();
-                    }),
-                )),
-        );
+    let header =
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pb_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text)
+                            .child("外部 ACP Agent"),
+                    )
+                    .child(div().text_xs().text_color(t.dim).child(
+                        "管理本机或自定义的 ACP CLI；每个 Agent 可单独测试握手、启停与编辑。",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(button(
+                        cx,
+                        BtnKind::Soft,
+                        "acp-rescan",
+                        "重新扫描本机 CLI",
+                        t,
+                        cx.listener(|daemon, _, _, cx| rescan(daemon, cx)),
+                    ))
+                    .child(button(
+                        cx,
+                        BtnKind::Primary,
+                        "acp-add",
+                        "添加自定义 ACP",
+                        t,
+                        cx.listener(|daemon, _, window, cx| {
+                            daemon.acp_settings.begin_create();
+                            daemon.acp_settings.sync_inputs(window, cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
 
     let mut body = div().flex().flex_col().gap_2().child(header);
 

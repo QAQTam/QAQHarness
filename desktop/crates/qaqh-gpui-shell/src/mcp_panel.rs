@@ -191,11 +191,7 @@ pub fn external_section(
                                 .child(SharedString::from(candidate.name.clone())),
                         )
                         .child(pill(&format!("来源 {}", candidate.source), t.dim, t))
-                        .children(
-                            candidate
-                                .already_present
-                                .then(|| pill("已存在", t.warn, t)),
-                        )
+                        .children(candidate.already_present.then(|| pill("已存在", t.warn, t)))
                         .child(
                             div()
                                 .text_xs()

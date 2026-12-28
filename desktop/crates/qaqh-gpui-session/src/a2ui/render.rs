@@ -7,12 +7,12 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, FontWeight, Hsla, SharedString, div, px, relative};
+use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, card_padded, pill, soft};
+use qaqh_gpui_kit::theme::{ActiveTheme as _, Palette};
 use qaqh_protocol::a2ui::{
     A2uiAlign, A2uiButtonVariant, A2uiComponent, A2uiComponentKind, A2uiDirection, A2uiTextVariant,
     A2uiTone, MAX_TREE_DEPTH, SurfaceDocument,
 };
-use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, card_padded, pill, soft};
-use qaqh_gpui_kit::theme::{ActiveTheme as _, Palette};
 
 use super::cache::CachedInput;
 use super::{A2uiEvent, A2uiEventHandler, SurfaceEntityCache};
@@ -100,7 +100,16 @@ fn render_component(
                 .gap(px(f32::from(gap.unwrap_or(8))));
             col = apply_cross_align(col, *align, A2uiAlign::Stretch);
             for child_id in children {
-                col = col.child(render_node(doc, child_id, depth + 1, cache, on_event, streaming, t, cx));
+                col = col.child(render_node(
+                    doc,
+                    child_id,
+                    depth + 1,
+                    cache,
+                    on_event,
+                    streaming,
+                    t,
+                    cx,
+                ));
             }
             col.into_any_element()
         }
@@ -118,7 +127,16 @@ fn render_component(
                 .gap(px(f32::from(gap.unwrap_or(8))));
             row = apply_cross_align(row, *align, A2uiAlign::Start);
             for child_id in children {
-                row = row.child(render_node(doc, child_id, depth + 1, cache, on_event, streaming, t, cx));
+                row = row.child(render_node(
+                    doc,
+                    child_id,
+                    depth + 1,
+                    cache,
+                    on_event,
+                    streaming,
+                    t,
+                    cx,
+                ));
             }
             row.into_any_element()
         }
@@ -127,7 +145,12 @@ fn render_component(
             subtitle,
             child,
         } => {
-            let mut container = card_padded(t).w_full().min_w_0().flex().flex_col().gap_2p5();
+            let mut container = card_padded(t)
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2p5();
             if title.is_some() || subtitle.is_some() {
                 let mut header = div().flex().flex_col().gap_0p5();
                 if let Some(bound_title) = title {
@@ -150,7 +173,16 @@ fn render_component(
                 container = container.child(header);
             }
             container
-                .child(render_node(doc, child, depth + 1, cache, on_event, streaming, t, cx))
+                .child(render_node(
+                    doc,
+                    child,
+                    depth + 1,
+                    cache,
+                    on_event,
+                    streaming,
+                    t,
+                    cx,
+                ))
                 .into_any_element()
         }
         A2uiComponentKind::List {
@@ -162,9 +194,13 @@ fn render_component(
             let is_vertical = matches!(direction, A2uiDirection::Vertical);
             let mut list = match direction {
                 A2uiDirection::Vertical => div().w_full().min_w_0().flex().flex_col().gap(gap_px),
-                A2uiDirection::Horizontal => {
-                    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap(gap_px)
-                }
+                A2uiDirection::Horizontal => div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(gap_px),
             };
             for child_id in children {
                 list = list.child(
@@ -176,7 +212,16 @@ fn render_component(
                         .border_color(t.border_subtle)
                         .bg(t.surface_subtle)
                         .p_2()
-                        .child(render_node(doc, child_id, depth + 1, cache, on_event, streaming, t, cx)),
+                        .child(render_node(
+                            doc,
+                            child_id,
+                            depth + 1,
+                            cache,
+                            on_event,
+                            streaming,
+                            t,
+                            cx,
+                        )),
                 );
             }
             list.into_any_element()
@@ -440,9 +485,7 @@ fn render_component(
                 .into_any_element()
         }
         A2uiComponentKind::TextField {
-            label,
-            disabled,
-            ..
+            label, disabled, ..
         } => {
             let is_disabled = doc.resolve_bool(disabled);
             let mut col = div().flex().flex_col().gap_1().w_full();

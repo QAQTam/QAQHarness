@@ -71,8 +71,8 @@ pub(crate) fn split_cached(source: &str) -> Arc<[MarkdownSegment]> {
 mod tests {
     use super::{SPLIT_RUNS, guard, split_cached};
     use crate::markdown::MarkdownSegment;
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -110,10 +110,7 @@ mod tests {
             );
             match &first {
                 None => first = Some(segments),
-                Some(prev) => assert!(
-                    Arc::ptr_eq(prev, &segments),
-                    "同一文档重复拆分(未命中缓存)"
-                ),
+                Some(prev) => assert!(Arc::ptr_eq(prev, &segments), "同一文档重复拆分(未命中缓存)"),
             }
         }
         assert_eq!(

@@ -16,9 +16,7 @@ use gpui_kit::{
     Anchor, AnyElement, Div, Entity, FontWeight, Hsla, LineCap, LineJoin, PathBuilder, PathStyle,
     SharedString, StrokeOptions, Window, canvas, div, point, px,
 };
-use qaqh_gpui_kit::kit::{
-    RADIUS_CARD, RADIUS_CHIP, RADIUS_POPOVER, shadow_popover, soft,
-};
+use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_POPOVER, shadow_popover, soft};
 use qaqh_gpui_kit::motion::{effective_motion, spring_chevron};
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
@@ -37,7 +35,10 @@ pub fn progress(todos: &[TodoRow]) -> Option<(usize, usize)> {
     if todos.is_empty() {
         return None;
     }
-    let done = todos.iter().filter(|item| item.status == "completed").count();
+    let done = todos
+        .iter()
+        .filter(|item| item.status == "completed")
+        .count();
     Some((done, todos.len()))
 }
 
@@ -60,7 +61,13 @@ pub fn active_item(todos: &[TodoRow]) -> Option<&TodoRow> {
 }
 
 /// 矢量环状进度条（`canvas` 分段描边，高 DPI 清晰）。
-pub fn progress_ring(done: usize, total: usize, diameter: f32, stroke_width: f32, t: &Palette) -> Div {
+pub fn progress_ring(
+    done: usize,
+    total: usize,
+    diameter: f32,
+    stroke_width: f32,
+    t: &Palette,
+) -> Div {
     let ratio = if total == 0 {
         0.0
     } else {
@@ -72,23 +79,20 @@ pub fn progress_ring(done: usize, total: usize, diameter: f32, stroke_width: f32
     } else {
         t.accent
     };
-    div()
-        .size(px(diameter))
-        .flex_shrink_0()
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let center = bounds.center();
-                    let radius = (diameter * 0.5 - stroke_width * 0.5).max(1.0);
-                    paint_arc(window, center, radius, stroke_width, 1.0, track_color);
-                    if ratio > 0.001 {
-                        paint_arc(window, center, radius, stroke_width, ratio, fill_color);
-                    }
-                },
-            )
-            .size_full(),
+    div().size(px(diameter)).flex_shrink_0().child(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let center = bounds.center();
+                let radius = (diameter * 0.5 - stroke_width * 0.5).max(1.0);
+                paint_arc(window, center, radius, stroke_width, 1.0, track_color);
+                if ratio > 0.001 {
+                    paint_arc(window, center, radius, stroke_width, ratio, fill_color);
+                }
+            },
         )
+        .size_full(),
+    )
 }
 
 fn paint_arc(
@@ -159,7 +163,12 @@ fn todo_row_el(id: SharedString, item: &TodoRow, t: &Palette) -> gpui_kit::State
     } else {
         label.to_owned()
     };
-    if let Some(ev) = item.evidence.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ev) = item
+        .evidence
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         tip.push_str(&format!("\n原因：{ev}"));
     }
     div()
@@ -325,7 +334,9 @@ pub fn completed_badge(
                 .flex()
                 .items_center()
                 .gap_1()
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation()
+                })
                 .child(progress_ring(done, total, 12.0, 1.8, &palette))
                 .child(
                     div()
@@ -405,7 +416,10 @@ mod tests {
         assert!(should_show_inline_card(&partial));
         assert!(!all_completed(&partial));
         assert_eq!(progress(&partial), Some((1, 2)));
-        assert_eq!(active_item(&partial).map(|r| r.title.as_str()), Some("step 2"));
+        assert_eq!(
+            active_item(&partial).map(|r| r.title.as_str()),
+            Some("step 2")
+        );
 
         let done = vec![row("step 1", "completed"), row("step 2", "completed")];
         assert!(!should_show_inline_card(&done));

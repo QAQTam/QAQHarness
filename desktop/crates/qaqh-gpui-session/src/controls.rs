@@ -1,8 +1,8 @@
 //! 时间线局部控制:圆角浮动消息搜索条(Ctrl+F 唤出)+ 对话全文抄本。
-use gpui_kit::{Context, FontWeight, KeyDownEvent, SharedString, div, prelude::*, px};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
+use gpui_kit::{Context, FontWeight, KeyDownEvent, SharedString, div, prelude::*, px};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_POPOVER, shadow_popover};
 use qaqh_gpui_kit::theme::ActiveTheme as _;
 
@@ -20,7 +20,10 @@ pub fn conversation_text(store: &SessionStore) -> String {
 }
 
 /// 圆角浮动消息搜索条:唯一入口是 Ctrl+F(根层快捷键),Escape 或关闭按钮收起。
-pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gpui_kit::AnyElement> {
+pub fn search(
+    store: &SessionStore,
+    cx: &mut Context<SessionStore>,
+) -> Option<gpui_kit::AnyElement> {
     if !store.search_open {
         return None;
     }
@@ -58,7 +61,11 @@ pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gp
         .flex()
         .items_center()
         .gap_2()
-        .child(Icon::new(IconName::Search).with_size(Size::XSmall).text_color(t.dim))
+        .child(
+            Icon::new(IconName::Search)
+                .with_size(Size::XSmall)
+                .text_color(t.dim),
+        )
         .child(
             div()
                 .id("message-search-input")
@@ -88,7 +95,11 @@ pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gp
                     store.search_open = false;
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.dim)),
+                .child(
+                    Icon::new(IconName::X)
+                        .with_size(Size::XSmall)
+                        .text_color(t.dim),
+                ),
         );
 
     let results = (!matches.is_empty()).then(|| {
@@ -103,9 +114,14 @@ pub fn search(store: &SessionStore, cx: &mut Context<SessionStore>) -> Option<gp
             .border_t_1()
             .border_color(t.border_subtle)
             .children(matches.into_iter().map(|(entry_index, preview)| {
-                let collapse_work_trace = qaqh_gpui_kit::settings::get(cx).behavior.collapse_work_trace;
-                let (target_index, trace_key) =
-                    crate::timeline::display_index_for_entry(store, collapse_work_trace, entry_index);
+                let collapse_work_trace = qaqh_gpui_kit::settings::get(cx)
+                    .behavior
+                    .collapse_work_trace;
+                let (target_index, trace_key) = crate::timeline::display_index_for_entry(
+                    store,
+                    collapse_work_trace,
+                    entry_index,
+                );
                 div()
                     .id(("search-hit", entry_index))
                     .flex_shrink_0()

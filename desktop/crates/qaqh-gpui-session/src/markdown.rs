@@ -17,8 +17,8 @@ use gpui_kit::base::text::{
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, HighlightStyle, Hsla, Overflow, SharedString,
-    StyleRefinement, WeakEntity, Window, div, px, relative, rems,
+    AnyElement, App, ClipboardItem, HighlightStyle, Hsla, Overflow, SharedString, StyleRefinement,
+    WeakEntity, Window, div, px, relative, rems,
 };
 use qaqh_gpui_kit::icons::{AppIcon, file_icon, render_app_icon};
 use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, soft};
@@ -93,10 +93,7 @@ fn classify_href(url: &str) -> Option<LinkTarget> {
 }
 
 fn web_host(url: &str) -> &str {
-    let rest = url
-        .split_once("://")
-        .map(|(_, after)| after)
-        .unwrap_or(url);
+    let rest = url.split_once("://").map(|(_, after)| after).unwrap_or(url);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     authority.split(':').next().unwrap_or("")
 }
@@ -155,7 +152,10 @@ fn link_icons(target: &LinkTarget) -> ((AppIcon, IconRole), Option<(IconName, Ic
                 "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "env" | "lock"
             ) {
                 (IconName::FileCog, IconRole::Dim)
-            } else if matches!(ext.as_str(), "md" | "mdx" | "markdown" | "rst" | "txt" | "adoc") {
+            } else if matches!(
+                ext.as_str(),
+                "md" | "mdx" | "markdown" | "rst" | "txt" | "adoc"
+            ) {
                 (IconName::FileText, IconRole::Web)
             } else if matches!(ext.as_str(), "json" | "jsonc" | "jsonl") {
                 (IconName::FileBraces, IconRole::Type)
@@ -203,7 +203,10 @@ fn link_icons(target: &LinkTarget) -> ((AppIcon, IconRole), Option<(IconName, Ic
                 (IconName::Database, IconRole::Type)
             } else if matches!(ext.as_str(), "diff" | "patch") {
                 (IconName::FileDiff, IconRole::Shell)
-            } else if matches!(ext.as_str(), "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar") {
+            } else if matches!(
+                ext.as_str(),
+                "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar"
+            ) {
                 (IconName::FileArchive, IconRole::Dim)
             } else if matches!(ext.as_str(), "csv" | "tsv" | "xlsx") {
                 (IconName::FileSpreadsheet, IconRole::Shell)
@@ -265,8 +268,10 @@ impl MarkdownPlugin for LinkIconPlugin {
                         trimmed.to_owned()
                     }
                 };
-                let is_code =
-                    matches!(link.children.as_slice(), [markdown_ast::Node::InlineCode(_)]);
+                let is_code = matches!(
+                    link.children.as_slice(),
+                    [markdown_ast::Node::InlineCode(_)]
+                );
                 let data = LinkIconData {
                     label: label.clone(),
                     target,
@@ -302,7 +307,14 @@ impl MarkdownPlugin for LinkIconPlugin {
         let id_offset = node.source_range().map_or(0, |r| r.start);
         if let LinkTarget::GitHub(gh_ref) = data.target {
             return Some(crate::github::render_github_pill(
-                gh_ref, data.label, id_offset, context, self.session.clone(), &t, window, cx,
+                gh_ref,
+                data.label,
+                id_offset,
+                context,
+                self.session.clone(),
+                &t,
+                window,
+                cx,
             ));
         }
 
@@ -311,20 +323,37 @@ impl MarkdownPlugin for LinkIconPlugin {
         let (label_view, baseline) = if data.is_code {
             let mono = qaqh_gpui_kit::fonts::mono_font_family();
             let font_size = context.font_size() * crate::inline_pill::INLINE_CODE_FONT_SCALE;
-            let metrics =
-                crate::inline_pill::measure(&data.label, font_size, Some(mono.clone()), context, window);
+            let metrics = crate::inline_pill::measure(
+                &data.label,
+                font_size,
+                Some(mono.clone()),
+                context,
+                window,
+            );
             let el = div()
-                .px(px(4.)).py(px(1.)).rounded(px(4.))
-                .bg(t.code_bg).border_1().border_color(t.border_subtle)
-                .font_family(mono).text_size(metrics.font_size).line_height(metrics.glyph_height())
-                .text_color(t.code_fg).child(SharedString::from(data.label))
+                .px(px(4.))
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(t.code_bg)
+                .border_1()
+                .border_color(t.border_subtle)
+                .font_family(mono)
+                .text_size(metrics.font_size)
+                .line_height(metrics.glyph_height())
+                .text_color(t.code_fg)
+                .child(SharedString::from(data.label))
                 .into_any_element();
-            (el, Some(metrics.baseline_with_sibling_icon(px(2.), px(13.))))
+            (
+                el,
+                Some(metrics.baseline_with_sibling_icon(px(2.), px(13.))),
+            )
         } else {
             let el = div()
-                .text_size(context.font_size()).line_height(context.line_height())
+                .text_size(context.font_size())
+                .line_height(context.line_height())
                 .text_color(if is_web { t.syn_function } else { t.text })
-                .underline().child(SharedString::from(data.label))
+                .underline()
+                .child(SharedString::from(data.label))
                 .into_any_element();
             (el, None)
         };
@@ -332,8 +361,13 @@ impl MarkdownPlugin for LinkIconPlugin {
         let target = data.target;
         let session = self.session.clone();
         let mut row = div()
-            .id(("md-link-icon", id_offset)).px(px(2.)).rounded(px(4.))
-            .flex().items_center().gap(px(3.)).cursor_pointer()
+            .id(("md-link-icon", id_offset))
+            .px(px(2.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .cursor_pointer()
             .hover(|style| style.bg(t.hover))
             .on_click(move |_, _, cx| match &target {
                 LinkTarget::Web(url) => cx.open_url(url),
@@ -349,7 +383,11 @@ impl MarkdownPlugin for LinkIconPlugin {
             .child(label_view);
 
         if let Some((trail_icon, trail_role)) = trail {
-            row = row.child(Icon::new(trail_icon).with_size(Size::XSmall).text_color(trail_role.color(&t)));
+            row = row.child(
+                Icon::new(trail_icon)
+                    .with_size(Size::XSmall)
+                    .text_color(trail_role.color(&t)),
+            );
         }
         let inline = InlineElement::new(row);
         Some(match baseline {
@@ -473,7 +511,12 @@ fn build_text_view_style(t: &Palette, compact: bool, scroll_tables: bool) -> Tex
 
 fn cached_theme_assets(
     t: &Palette,
-) -> (TextViewStyle, TextViewStyle, TextViewStyle, CodeBlockHighlighter) {
+) -> (
+    TextViewStyle,
+    TextViewStyle,
+    TextViewStyle,
+    CodeBlockHighlighter,
+) {
     let key = StyleCacheKey {
         stage: t.stage,
         text: t.text,
@@ -517,10 +560,7 @@ fn cached_theme_assets(
     })
 }
 
-fn attach_link_handler(
-    view: TextView,
-    session: WeakEntity<SessionStore>,
-) -> TextView {
+fn attach_link_handler(view: TextView, session: WeakEntity<SessionStore>) -> TextView {
     view.on_link_click(move |url, _, _, cx| {
         if is_http_url(url.as_ref()) {
             cx.open_url(url.as_ref());
@@ -729,7 +769,11 @@ fn build_document_view(
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_code.to_string()));
                         })
-                        .child(Icon::new(IconName::Copy).with_size(Size::XSmall).text_color(t.dim))
+                        .child(
+                            Icon::new(IconName::Copy)
+                                .with_size(Size::XSmall)
+                                .text_color(t.dim),
+                        )
                         .child("复制"),
                 )
         })
@@ -849,13 +893,20 @@ pub fn render_document_breakout(
     let table_max = px(qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX + TABLE_BREAKOUT_EXTRA_PX);
     let Some(segments) = (crate::markdown_stream::contains_pipe_simd(source)
         || source.contains("[[surface:"))
-        .then(|| crate::sealed_row::split_cached(source))
-        .filter(|segs| {
-            segs.iter()
-                .any(|seg| matches!(seg, MarkdownSegment::Table { .. } | MarkdownSegment::Surface { .. }))
+    .then(|| crate::sealed_row::split_cached(source))
+    .filter(|segs| {
+        segs.iter().any(|seg| {
+            matches!(
+                seg,
+                MarkdownSegment::Table { .. } | MarkdownSegment::Surface { .. }
+            )
         })
-    else {
-        return div().w_full().max_w(prose_max).mx_auto().px_4()
+    }) else {
+        return div()
+            .w_full()
+            .max_w(prose_max)
+            .mx_auto()
+            .px_4()
             .child(render_document(base_id, source, extensions, session, t, ty))
             .into_any_element();
     };
@@ -996,11 +1047,7 @@ pub fn render_inline(
 }
 
 /// 渲染紧凑纯交互友好行内 Markdown(禁用选中/外链拦截,避免抢占选项行整行点击)。
-pub fn render_inline_plain(
-    id: impl Into<SharedString>,
-    source: &str,
-    t: &Palette,
-) -> AnyElement {
+pub fn render_inline_plain(id: impl Into<SharedString>, source: &str, t: &Palette) -> AnyElement {
     let (_, _, compact_style, highlighter) = cached_theme_assets(t);
     TextView::markdown(id.into(), source.to_owned())
         .style(compact_style)
@@ -1024,21 +1071,28 @@ mod tests {
             link_icons(&classify_href("https://example.com/docs").expect("web"));
         assert_eq!(web_icon, AppIcon::Lucide(IconName::Globe));
 
-        let ((lic_icon, _), _) =
-            link_icons(&classify_href("LICENSE-MIT").expect("license"));
+        let ((lic_icon, _), _) = link_icons(&classify_href("LICENSE-MIT").expect("license"));
         assert_eq!(lic_icon, AppIcon::Lucide(IconName::Copyright));
 
-        let ((git_icon, _), _) =
-            link_icons(&classify_href(".gitignore").expect("gitignore"));
-        assert_eq!(git_icon, AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Git));
+        let ((git_icon, _), _) = link_icons(&classify_href(".gitignore").expect("gitignore"));
+        assert_eq!(
+            git_icon,
+            AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Git)
+        );
 
-        let ((cfg_icon, _), _) =
-            link_icons(&classify_href("Cargo.toml").expect("cargo"));
-        assert_eq!(cfg_icon, AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Rust));
+        let ((cfg_icon, _), _) = link_icons(&classify_href("Cargo.toml").expect("cargo"));
+        assert_eq!(
+            cfg_icon,
+            AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Rust)
+        );
 
-        let ((rs_icon, _), _) =
-            link_icons(&classify_href("crates/qaqh-gpui-shell/src/sidebar.rs#L10-L20").expect("rs"));
-        assert_eq!(rs_icon, AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Rust));
+        let ((rs_icon, _), _) = link_icons(
+            &classify_href("crates/qaqh-gpui-shell/src/sidebar.rs#L10-L20").expect("rs"),
+        );
+        assert_eq!(
+            rs_icon,
+            AppIcon::Brand(qaqh_gpui_kit::icons::BrandIcon::Rust)
+        );
     }
 
     #[test]

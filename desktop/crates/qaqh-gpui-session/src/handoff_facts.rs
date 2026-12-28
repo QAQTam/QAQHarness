@@ -9,7 +9,10 @@ use crate::store::HandoffFacts;
 
 /// handoff 工具调用 → 交接事实。主判据 = 机器面 `handed_off === true`;
 /// 文档正文优先取 args(output 里的同名字段只作冗余兜底),没有正文不配叫交接。
-pub fn handoff_facts(tool: &ToolCallView, text_of: impl Fn(&ContentRef) -> String) -> Option<HandoffFacts> {
+pub fn handoff_facts(
+    tool: &ToolCallView,
+    text_of: impl Fn(&ContentRef) -> String,
+) -> Option<HandoffFacts> {
     if tool.tool_name.as_str() != "handoff" {
         return None;
     }
@@ -125,4 +128,3 @@ fn extract_machine_json(output: &str) -> Option<serde_json::Value> {
     }
     first
 }
-

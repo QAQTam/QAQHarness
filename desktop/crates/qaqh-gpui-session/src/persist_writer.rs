@@ -49,7 +49,10 @@ fn writer() -> &'static Arc<Writer> {
 }
 
 fn lock(writer: &Writer) -> std::sync::MutexGuard<'_, State> {
-    writer.shared.lock().unwrap_or_else(|error| error.into_inner())
+    writer
+        .shared
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
 }
 
 /// 启动加载后登记权威影子状态，并安排首次防抖落盘（磁盘无文件时补建）。
@@ -197,12 +200,13 @@ fn test_path() -> Option<PathBuf> {
 /// 测试隔离执行：串行化所有触碰持久化写入器的测试，并把读写重定向到独立临时文件。
 #[cfg(test)]
 pub(crate) fn isolated_test_run<T>(run: impl FnOnce() -> T) -> T {
-    let _serial = TEST_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let _serial = TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let _ = flush();
     let dir = std::env::temp_dir().join(qaqh_gpui_wire::ids::new_id("qaqh-persist-test"));
     std::fs::create_dir_all(&dir).expect("create isolated persist test dir");
-    *TEST_PATH.lock().unwrap_or_else(|error| error.into_inner()) =
-        Some(dir.join("workbench.json"));
+    *TEST_PATH.lock().unwrap_or_else(|error| error.into_inner()) = Some(dir.join("workbench.json"));
     let result = run();
     let _ = flush();
     *TEST_PATH.lock().unwrap_or_else(|error| error.into_inner()) = None;
@@ -257,10 +261,7 @@ mod tests {
             submit_workbench(&state).expect("third save");
 
             // 150ms 防抖窗口内绝不能已落盘首个快照。
-            assert!(
-                !target_path().exists(),
-                "防抖窗口内后台写入器不应提前落盘"
-            );
+            assert!(!target_path().exists(), "防抖窗口内后台写入器不应提前落盘");
             flush().expect("flush drains pending snapshot to disk");
             let bytes = std::fs::read(target_path()).expect("workbench file written");
             let disk: Workbench = serde_json::from_slice(&bytes).expect("valid workbench json");
@@ -309,7 +310,8 @@ mod tests {
         isolated_test_run(|| {
             // 通过 flush 已清空在飞写入，但影子状态仍可能是上一条测试残留；
             // 这里只验证空文件场景下 load 缺失文件的种子路径落盘成功。
-            let missing_dir = std::env::temp_dir().join(qaqh_gpui_wire::ids::new_id("qaqh-persist-load"));
+            let missing_dir =
+                std::env::temp_dir().join(qaqh_gpui_wire::ids::new_id("qaqh-persist-load"));
             *TEST_PATH.lock().unwrap_or_else(|error| error.into_inner()) =
                 Some(missing_dir.join("workbench.json"));
             let state = super::super::persist::load().expect("missing file seeds defaults");
@@ -326,7 +328,8 @@ mod tests {
             submit_workbench(&Workbench::default()).expect("seed shadow");
             // 把目标重定向到已存在目录同名路径的父级文件(让 create_dir_all 失败)：
             // 用一个普通文件占据父目录位置，落盘必然失败并留痕 last_error。
-            let blocker = std::env::temp_dir().join(qaqh_gpui_wire::ids::new_id("qaqh-persist-block"));
+            let blocker =
+                std::env::temp_dir().join(qaqh_gpui_wire::ids::new_id("qaqh-persist-block"));
             std::fs::write(&blocker, b"x").expect("write blocker file");
             *TEST_PATH.lock().unwrap_or_else(|error| error.into_inner()) =
                 Some(blocker.join("workbench.json"));

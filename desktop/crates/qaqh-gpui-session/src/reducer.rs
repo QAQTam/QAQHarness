@@ -9,7 +9,10 @@ use std::collections::HashSet;
 
 use gpui_kit::Context;
 use qaqh_protocol::{ActivityState, BlockId, ToolCallId, TurnId, TurnTerminal};
-use qaqh_protocol::{BlockKind, BlockView, SessionEvent, SessionEventFrame, SessionSnapshot, ToolCallView, TurnSummary};
+use qaqh_protocol::{
+    BlockKind, BlockView, SessionEvent, SessionEventFrame, SessionSnapshot, ToolCallView,
+    TurnSummary,
+};
 
 use qaqh_gpui_wire::delivery::{DeliveryState, Outbox};
 
@@ -43,9 +46,12 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     store.tools = snapshot.tool_calls;
     store.interactions = snapshot.pending_interactions;
     // 快照替换了交互列表:清掉孤儿 ask 草稿与提示,避免引用悬空的 interaction。
-    store
-        .ask_drafts
-        .retain(|(id, _)| store.interactions.iter().any(|view| &view.interaction_id == id));
+    store.ask_drafts.retain(|(id, _)| {
+        store
+            .interactions
+            .iter()
+            .any(|view| &view.interaction_id == id)
+    });
     store.ask_hint = None;
     store.subagents = snapshot.subagents;
     store.exec_sessions = snapshot.exec_sessions;
@@ -242,7 +248,9 @@ fn apply_event(
                 .turn_started_at
                 .entry(turn_id.clone())
                 .or_insert_with(std::time::Instant::now);
-            upsert_turn(store, turn_id, started_at_ms, |turn| turn.input_id = input_id);
+            upsert_turn(store, turn_id, started_at_ms, |turn| {
+                turn.input_id = input_id
+            });
             arm_trace_tick(store, cx);
         }
         SessionEvent::TurnPhaseChanged { turn_id, phase, .. } => {
@@ -268,9 +276,7 @@ fn apply_event(
                 .find(|turn| turn.turn_id == turn_id)
                 .map(|turn| turn.started_at_ms)
                 .unwrap_or_default();
-            store
-                .telemetry_state
-                .note_turn_finished(&turn_id, &usage);
+            store.telemetry_state.note_turn_finished(&turn_id, &usage);
             upsert_turn(store, turn_id, started_at_ms, |turn| {
                 turn.terminal = Some(terminal);
                 turn.phase = None;
@@ -307,8 +313,8 @@ fn apply_event(
             append_stream(store, block_id.clone(), BlockKind::Reasoning, &text);
             arm_trace_tick(store, cx);
             let now = std::time::Instant::now();
-            let visible = store.uncollapsed_reasoning_active()
-                || store.expanded_thinking.contains(&block_id);
+            let visible =
+                store.uncollapsed_reasoning_active() || store.expanded_thinking.contains(&block_id);
             let raw_len = store
                 .streaming
                 .iter()
@@ -330,7 +336,9 @@ fn apply_event(
             }
             should_notify = decision == crate::stream_pacer::PaceDecision::CommitNow;
         }
-        SessionEvent::BlockFinal { block_id, content, .. } => {
+        SessionEvent::BlockFinal {
+            block_id, content, ..
+        } => {
             store.streaming.retain(|slot| slot.0 != block_id);
             store.stream_pacer.finish(&block_id);
             if let Some(block) = store
@@ -377,7 +385,9 @@ fn apply_event(
         SessionEvent::ToolCallUpdated { call, .. } => {
             arm_trace_tick(store, cx);
             // V3 保证每次都带完整视图:整条替换,不做逐字段合并。
-            store.arg_stream.retain(|slot| slot.call_id != call.tool_call_id);
+            store
+                .arg_stream
+                .retain(|slot| slot.call_id != call.tool_call_id);
             crate::window_budget::retain_live_output_tail(&mut store.output_tail, &call);
             upsert_tool_view(store, *call);
         }
@@ -411,7 +421,11 @@ fn apply_event(
             let removed_calls: HashSet<ToolCallId> = store
                 .tools
                 .iter()
-                .filter(|tool| tool.turn_id.as_ref().is_some_and(|turn_id| removed.contains(turn_id)))
+                .filter(|tool| {
+                    tool.turn_id
+                        .as_ref()
+                        .is_some_and(|turn_id| removed.contains(turn_id))
+                })
                 .map(|tool| tool.tool_call_id.clone())
                 .collect();
             store.turns.retain(|turn| !removed.contains(&turn.turn_id));
@@ -547,11 +561,12 @@ fn apply_event(
             store.pinned_compaction = summary;
         }
         SessionEvent::CatalogChanged { session_id } => {
-            let _ = store.requests.unbounded_send(
-                qaqh_gpui_wire::bridge::BridgeRequest::ToolCatalog(
-                    qaqh_protocol::ToolCatalogRequest::Get { session_id },
-                ),
-            );
+            let _ =
+                store
+                    .requests
+                    .unbounded_send(qaqh_gpui_wire::bridge::BridgeRequest::ToolCatalog(
+                        qaqh_protocol::ToolCatalogRequest::Get { session_id },
+                    ));
         }
         SessionEvent::HandoffSealed {
             sealed_session_id,
@@ -571,7 +586,9 @@ fn apply_event(
                         tool.tool_name == "handoff" && tool.turn_id.as_ref() == Some(&turn_id)
                     })
                     .and_then(|tool| {
-                        crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content))
+                        crate::handoff_facts::handoff_facts(tool, |content| {
+                            store.content_text(content)
+                        })
                     })
                     .map(|facts| facts.auto_continue)
                     .unwrap_or(true);
@@ -712,7 +729,9 @@ fn arm_trace_tick(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
 /// 自动跳转只由 HandoffSealed 权威事件触发,不看本地钟。250ms 节拍,
 /// 封箱/到点即停,不常驻。
 fn arm_handoff_tick(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
-    let Some(facts) = &store.handoff_open else { return };
+    let Some(facts) = &store.handoff_open else {
+        return;
+    };
     if facts.planned_open_at_ms.unwrap_or(0) <= crate::store::now_ms() {
         return;
     }
@@ -728,10 +747,9 @@ fn arm_handoff_tick(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
             let continue_tick = entity
                 .update(cx, |store, cx| {
                     let done = store.handoff_seal.is_some()
-                        || store
-                            .handoff_open
-                            .as_ref()
-                            .is_none_or(|facts| facts.planned_open_at_ms.unwrap_or(0) <= crate::store::now_ms());
+                        || store.handoff_open.as_ref().is_none_or(|facts| {
+                            facts.planned_open_at_ms.unwrap_or(0) <= crate::store::now_ms()
+                        });
                     if done {
                         store.handoff_ticking = false;
                     }
@@ -797,15 +815,9 @@ fn upsert_block(store: &mut SessionStore, block: BlockView) {
 
 /// 流式增量:**追加**(V3 `AnswerDelta`/`ReasoningDelta` 是真增量)。
 fn append_stream(store: &mut SessionStore, block_id: BlockId, kind: BlockKind, delta: &str) {
-    match store
-        .streaming
-        .iter_mut()
-        .find(|slot| slot.0 == block_id)
-    {
+    match store.streaming.iter_mut().find(|slot| slot.0 == block_id) {
         Some(slot) => slot.2.push_str(delta),
-        None => store
-            .streaming
-            .push((block_id, kind, delta.to_owned())),
+        None => store.streaming.push((block_id, kind, delta.to_owned())),
     }
 }
 
@@ -818,7 +830,6 @@ pub fn terminal_label(terminal: &TurnTerminal) -> String {
         TurnTerminal::Interrupted { code } => format!("已中断（{code}）"),
     }
 }
-
 
 pub(crate) fn settle_outbox_snapshot(
     outbox: &mut Option<Outbox>,
@@ -930,7 +941,10 @@ mod tests {
             started_at_ms: 1,
         };
         settle_outbox_event(&mut outbox, &mut pending, &event, None);
-        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert_eq!(
+            outbox.as_ref().map(|o| o.state),
+            Some(DeliveryState::Succeeded)
+        );
         assert!(pending.is_none());
     }
 
@@ -949,7 +963,10 @@ mod tests {
             usage: UsageInfo::default(),
         };
         settle_outbox_event(&mut outbox, &mut pending, &event, None);
-        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert_eq!(
+            outbox.as_ref().map(|o| o.state),
+            Some(DeliveryState::Succeeded)
+        );
         assert!(pending.is_none());
     }
 
@@ -964,7 +981,10 @@ mod tests {
             started_at_ms: 1,
         };
         settle_outbox_event(&mut outbox, &mut pending, &event, None);
-        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert_eq!(
+            outbox.as_ref().map(|o| o.state),
+            Some(DeliveryState::Succeeded)
+        );
         assert!(pending.is_some());
     }
 
@@ -986,7 +1006,10 @@ mod tests {
             started_at_ms: 10,
         }];
         settle_outbox_snapshot(&mut outbox, &mut pending, &turns);
-        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Succeeded));
+        assert_eq!(
+            outbox.as_ref().map(|o| o.state),
+            Some(DeliveryState::Succeeded)
+        );
         assert!(pending.is_none());
     }
 
@@ -1003,7 +1026,13 @@ mod tests {
             reason: "blocked by hook".into(),
         };
         settle_outbox_event(&mut outbox, &mut pending, &event, None);
-        assert_eq!(outbox.as_ref().map(|o| o.state), Some(DeliveryState::Rejected));
-        assert_eq!(outbox.as_ref().map(|o| o.detail.as_str()), Some("blocked by hook"));
+        assert_eq!(
+            outbox.as_ref().map(|o| o.state),
+            Some(DeliveryState::Rejected)
+        );
+        assert_eq!(
+            outbox.as_ref().map(|o| o.detail.as_str()),
+            Some("blocked by hook")
+        );
     }
 }

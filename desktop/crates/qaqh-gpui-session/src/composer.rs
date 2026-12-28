@@ -3,26 +3,28 @@
 //! - 无框自适应多行 Textarea;
 //! - 模型 / 推理强度 / 工具模式全走可见 Popover 下拉列表(告别盲点循环),零学习成本。
 
-use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Anchor, ClickEvent, Div, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, SharedString, Styled, WeakEntity, Window, div, px, relative,
-};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    Anchor, AnyElement, ClickEvent, Div, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, SharedString, Styled, WeakEntity, Window, div, px, relative,
+};
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, RADIUS_POPOVER, button,
     pill, shadow_composer, shadow_popover, soft,
 };
-use qaqh_gpui_kit::primitives::{icon_button, segmented_button, segmented_button_disabled, setting_row};
+use qaqh_gpui_kit::primitives::{
+    icon_button, segmented_button, segmented_button_disabled, setting_row,
+};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::delivery::DeliveryState;
-use qaqh_protocol::{ActivityState, ToolMode};
 use qaqh_protocol::ModelSelection;
+use qaqh_protocol::{ActivityState, ToolMode};
 
 use crate::store::SessionStore;
 
@@ -182,7 +184,13 @@ fn telemetry_footer(store: &SessionStore, t: &Palette) -> Option<AnyElement> {
                 .rounded_full()
                 .bg(soft(t.border, 0.7))
                 .overflow_hidden()
-                .child(div().h_full().w(relative(ratio)).rounded_full().bg(bar_fill))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(ratio))
+                        .rounded_full()
+                        .bg(bar_fill),
+                )
         }))
         .child(
             div()
@@ -265,7 +273,11 @@ fn solid_round_button(
         .icon(Icon::new(icon).text_color(fg))
         .tooltip(tooltip)
         .on_click(listener);
-    let button = if disabled { button.disabled(true) } else { button };
+    let button = if disabled {
+        button.disabled(true)
+    } else {
+        button
+    };
     button.into_any_element()
 }
 
@@ -341,8 +353,7 @@ fn popover_option_row(
         .cursor_pointer()
         .when(selected, |row| row.bg(t.accent_soft).text_color(t.accent))
         .when(!selected, |row| {
-            row.text_color(t.text)
-                .hover(|style| style.bg(t.hover))
+            row.text_color(t.text).hover(|style| style.bg(t.hover))
         })
         .on_click(move |_, window, cx| on_pick(window, cx))
         .child(
@@ -464,7 +475,12 @@ fn model_popover(
                             model_id: mid.clone(),
                             options: Default::default(),
                         };
-                        if qaqh_config_schema::profile::resolve_model_selection(catalog, &crate::store::profile_selection(&selection)).is_ok() {
+                        if qaqh_config_schema::profile::resolve_model_selection(
+                            catalog,
+                            &crate::store::profile_selection(&selection),
+                        )
+                        .is_ok()
+                        {
                             let display = model
                                 .display_name
                                 .as_deref()
@@ -473,11 +489,10 @@ fn model_popover(
                                 .to_owned();
                             let mut ctx = format!("{} ctx", token_badge(model.context_window));
                             if qaqh_gpui_wire::profile_vocab::is_openrouter_provider(pid, provider)
-                                && let Some(summary) = model
-                                    .defaults
-                                    .provider_routing
-                                    .as_ref()
-                                    .and_then(qaqh_gpui_wire::profile_vocab::openrouter_routing_summary)
+                                && let Some(summary) =
+                                    model.defaults.provider_routing.as_ref().and_then(
+                                        qaqh_gpui_wire::profile_vocab::openrouter_routing_summary,
+                                    )
                             {
                                 ctx = format!("{ctx} · {summary}");
                             }
@@ -591,10 +606,7 @@ fn model_popover(
                                     .child(group.provider_name.clone()),
                             )
                             .children(group.unauthenticated.then(|| {
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(t.warn)
-                                    .child("未登录")
+                                div().text_size(px(10.)).text_color(t.warn).child("未登录")
                             })),
                     )
                     .children(group.items.iter().map(|(selection, display, ctx)| {
@@ -648,7 +660,9 @@ fn effort_popover(
     t: &Palette,
 ) -> AnyElement {
     let model = store.effective_model_selection();
-    let current_effort = model.as_ref().and_then(|m| m.options.reasoning_effort.clone());
+    let current_effort = model
+        .as_ref()
+        .and_then(|m| m.options.reasoning_effort.clone());
     let levels: Vec<String> = store
         .catalog
         .as_deref()
@@ -801,15 +815,17 @@ pub fn model_params_modal(
     let settings_meta = store.settings.as_ref();
     let effective_model = store.effective_model_selection();
     let current_model = effective_model.as_ref();
-    let is_inherited = settings_meta.and_then(|m| m.model_selection.as_ref()).is_none();
+    let is_inherited = settings_meta
+        .and_then(|m| m.model_selection.as_ref())
+        .is_none();
     let provider_def = store
         .catalog
         .as_deref()
         .zip(current_model)
         .and_then(|(catalog, sel)| catalog.providers.get(&sel.provider_id));
-    let model_def = provider_def.zip(current_model).and_then(|(provider, sel)| {
-        provider.models.get(&sel.model_id)
-    });
+    let model_def = provider_def
+        .zip(current_model)
+        .and_then(|(provider, sel)| provider.models.get(&sel.model_id));
 
     let model_text = match current_model {
         Some(m) if is_inherited => format!("{} / {} (继承全局默认)", m.provider_id, m.model_id),
@@ -925,7 +941,10 @@ pub fn model_params_modal(
                     }),
                 ))
                 .into_any_element();
-            rows.push(setting_row("最大输出 Token", "留空使用模型默认", max_out_ctrl, t).into_any_element());
+            rows.push(
+                setting_row("最大输出 Token", "留空使用模型默认", max_out_ctrl, t)
+                    .into_any_element(),
+            );
         }
 
         // 4. 原生网页搜索(若模型支持)
@@ -965,9 +984,9 @@ pub fn model_params_modal(
         }
 
         // 4b. OpenRouter 路由覆盖（仅对 OpenRouter 服务商展示）
-        if provider_def
-            .is_some_and(|p| qaqh_gpui_wire::profile_vocab::is_openrouter_provider(&sel.provider_id, p))
-        {
+        if provider_def.is_some_and(|p| {
+            qaqh_gpui_wire::profile_vocab::is_openrouter_provider(&sel.provider_id, p)
+        }) {
             let default_summary = model_def
                 .and_then(|m| m.defaults.provider_routing.as_ref())
                 .and_then(qaqh_gpui_wire::profile_vocab::openrouter_routing_summary)
@@ -995,7 +1014,11 @@ pub fn model_params_modal(
                             cx.notify();
                         }
                     }))
-                    .child(div().w(px(160.)).child(Input::new(routing_only_input).small()))
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .child(Input::new(routing_only_input).small()),
+                    )
                     .child(button(
                         cx,
                         BtnKind::Soft,
@@ -1055,7 +1078,9 @@ pub fn model_params_modal(
     }
 
     // 5. 工具策略预设
-    let current_tool_mode = settings_meta.map(|m| m.tool_mode).unwrap_or(ToolMode::Standard);
+    let current_tool_mode = settings_meta
+        .map(|m| m.tool_mode)
+        .unwrap_or(ToolMode::Standard);
     let locked = store.is_tool_mode_locked();
     let tool_btns = [
         (ToolMode::Standard, "标准模式"),
@@ -1208,7 +1233,11 @@ pub fn model_params_modal(
                             store.model_params_open = false;
                             cx.notify();
                         }))
-                        .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.dim)),
+                        .child(
+                            Icon::new(IconName::X)
+                                .with_size(Size::XSmall)
+                                .text_color(t.dim),
+                        ),
                 ),
         )
         .child(div().px_4().pb_2().flex().flex_col().children(rows));
@@ -1233,11 +1262,7 @@ pub fn model_params_modal(
     )
 }
 
-pub fn render(
-    store: &SessionStore,
-    cx: &mut Context<SessionStore>,
-    t: &Palette,
-) -> Div {
+pub fn render(store: &SessionStore, cx: &mut Context<SessionStore>, t: &Palette) -> Div {
     let max_width = qaqh_gpui_kit::settings::MESSAGE_MAX_WIDTH_PX;
     // ADR-016:封箱会话 loop 已闭门,置灰禁用输入并提供后继会话直达入口。
     if let Some(seal) = store.handoff_seal.as_ref() {
@@ -1413,19 +1438,18 @@ pub fn render(
                 ));
             }
             DeliveryState::Uncertain => {
-                toolbar = toolbar
-                    .child(icon_button(
-                        cx,
-                        "composer-retry",
-                        IconName::RotateCcw,
-                        t.warn,
-                        "重试原请求",
-                        cx.listener(|store, _, _, cx| {
-                            store.retry_message();
-                            cx.notify();
-                        }),
-                        t,
-                    ));
+                toolbar = toolbar.child(icon_button(
+                    cx,
+                    "composer-retry",
+                    IconName::RotateCcw,
+                    t.warn,
+                    "重试原请求",
+                    cx.listener(|store, _, _, cx| {
+                        store.retry_message();
+                        cx.notify();
+                    }),
+                    t,
+                ));
             }
         }
     }
@@ -1520,9 +1544,7 @@ pub fn render(
                 })
                 .shadow(shadow_composer(t, running))
                 .drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
-                    style
-                        .border_color(drop_accent)
-                        .bg(soft(drop_accent, 0.05))
+                    style.border_color(drop_accent).bg(soft(drop_accent, 0.05))
                 })
                 .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
                     |store, paths: &gpui_kit::ExternalPaths, window, cx| {
@@ -1595,7 +1617,11 @@ fn image_chip(
                     store.images.remove(index);
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.stage)),
+                .child(
+                    Icon::new(IconName::X)
+                        .with_size(Size::XSmall)
+                        .text_color(t.stage),
+                ),
         )
         .into_any_element()
 }
@@ -1616,7 +1642,11 @@ fn file_chip(
         .bg(t.surface_subtle)
         .border_1()
         .border_color(t.border_subtle)
-        .child(Icon::new(IconName::FileText).with_size(Size::XSmall).text_color(t.dim))
+        .child(
+            Icon::new(IconName::FileText)
+                .with_size(Size::XSmall)
+                .text_color(t.dim),
+        )
         .child(
             div()
                 .text_xs()
@@ -1637,7 +1667,11 @@ fn file_chip(
                     store.attachments.remove(index);
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::X).with_size(Size::XSmall).text_color(t.dim)),
+                .child(
+                    Icon::new(IconName::X)
+                        .with_size(Size::XSmall)
+                        .text_color(t.dim),
+                ),
         )
         .into_any_element()
 }
