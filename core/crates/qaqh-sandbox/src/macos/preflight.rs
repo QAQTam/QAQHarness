@@ -162,6 +162,7 @@ pub(crate) fn run(run_id: &str) {
                     write_verified: false,
                     read_verified: false,
                     network_verified: false,
+                    pty_verified: false,
                 },
             );
             return;
