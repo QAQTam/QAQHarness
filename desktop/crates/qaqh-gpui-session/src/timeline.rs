@@ -43,6 +43,7 @@ use crate::activity_phrase::{
     summarize_work_trace, tool_description,
 };
 use crate::store::{ArgStream, SessionStore};
+use crate::tool_file_label;
 
 /// 大内容未到货时的占位(blob 帧到达后重渲染)。
 pub(crate) const CONTENT_LOADING: &str = "内容加载中…";
@@ -669,10 +670,11 @@ fn tool_toggle(
     delta: Option<(usize, usize)>,
     animate_motion: bool,
     t: &Palette,
+    tooltip_text: Option<String>,
 ) -> gpui_kit::Stateful<Div> {
     let entity = entity.downgrade();
     let call_id = call_id.clone();
-    div()
+    let mut row = div()
         .id(SharedString::from(format!("tool-toggle-{}", call_id.as_str())))
         .flex()
         .items_center()
@@ -682,7 +684,14 @@ fn tool_toggle(
         .rounded(px(RADIUS_CONTROL))
         .text_xs()
         .text_color(t.dim)
-        .cursor_pointer()
+        .cursor_pointer();
+    if let Some(tip) = tooltip_text {
+        row = row.tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(SharedString::from(tip.clone()))
+                .build(window, cx)
+        });
+    }
+    row
         .hover(|style| style.bg(t.hover).text_color(t.text))
         .child(div().flex_shrink_0().child(status))
         .child(render_app_icon(category, 14.0, t.dim))
@@ -1108,7 +1117,10 @@ fn tool_card(
     };
     let description = tool_description(tool);
     let fork_suffix = fork_suffix(name, args.as_ref());
-    let title = if let Some(description) = description {
+    let file_label = tool_file_label::label(store.tool_catalog.as_ref(), tool, args.as_ref());
+    let title = if let Some(label) = &file_label {
+        format!("{}{}", label.title, fork_suffix)
+    } else if let Some(description) = description {
         if is_exec {
             format!("{description}  ·  {status}")
         } else {
@@ -1143,6 +1155,7 @@ fn tool_card(
         delta,
         animate_motion,
         t,
+        file_label.and_then(|label| label.full_path),
     );
     if !expanded {
         return div().child(header);
@@ -1586,8 +1599,10 @@ fn render_arg_stream_item(
     let mut title = streaming_description
         .map(|desc| format!("{desc}  ·  {tool_name}"))
         .unwrap_or_else(|| format!("正在准备 {tool_name}"));
-    if !target_files.is_empty() {
-        title.push_str(&format!("  · {}", target_files.join(", ")));
+    if let Some(targets) =
+        tool_file_label::streaming_title(store.tool_catalog.as_ref(), tool_name, target_files)
+    {
+        title.push_str(&format!("  ·  {targets}"));
     }
     if *args_complete {
         title.push_str("  · 参数已就绪");
@@ -1619,6 +1634,7 @@ fn render_arg_stream_item(
             delta,
             animate_motion,
             t,
+            None,
         ))
         .children(expanded.then(|| {
             div()

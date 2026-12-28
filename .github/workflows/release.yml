@@ -113,12 +113,12 @@ jobs:
           path: ${{ matrix.bin_path }}
           if-no-files-found: error
 
-  # macOS：一台 hosted arm64 runner 顺序编译，避免三组件并行占满容量。
-  # 产物名与 build-bins 对齐，package 矩阵按 os 下载。
+  # macOS：一台 self-hosted arm64 runner 顺序编译，避免三组件并行占满容量。
+  # 产物名沿用 macos-latest 与 package 矩阵对齐（构建机标签由 runner 提供）。
   build-macos:
     needs: verify-version
-    name: build (macos-latest / sequential)
-    runs-on: macos-latest
+    name: build (self-hosted / macos / sequential)
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v6
@@ -164,11 +164,14 @@ jobs:
   package:
     name: package (${{ matrix.os }})
     needs: [build-bins, build-macos]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.labels || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: macos-latest
+            labels: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v6
       - uses: extractions/setup-just@v4
