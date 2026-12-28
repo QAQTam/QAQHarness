@@ -209,8 +209,6 @@ impl ToolManager {
 
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
 
-pub const TOOL_CALL_NAME: &str = "tool_call";
-
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSearchArgs {
@@ -223,16 +221,6 @@ pub struct ToolSearchArgs {
 
 fn default_tool_search_max_results() -> u32 {
     12
-}
-
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ToolCallArgs {
-    /// Target tool name from tool_search
-    pub name: String,
-    /// JSON arguments object
-    #[serde(default)]
-    pub arguments: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -260,10 +248,19 @@ impl ToolManager {
     pub fn is_callable(&self, name: &str) -> bool {
         self.builtins.get(name).is_some_and(|tool| {
             self.is_allowed(name)
+                && self.is_global_allowed(name)
                 && !matches!(
                     tool.descriptor.exposure,
                     ToolExposure::Hidden | ToolExposure::Internal
                 )
+        })
+    }
+
+    pub fn is_discovered_deferred(&self, name: &str) -> bool {
+        self.builtins.get(name).is_some_and(|tool| {
+            self.is_allowed(name)
+                && self.is_global_allowed(name)
+                && tool.descriptor.exposure == ToolExposure::Deferred
         })
     }
 
@@ -424,9 +421,9 @@ impl ToolManager {
         for (name, tool) in &self.builtins {
             let exposure = tool.descriptor.exposure;
             if !self.is_allowed(name)
+                || !self.is_global_allowed(name)
                 || matches!(exposure, ToolExposure::Hidden | ToolExposure::Internal)
                 || name == TOOL_SEARCH_NAME
-                || name == TOOL_CALL_NAME
             {
                 continue;
             }
@@ -674,9 +671,9 @@ mod tests {
 
     #[test]
     fn defer_non_direct_keeps_standard_surface_and_tags_find_deferred() {
-        let mut mgr = mgr_with(&["read", "worktree_list", TOOL_SEARCH_NAME, TOOL_CALL_NAME]);
-        mgr.defer_non_direct(&["read", TOOL_SEARCH_NAME, TOOL_CALL_NAME]);
-        assert_eq!(names(&mgr), vec!["read", TOOL_CALL_NAME, TOOL_SEARCH_NAME]);
+        let mut mgr = mgr_with(&["read", "worktree_list", TOOL_SEARCH_NAME]);
+        mgr.defer_non_direct(&["read", TOOL_SEARCH_NAME]);
+        assert_eq!(names(&mgr), vec!["read", TOOL_SEARCH_NAME]);
         assert!(mgr.is_callable("worktree_list"));
         let hits = mgr.search_tools("*", 10);
         assert_eq!(hits.len(), 1);
@@ -684,13 +681,15 @@ mod tests {
     }
 
     #[test]
-    fn tool_search_hides_internal_and_skips_itself() {
-        let mgr = mgr_with(&[TOOL_SEARCH_NAME, TOOL_CALL_NAME]);
+    fn tool_search_hides_internal_skips_itself_and_respects_global_ceiling() {
+        let mut mgr = mgr_with(&[TOOL_SEARCH_NAME, "read"]);
+        mgr.set_global_allowed(Some(vec![TOOL_SEARCH_NAME.into()]));
         let hits = mgr.search_tools("search", 8);
         assert!(
-            !hits.iter().any(|hit| hit.name == TOOL_SEARCH_NAME || hit.name == TOOL_CALL_NAME),
+            !hits.iter().any(|hit| hit.name == TOOL_SEARCH_NAME),
             "元工具自身不出现在命中里"
         );
+        assert!(mgr.search_tools("read", 8).is_empty(), "全局天花板外不得泄露");
         assert!(mgr.search_tools("", 8).is_empty(), "空查询不命中");
     }
 }

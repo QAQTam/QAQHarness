@@ -5,15 +5,12 @@ use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
 use qaqh_tool_core::v2::artifact::{TodoItemView, ToolArtifact};
 use qaqh_tool_core::v2::{
-    AsyncTool, BoxToolFuture, ErasedAsyncTool, OpaqueBoundary, ResourceScope,
-    ToolDomain, ToolSpec,
+    AsyncTool, BoxToolFuture, ErasedAsyncTool, ResourceScope, ToolDomain, ToolSpec,
 };
 use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 
 use crate::workspace::ask_user::AskTool;
-use crate::workspace::manager::{
-    TOOL_CALL_NAME, TOOL_SEARCH_NAME, ToolCallArgs, ToolManager, ToolSearchArgs,
-};
+use crate::workspace::manager::{TOOL_SEARCH_NAME, ToolManager, ToolSearchArgs};
 use crate::workspace::skill::SkillListTool;
 use crate::workspace::todo::typed::{TodoUpdateTool, TodoWriteTool};
 use crate::workspace::a2ui::tool::A2uiTool;
@@ -318,7 +315,7 @@ impl AsyncTool for ToolSearchToolV2 {
         spec_of(
             TOOL_SEARCH_NAME,
             ToolDomain::ControlPlane,
-            "Search deferred tools and parameter schemas by keyword or `*`; run hits via `tool_call`.",
+            "Search deferred tools and parameter schemas by keyword or `*`; call hits directly.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -360,7 +357,7 @@ impl AsyncTool for ToolSearchToolV2 {
                         "status": "ok",
                         "query": query,
                         "hits": hits,
-                        "usage": "Invoke any listed tool via tool_call(name, arguments).",
+                        "usage": "Call any listed tool directly by its exact name using the parameters schema above.",
                     });
                     Ok(ToolArtifact::ControlAck {
                         tool: TOOL_SEARCH_NAME.to_string(),
@@ -369,47 +366,6 @@ impl AsyncTool for ToolSearchToolV2 {
                 }
             }
         })
-    }
-}
-
-pub struct ToolCallToolV2;
-
-impl AsyncTool for ToolCallToolV2 {
-    type Args = ToolCallArgs;
-
-    fn spec(&self) -> ToolSpec {
-        spec_of(
-            TOOL_CALL_NAME,
-            ToolDomain::ControlPlane,
-            "Invoke a deferred tool discovered via `tool_search`.",
-            ToolCategory::Exec,
-            ToolRisk::Write,
-            SESSION_MUTATING,
-            std::time::Duration::from_secs(120),
-        )
-    }
-
-    fn mode_membership(&self) -> qaqh_tool_core::v2::ToolModeMembership {
-        qaqh_tool_core::v2::ToolModeMembership {
-            standard_direct: true,
-            ..qaqh_tool_core::v2::ToolModeMembership::NONE
-        }
-    }
-
-    fn resources(&self, _args: &Self::Args) -> ResourceScope {
-        ResourceScope::Opaque(OpaqueBoundary::ProgrammaticSubcalls)
-    }
-
-    fn run(&self, _ctx: Arc<ToolCallContext>, _args: Self::Args) -> BoxToolFuture {
-        Box::pin(std::future::ready(Err(
-            qaqh_tool_core::v2::ToolFailure::new(
-                qaqh_tool_core::v2::ErrorStage::Execution,
-                qaqh_tool_core::v2::ToolErrorCode::io_fault(),
-                qaqh_tool_core::v2::ErrorDetail::PolicyDenied {
-                    reason: "tool_call must be dispatched via session runtime".to_string(),
-                },
-            ),
-        )))
     }
 }
 
@@ -429,7 +385,7 @@ pub fn v2_tools(
         tools.push(ErasedAsyncTool::erase(SkillListTool));
         tools.push(ErasedAsyncTool::erase(A2uiTool));
         tools.push(ErasedAsyncTool::erase(ToolSearchToolV2 { manager }));
-        tools.push(ErasedAsyncTool::erase(ToolCallToolV2));
+
     }
     #[cfg(not(feature = "local-fs"))]
     {
@@ -474,7 +430,7 @@ mod tests {
             Arc::new(crate::workspace::todo::MemoryTodoHost::default()),
             Arc::downgrade(&manager),
         );
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 6);
         for tool in &tools {
             let name = tool.spec().name.as_str().to_owned();
             assert!(
@@ -492,7 +448,6 @@ mod tests {
                 "skill_list",
                 "a2ui",
                 "tool_search",
-                "tool_call",
             ]
         );
     }

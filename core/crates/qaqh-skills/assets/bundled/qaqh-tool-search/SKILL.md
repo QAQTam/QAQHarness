@@ -1,11 +1,11 @@
 ---
 name: qaqh-tool-search
-description: Discover deferred tools and parameter schemas with tool_search, then invoke them with tool_call.
+description: Discover deferred tools and parameter schemas with tool_search, then call the discovered tool directly.
 metadata:
   short-description: Lazy tool discovery and execution
 ---
 
-# Deferred Tools (`tool_search` + `tool_call`)
+# Deferred Tools (`tool_search`)
 
 Extra capabilities are kept deferred so initial context stays small:
 - Git worktrees: `worktree_list`, `worktree_create`, `worktree_bind`, `worktree_unbind`, `worktree_remove`
@@ -17,4 +17,4 @@ Extra capabilities are kept deferred so initial context stays small:
 ## Workflow
 
 1. Call `tool_search` with a keyword (`"git"`, `"subagent"`, `"ask"`, `"mcp"`, `"web"`, `"image"`, `"chart"`) or `"*"` to inspect names, descriptions, and JSON parameter schemas.
-2. Call `tool_call` with `{"name": "<tool_name>", "arguments": { ... }}` using the exact schema returned by `tool_search`.
+2. Call the discovered tool directly by its exact name, using the exact schema returned by `tool_search`.

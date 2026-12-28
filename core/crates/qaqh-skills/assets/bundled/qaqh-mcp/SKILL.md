@@ -7,10 +7,10 @@ metadata:
 
 # MCP
 
-MCP tools are exposed through `mcp_list` and `mcp_call` (deferred tools; invoke via `tool_call` after checking `tool_search` if needed):
+MCP tools are exposed through `mcp_list` and `mcp_call` (deferred tools; discover via `tool_search` then call directly):
 
-1. Call `tool_call(name="mcp_list", arguments={})` (optional `server` or `query`) to list authorized servers, tool names, and compact parameter rules.
-2. Call `tool_call(name="mcp_call", arguments={"server": "...", "tool": "...", "args": {...}})`.
+1. Call `mcp_list` with `{}` (optional `server` or `query`) to list authorized servers, tool names, and compact parameter rules.
+2. Call `mcp_call` with `{"server": "...", "tool": "...", "args": {...}}`.
 
 - Inspect the server/tool schema before calling.
 - A missing server or tool is not a reason to invent a name; report it and use a local fallback.

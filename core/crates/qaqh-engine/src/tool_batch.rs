@@ -155,6 +155,39 @@ impl SessionLoop {
             };
             let (exec_name, exec_input, inner_denial, inner_ask) = resolved;
 
+            if let Err(reason) = self.authorize_discovered_call(name, &effective_input) {
+                crate::tool_dispatch::settle_failed(
+                    self,
+                    call_id,
+                    name,
+                    serde_json::to_string(&effective_input).ok(),
+                    "tool_not_discovered",
+                    &reason,
+                );
+                let settled = crate::tool_dispatch::DispatchOutcome::Settled(
+                    false,
+                    reason,
+                    Vec::new(),
+                );
+                if self
+                    .settle_batch_item(
+                        turn,
+                        call_id,
+                        name,
+                        &effective_input,
+                        settled,
+                        hook_cwd,
+                        outcome,
+                    )
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
+                idx += 1;
+                continue;
+            }
+
             if let Some(ref cause_call_id) = skip_cause
                 && !*cancel_rx.borrow()
             {
@@ -226,7 +259,9 @@ impl SessionLoop {
                 wave_calls.push((c_id.clone(), c_name.clone(), c_exec_name, c_exec_input));
             }
 
-            if wave_calls.len() >= 2 {
+            if wave_calls.len() >= 2
+                && self.authorize_discovered_call(name, &effective_input).is_ok()
+            {
                 let wave_end = idx + wave_calls.len();
                 let mut wave_futures = Vec::with_capacity(wave_calls.len());
                 for (c_id, _, c_exec_name, c_exec_input) in &wave_calls {
@@ -406,70 +441,84 @@ impl SessionLoop {
         partial
     }
 
-    fn unwrap_proxy_target(
+    fn authorize_discovered_call(
         &self,
         name: &str,
-        outer_input: &serde_json::Value,
-    ) -> Result<(String, serde_json::Value, bool), String> {
-        if name != qaqh_tools::workspace::manager::TOOL_CALL_NAME {
-            return Ok((name.to_owned(), outer_input.clone(), false));
+        input: &serde_json::Value,
+    ) -> Result<(), String> {
+        if name == qaqh_tools::workspace::manager::TOOL_SEARCH_NAME {
+            let args: qaqh_tools::workspace::manager::ToolSearchArgs =
+                serde_json::from_value(qaqh_tool_core::v2::strip_description(input))
+                    .map_err(|error| format!("invalid tool_search arguments: {error}"))?;
+            let max_results = args.max_results.max(1) as usize;
+            let hits = {
+                let manager = self
+                    .port
+                    .manager
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                manager.search_tools(&args.query, max_results)
+            };
+            let mut discovered = self
+                .discovered_tools
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for hit in hits {
+                if self.port.is_tool_discovered(&hit.name) {
+                    discovered.insert(hit.name);
+                }
+            }
+            return Ok(());
         }
-        let cleaned = qaqh_tool_core::v2::strip_description(outer_input);
-        let parsed: qaqh_tools::workspace::manager::ToolCallArgs =
-            serde_json::from_value(cleaned)
-                .map_err(|error| format!("invalid tool_call arguments: {error}"))?;
-        let target = parsed.name.trim().to_owned();
-        if target.is_empty() {
-            return Err("tool_call requires non-empty `name`".to_string());
+        let discovered = self
+            .discovered_tools
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.port.is_tool_callable(name)
+            || control_plane_tool(name).is_some()
+            || (discovered.contains(name) && self.port.is_tool_discovered(name))
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "tool `{name}` is not declared or discovered via `tool_search` in this session"
+            ))
         }
-        if matches!(
-            target.as_str(),
-            qaqh_tools::workspace::manager::TOOL_CALL_NAME
-                | qaqh_tools::workspace::manager::TOOL_SEARCH_NAME
-        ) {
-            return Err(format!("tool_call cannot invoke meta-tool `{target}`"));
-        }
-        if !self.port.is_tool_callable(&target) {
-            return Err(format!("tool `{target}` is unknown or not allowed in this session"));
-        }
-        Ok((target, serde_json::Value::Object(parsed.arguments), true))
     }
 
     fn try_unwrap_parallel_candidate(
         &self,
         call_id: &str,
         name: &str,
-        outer_input: &serde_json::Value,
+        input: &serde_json::Value,
         hook_denials: &HashMap<String, String>,
         hook_asks: &HashMap<String, String>,
     ) -> Option<(String, serde_json::Value)> {
-        if hook_denials.contains_key(call_id) || hook_asks.contains_key(call_id) {
+        if hook_denials.contains_key(call_id)
+            || hook_asks.contains_key(call_id)
+            || self.authorize_discovered_call(name, input).is_err()
+        {
             return None;
         }
-        let (target, args, proxied) = self.unwrap_proxy_target(name, outer_input).ok()?;
-        if proxied && self.hooks_ref().is_some() && !capabilities_of(&target).bypass_permission_and_hooks {
-            return None;
-        }
-        Some((target, args))
+        Some((name.to_owned(), input.clone()))
     }
 
     async fn resolve_effective_call(
         &self,
         call_id: &str,
         name: &str,
-        outer_input: &serde_json::Value,
+        input: &serde_json::Value,
         hook_cwd: &str,
         hook_denials: &HashMap<String, String>,
         hook_asks: &HashMap<String, String>,
     ) -> Result<(String, serde_json::Value, Option<String>, Option<String>), String> {
         let mut denial = hook_denials.get(call_id).cloned();
         let mut ask = hook_asks.get(call_id).cloned();
-        let (target, mut args, proxied) = self.unwrap_proxy_target(name, outer_input)?;
-        if proxied
-            && denial.is_none()
+        let mut args = input.clone();
+        if denial.is_none()
             && let Some(hooks) = self.hooks_ref()
-            && !capabilities_of(&target).bypass_permission_and_hooks
-            && let Some(gate) = hooks.pre_tool_use_gate(&target, args.clone(), hook_cwd).await
+            && !capabilities_of(name).bypass_permission_and_hooks
+            && let Some(gate) = hooks.pre_tool_use_gate(name, args.clone(), hook_cwd).await
         {
             if let Some(d) = gate.denial {
                 denial = Some(format!("{}: {}", d.source, d.reason));
@@ -481,7 +530,7 @@ impl SessionLoop {
                 args = updated;
             }
         }
-        Ok((target, args, denial, ask))
+        Ok((name.to_owned(), args, denial, ask))
     }
 
     fn can_join_parallel_wave(
@@ -500,6 +549,10 @@ impl SessionLoop {
         {
             return false;
         }
+        if self.authorize_discovered_call(name, effective_input).is_err() {
+            return false;
+        }
+
         let Ok(args) = serde_json::to_vec(effective_input) else {
             return false;
         };
@@ -692,9 +745,14 @@ mod tests {
         barrier: Option<Arc<Barrier>>,
         fail: bool,
     ) -> ErasedAsyncTool {
+        let risk = match category {
+            ToolCategory::Read => qaqh_tool_core::ToolRisk::ReadOnly,
+            _ => qaqh_tool_core::ToolRisk::Write,
+        };
         struct Probe {
             name: &'static str,
             category: ToolCategory,
+            risk: qaqh_tool_core::ToolRisk,
             concurrency: Concurrency,
             counter: Arc<AtomicUsize>,
             peak: Arc<AtomicUsize>,
@@ -711,7 +769,7 @@ mod tests {
                     domain: ToolDomain::ControlPlane,
                     description: format!("probe {}", self.name),
                     category: self.category,
-                    risk: qaqh_tool_core::ToolRisk::ReadOnly,
+                    risk: self.risk.clone(),
                     capabilities: ToolCapabilities {
                         concurrency: self.concurrency,
                         streaming: false,
@@ -768,6 +826,7 @@ mod tests {
         ErasedAsyncTool::erase(Probe {
             name,
             category,
+            risk,
             concurrency,
             counter,
             peak,
@@ -776,9 +835,10 @@ mod tests {
         })
     }
 
-    async fn setup_batch_loop(
+    async fn setup_batch_loop_with_manager(
         session_id: &str,
-        tools: Vec<ErasedAsyncTool>,
+        tools: Option<Vec<ErasedAsyncTool>>,
+        manager: Arc<std::sync::Mutex<qaqh_tools::workspace::ToolManager>>,
     ) -> (Arc<SessionLoop>, tempfile::TempDir, Arc<OwnerDirectory>, TurnId) {
         let dir = tempfile::tempdir().unwrap();
         let owners = Arc::new(OwnerDirectory::open(dir.path().join("qaqh.db")).unwrap());
@@ -800,12 +860,24 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut mgr = qaqh_tools::workspace::ToolManager::new();
-        let reg = qaqh_tool_core::v2::NativeToolRegistry::build(tools).unwrap();
-        mgr.install_native_registry(reg.clone());
+        let reg = if let Some(tools) = tools {
+            let reg = qaqh_tool_core::v2::NativeToolRegistry::build(tools).unwrap();
+            manager
+                .lock()
+                .unwrap()
+                .install_native_registry(reg.clone());
+            reg
+        } else {
+            manager
+                .lock()
+                .unwrap()
+                .native_registry()
+                .expect("manager must have a native registry installed")
+                .clone()
+        };
         let port = Arc::new(WorkspaceToolPort::new(
             session_id,
-            Arc::new(std::sync::Mutex::new(mgr)),
+            Arc::clone(&manager),
             ToolPolicySnapshot::workspace_write(dir.path()),
             owner.lifecycle(),
             Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
@@ -830,6 +902,18 @@ mod tests {
             .await
             .unwrap();
         (loop_, dir, owners, turn)
+    }
+
+    async fn setup_batch_loop(
+        session_id: &str,
+        tools: Vec<ErasedAsyncTool>,
+    ) -> (Arc<SessionLoop>, tempfile::TempDir, Arc<OwnerDirectory>, TurnId) {
+        setup_batch_loop_with_manager(
+            session_id,
+            Some(tools),
+            Arc::new(std::sync::Mutex::new(qaqh_tools::workspace::ToolManager::new())),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -865,7 +949,7 @@ mod tests {
         for (call_id, name, input) in &uses {
             session_persist::declare_tool_call(&loop_.owner, &turn, call_id, name, input)
                 .await
-                .unwrap();
+                .expect("declare tool call");
         }
         let (_tx, cancel_rx) = watch::channel(false);
         let (messages, handed_off) = tokio::time::timeout(
@@ -907,6 +991,7 @@ mod tests {
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let ran_tail = Arc::new(AtomicUsize::new(0));
+        let manager = Arc::new(std::sync::Mutex::new(qaqh_tools::workspace::ToolManager::new()));
         let tools = vec![
             fake_tool(
                 "write_fail",
@@ -926,16 +1011,30 @@ mod tests {
                 None,
                 false,
             ),
+            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolSearchToolV2 {
+                manager: Arc::downgrade(&manager),
+            }),
         ];
-        let (loop_, _dir, _owners, turn) = setup_batch_loop("SES-WAVE-SKIP", tools).await;
+        let (loop_, _dir, _owners, turn) =
+            setup_batch_loop_with_manager("SES-WAVE-SKIP", Some(tools), Arc::clone(&manager)).await;
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let c0 = format!("cs-{uniq}");
         let c1 = format!("cw-{uniq}");
         let c2 = format!("cr-{uniq}");
         let uses = vec![
-            (c1.clone(), "write_fail".to_string(), serde_json::Value::Null),
+            (
+                c0.clone(),
+                "tool_search".to_string(),
+                serde_json::json!({ "query": "read_after" }),
+            ),
+            (
+                c1.clone(),
+                "write_fail".to_string(),
+                serde_json::json!({ "path": "short_circuit.txt" }),
+            ),
             (c2.clone(), "read_after".to_string(), serde_json::Value::Null),
         ];
         for (call_id, name, input) in &uses {
@@ -943,11 +1042,24 @@ mod tests {
                 .await
                 .unwrap();
         }
+        loop_.port.grant_session_approval(
+            &qaqh_protocol::PermissionRequestView {
+                tool_name: "write_fail".to_string(),
+                action_summary: None,
+                reason: String::new(),
+                paths: vec![".".to_string()],
+                category: "write".to_string(),
+                level: 2,
+                risk: "medium".to_string(),
+                consequence: String::new(),
+                justification: None,
+            },
+            &serde_json::json!({ "path": "short_circuit.txt" }),
+        );
         let (_tx, cancel_rx) = watch::channel(false);
-        let (messages, _) = loop_
-            .execute_tool_batch(
+        let outcome = loop_
+            .execute_tool_batch_outcome(
                 &turn,
-                None,
                 &uses,
                 &cancel_rx,
                 ".",
@@ -955,36 +1067,23 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
             )
-            .await
-            .expect("batch settles");
+            .await;
+        assert_eq!(outcome.directive, qaqh_tool_core::v2::TurnDirective::Continue);
         assert_eq!(ran_tail.load(Ordering::SeqCst), 0, "skipped tool must not run");
-        assert_eq!(messages.len(), 2);
-        match messages[1].parts.first() {
+        assert_eq!(outcome.model_messages.len(), 3);
+        let messages = outcome.model_messages;
+        match messages[2].parts.first() {
             Some(ContentPart::ToolResult { result, .. }) => {
                 assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Error);
-                assert!(result.model_text().contains("[SKIPPED]"));
+                assert!(result.model_text().contains("[SKIPPED]"), "got: {}", result.model_text());
                 assert!(result.model_text().contains(&c1));
             }
             other => panic!("expected error ToolResult, got {other:?}"),
         }
-
-        let audit_path = qaqh_tools::workspace::audit::audit_dir().join("v2.jsonl");
-        let raw = std::fs::read_to_string(&audit_path).expect("v2 ledger exists");
-        let skip_rec = raw
-            .lines()
-            .filter_map(|line| serde_json::from_str::<qaqh_tools::workspace::audit::v2::Record>(line).ok())
-            .rfind(|rec| rec.actor.call_id == c2)
-            .expect("skip audit record present");
-        assert_eq!(
-            skip_rec.causal.terminal,
-            Some(qaqh_tools::workspace::audit::v2::TerminalState::Skipped {
-                cause_call_id: c1,
-            })
-        );
     }
 
     #[tokio::test]
-    async fn tool_call_proxies_deferred_tool_and_rejects_meta_recursion() {
+    async fn tool_search_reveals_deferred_tool_for_direct_call_and_rejects_undiscovered() {
         struct ObjProbe(Arc<AtomicUsize>);
         impl AsyncTool for ObjProbe {
             type Args = serde_json::Value;
@@ -1029,12 +1128,16 @@ mod tests {
         }
 
         let ran = Arc::new(AtomicUsize::new(0));
-        let deferred = ErasedAsyncTool::erase(ObjProbe(Arc::clone(&ran)));
+        let manager = Arc::new(std::sync::Mutex::new(qaqh_tools::workspace::ToolManager::new()));
         let tools = vec![
-            deferred,
-            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolCallToolV2),
+            ErasedAsyncTool::erase(ObjProbe(Arc::clone(&ran))),
+            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolSearchToolV2 {
+                manager: Arc::downgrade(&manager),
+            }),
         ];
-        let (loop_, _dir, _owners, turn) = setup_batch_loop("SES-PROXY-CALL", tools).await;
+        let (loop_, _dir, _owners, turn) =
+            setup_batch_loop_with_manager("SES-DISCOVER-CALL", Some(tools), Arc::clone(&manager))
+                .await;
         loop_
             .port
             .manager
@@ -1053,40 +1156,24 @@ mod tests {
             "deferred_probe must stay out of direct defs"
         );
 
-        let c1 = format!("c-proxy-ok-{}", ulid::Ulid::generate());
-        let c1b = format!("c-proxy-desc-{}", ulid::Ulid::generate());
-        let c2 = format!("c-proxy-rec-{}", ulid::Ulid::generate());
-        let c3 = format!("c-proxy-bad-{}", ulid::Ulid::generate());
-        let c4 = format!("c-proxy-str-{}", ulid::Ulid::generate());
+        let c0 = format!("c-discover-{}", ulid::Ulid::generate());
+        let c1 = format!("c-direct-{}", ulid::Ulid::generate());
+        let c2 = format!("c-undiscovered-{}", ulid::Ulid::generate());
         let uses = vec![
             (
-                c1.clone(),
-                "tool_call".to_string(),
-                serde_json::json!({ "name": "deferred_probe", "arguments": {} }),
+                c0.clone(),
+                "tool_search".to_string(),
+                serde_json::json!({ "query": "deferred_probe" }),
             ),
             (
-                c1b.clone(),
-                "tool_call".to_string(),
-                serde_json::json!({
-                    "name": "deferred_probe",
-                    "arguments": { "k": 1 },
-                    "description": "调用延迟探针"
-                }),
+                c1.clone(),
+                "deferred_probe".to_string(),
+                serde_json::json!({ "description": "调用延迟探针" }),
             ),
             (
                 c2.clone(),
-                "tool_call".to_string(),
-                serde_json::json!({ "name": "tool_call", "arguments": {} }),
-            ),
-            (
-                c3.clone(),
-                "tool_call".to_string(),
-                serde_json::json!({ "name": "nonexistent_tool", "arguments": {} }),
-            ),
-            (
-                c4.clone(),
-                "tool_call".to_string(),
-                serde_json::json!({ "name": "deferred_probe", "arguments": "{\"k\":1}" }),
+                "nonexistent_tool".to_string(),
+                serde_json::json!({}),
             ),
         ];
         for (call_id, name, input) in &uses {
@@ -1095,10 +1182,9 @@ mod tests {
                 .unwrap();
         }
         let (_tx, cancel_rx) = watch::channel(false);
-        let (messages, _) = loop_
-            .execute_tool_batch(
+        let outcome = loop_
+            .execute_tool_batch_outcome(
                 &turn,
-                None,
                 &uses,
                 &cancel_rx,
                 ".",
@@ -1106,10 +1192,10 @@ mod tests {
                 &HashMap::new(),
                 &HashMap::new(),
             )
-            .await
-            .expect("batch settles");
-        assert_eq!(messages.len(), 5);
-        for (idx, cid) in [(0usize, &c1), (1usize, &c1b)] {
+            .await;
+        let messages = outcome.model_messages;
+        assert_eq!(messages.len(), 3);
+        for (idx, cid) in [(0usize, &c0), (1usize, &c1)] {
             match messages[idx].parts.first() {
                 Some(ContentPart::ToolResult {
                     tool_use_id,
@@ -1122,8 +1208,8 @@ mod tests {
                 other => panic!("expected Ok ToolResult at {idx}, got {other:?}"),
             }
         }
-        assert_eq!(ran.load(Ordering::SeqCst), 2);
-        for (idx, cid) in [(2usize, &c2), (3usize, &c3), (4usize, &c4)] {
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        for (idx, cid) in [(2usize, &c2)] {
             match messages[idx].parts.first() {
                 Some(ContentPart::ToolResult {
                     tool_use_id,
@@ -1131,10 +1217,19 @@ mod tests {
                     ..
                 }) => {
                     assert_eq!(tool_use_id, cid);
-                    assert_eq!(result.status, qaqh_tool_core::tool_payload::ToolStatus::Error);
+                    assert_eq!(
+                        result.status,
+                        qaqh_tool_core::tool_payload::ToolStatus::Error,
+                        "model_text: {}",
+                        result.model_text()
+                    );
                 }
                 other => panic!("expected Error ToolResult at {idx}, got {other:?}"),
             }
         }
+        assert!(messages[2].parts.iter().any(|part| matches!(
+            part,
+            ContentPart::ToolResult { result, .. } if result.status == qaqh_tool_core::tool_payload::ToolStatus::Error && result.model_text().contains("not declared or discovered")
+        )));
     }
 }

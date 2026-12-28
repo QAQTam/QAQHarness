@@ -138,10 +138,18 @@ impl WorkspaceToolPort {
         {
             return false;
         }
+        let manager = self
+            .manager
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.is_callable(name) && manager.is_global_allowed(name)
+    }
+
+    pub fn is_tool_discovered(&self, name: &str) -> bool {
         self.manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_callable(name)
+            .is_discovered_deferred(name)
     }
 
     pub fn surface_refusal(&self) -> Option<String> {

@@ -177,7 +177,7 @@ pub fn mobile_system_prompt(
         prompt.push_str("- 需要帮用户记录多步清单时，可使用待办工具。\n");
     }
     if present("tool_search") {
-        prompt.push_str("- 如需查看已启用的延迟工具参数，可先调用 `tool_search` 再通过 `tool_call` 调用；切勿猜测或调用未提供的桌面开发工具。\n");
+        prompt.push_str("- 如需查看已启用的延迟工具参数，可先调用 `tool_search`，再按返回的 schema 直接调用目标工具；切勿猜测或调用未提供的桌面开发工具。\n");
     }
     if present("exec_command") {
         prompt.push_str(
@@ -260,7 +260,7 @@ fn desktop_system_prompt(
         prompt.push_str(
             "\n[Tools]\n\
              Extra capabilities (git worktree, subagents, `ask`, `mcp`, `web_fetch`, `read_image`, `delete`) are deferred.\n\
-             Call `tool_search` (keyword or `*`) for parameter schemas, then invoke via `tool_call(name, arguments)`.\n\
+             Call `tool_search` (keyword or `*`) for parameter schemas, then call the discovered tool directly by its exact name.\n\
              Load detailed manuals via `skill_list` before complex tools (`qaqh-apply-patch`, `qaqh-ask`, `qaqh-a2ui`, `qaqh-tool-search`).\n\
              For structured dashboards, comparisons, or interactive native panels, load `qaqh-a2ui` and invoke `a2ui` directly instead of dumping UI JSON or repeating card data in prose.\n",
         );
@@ -541,7 +541,7 @@ mod tests {
         assert!(!prompt.contains("[Tool routing]"));
         assert!(!prompt.contains("\ntools: "));
         assert!(prompt.contains("[Tools]"));
-        assert!(prompt.contains("tool_call(name, arguments)"));
+        assert!(prompt.contains("call the discovered tool directly by its exact name"));
         assert!(prompt.contains("- qaqh-apply-patch (bundled):"));
         assert!(prompt.contains("- qaqh-tool-search (bundled):"));
     }

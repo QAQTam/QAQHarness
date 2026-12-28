@@ -35,7 +35,6 @@ fn full_surface_lands_on_the_manager_projection() {
         "skill_list",
         "a2ui",
         "tool_search",
-        "tool_call",
     ] {
         let registered = manager
             .builtin(name)

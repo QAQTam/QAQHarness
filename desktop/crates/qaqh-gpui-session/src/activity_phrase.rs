@@ -100,7 +100,7 @@ pub(crate) fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) ->
         "agent"
     } else if name.starts_with("mcp_")
         || name.starts_with("a2ui_")
-        || matches!(name, "tool_call" | "visualize")
+        || name == "visualize"
     {
         "mcp"
     } else {
@@ -347,7 +347,7 @@ fn live_tool_name_phrase(name: &str, args_json: Option<&str>) -> String {
         other if other.starts_with("spawn_") || other.ends_with("_teammate") => {
             "协同处理".to_owned()
         }
-        other if other.starts_with("mcp_") || other == "tool_call" => "调用扩展".to_owned(),
+        other if other.starts_with("mcp_") => "调用扩展".to_owned(),
         _ => "处理步骤".to_owned(),
     }
 }
@@ -374,7 +374,7 @@ fn classify_tool_name(name: &str) -> &'static str {
         other
             if other.starts_with("mcp_")
                 || other.starts_with("a2ui_")
-                || matches!(other, "tool_call" | "visualize") =>
+                || other == "visualize" =>
         {
             "mcp"
         }
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(classify_tool_name("tool_search"), "search");
         assert_eq!(classify_tool_name("todo_write"), "todo");
         assert_eq!(classify_tool_name("spawn_teammate"), "agent");
-        assert_eq!(classify_tool_name("tool_call"), "mcp");
+        assert_eq!(classify_tool_name("mcp_call"), "mcp");
     }
 
     #[test]

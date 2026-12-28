@@ -18,7 +18,7 @@
 
 ### 2.2 内嵌 `qaqh-tools::ptc`（守 `<= 18` crate 与 Android 隔离）
 - 将 `oxc 0.160.0 + rquickjs 0.15.0` 内嵌为 `core/crates/qaqh-tools/src/ptc/` 子模块（`ptc` Cargo feature 门控），**不恢复独立 `qaqh-ptc-qjs` crate**，维持活跃 crate 总数 `<= 18`；`qaqharness-core/desktop` 开启 `ptc`，`qaqh-ffi`（移动端）保持关闭。
-- 第一版折入 PTC `tools.*` 的工作区核心工具子集为 10 个：`read`、`edit`、`write`、`apply_patch`、`exec_command`、`write_stdin`、`glob`、`grep`、`copy_range`、`read_image`。`ToolMode::Ptc` 下顶层仅暴露 `run_code` 与控制面/元工具（`ask`、`confirm_apply`、`visualize`、`todo_*`、`skill_list`、`tool_search`、`tool_call` 等），由系统提示词动态注入精简 TS SDK。
+- 第一版折入 PTC `tools.*` 的工作区核心工具子集为 10 个：`read`、`edit`、`write`、`apply_patch`、`exec_command`、`write_stdin`、`glob`、`grep`、`copy_range`、`read_image`。`ToolMode::Ptc` 下顶层仅暴露 `run_code` 与控制面/元工具（`ask`、`confirm_apply`、`visualize`、`todo_*`、`skill_list`、`tool_search` 等），由系统提示词动态注入精简 TS SDK。
 - 主引擎接缝独立成子模块（不膨胀 `tool_batch.rs` / `session_loop.rs`，零改动 `turn_engine/`）：支持审批挂起时暂停看门狗计时（不因人类审批超时误杀脚本）、`<parent_call_id>:ptc:<seq>` 审计血缘，以及 `read_image` 产出的 `ImageRefView` 回流模型上下文。
 
 ### 2.3 工具调用 `brief` 与折叠期直显
@@ -27,6 +27,6 @@
 - 桌面端在 `ToolArgumentsDelta` 流式期从 `ArgStream` 提前抽取 `brief`，并在 `ToolCallUpdated` 后由 `ToolCallView.brief` 接棒，于 `work_trace_card` 折叠头栏与单条折叠 `tool_card` 优先渲染（`qaqh-tui` 同步消费）；无 `brief` 时平滑回退原有摘要。
 
 ## 3. 被否决方案
-- 将全部 21+ 个内置工具与控制面工具全部折入 PTC：会引入过长 TS 声明并导致 `ask`/`visualize`/`tool_call` 等在脚本循环内误用。
+- 将全部 21+ 个内置工具与控制面工具全部折入 PTC：会引入过长 TS 声明并导致 `ask`/`visualize`/`tool_search` 等在脚本循环内误用。
 - 恢复独立 `crates/qaqh-ptc-qjs` crate：会突破 `HS-01 gate-1 <= 18` 红线。
 - 仅在前端从 `ToolCallView.args` JSON 中猜测解析 `brief`：违背宪法 #5/#6 RingingV3「前端零 JSON 猜测、开箱即渲染」原则。

@@ -584,7 +584,7 @@ fn tool_category_icon(name: &str, is_exec: bool) -> IconName {
         | "task_claim" | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
         "spawn_teammate" | "send_message" | "wait_teammate" | "list_teammates"
         | "interrupt_teammate" => IconName::Bot,
-        "mcp_list" | "mcp_call" | "tool_call" => IconName::Blocks,
+        "mcp_list" | "mcp_call" => IconName::Blocks,
         _ => IconName::Wrench,
     }
 }

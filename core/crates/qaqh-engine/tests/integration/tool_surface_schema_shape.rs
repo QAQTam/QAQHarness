@@ -390,7 +390,7 @@ async fn tool_search_returns_schema_without_promoting_surface() {
     assert_eq!(name, "tool_search");
     assert!(message.contains("read_image"));
     assert!(message.contains("parameters"));
-    assert!(message.contains("tool_call"));
+    assert!(message.contains("Call any listed tool directly by its exact name"));
     assert!(
         !manager
             .lock()

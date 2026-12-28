@@ -151,18 +151,10 @@ fn update_surface_ack_text_omits_misleading_rev_zero() {
 }
 
 #[test]
-fn tool_call_and_a2ui_schemas_declare_object_types() {
+fn a2ui_schema_declares_object_types() {
     let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
     let manager = crate::workspace::registration::build_tool_manager(host);
     let guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let tool_call = guard.lookup("tool_call").expect("tool_call registered");
-    assert_eq!(
-        tool_call.input_schema["properties"]["arguments"]["type"],
-        serde_json::json!("object"),
-        "tool_call.arguments must declare type=object, got: {}",
-        tool_call.input_schema
-    );
 
     let a2ui = guard.lookup("a2ui").expect("a2ui registered");
     assert_eq!(
