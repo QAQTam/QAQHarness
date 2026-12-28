@@ -178,11 +178,46 @@ jobs:
             package/*.sha256
           if-no-files-found: error
 
+  # 与 build-bins 并行，避免把 cargo-packager 的编译加进打包关键路径。
+  install-cargo-packager:
+    name: install cargo-packager (windows)
+    needs: verify-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+      - uses: actions/cache@v5
+        id: packager-cache
+        with:
+          path: ${{ runner.temp }}\cargo-packager\cargo-packager.exe
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-packager when the cache misses
+        if: steps.packager-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'cargo-packager-root'
+          cargo install cargo-packager --version 0.11.8 --locked --root $root
+          if ($LASTEXITCODE -ne 0) { throw "cargo install cargo-packager 失败（exit=$LASTEXITCODE）" }
+          $destDir = Join-Path $env:RUNNER_TEMP 'cargo-packager'
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Copy-Item -Force (Join-Path $root 'bin\cargo-packager.exe') (Join-Path $destDir 'cargo-packager.exe')
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cargo-packager-windows
+          path: ${{ runner.temp }}\cargo-packager\cargo-packager.exe
+          if-no-files-found: error
+
   # 阶段 2（Fan-in）：拉取 Windows / Linux 并行编译好的二进制，统一签名并打包到 package/。
   # 签名 Secrets 仅在 Windows package job 中使用，不暴露给并行编译 job。
   package:
     name: package (${{ matrix.os }})
-    needs: build-bins
+    needs: [build-bins, install-cargo-packager]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -235,18 +270,18 @@ jobs:
         if: runner.os != 'Windows'
         run: just package release
 
-      - name: Setup Rust toolchain for cargo-packager (Windows)
+      - name: Setup Rust toolchain for cargo metadata (Windows)
         if: runner.os == 'Windows'
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
 
-      - name: Cache cargo-packager binary (Windows)
+      - name: Download prebuilt cargo-packager (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v5
+        uses: actions/download-artifact@v8
         with:
-          path: ~/.cargo/bin/cargo-packager.exe
-          key: cargo-packager-${{ runner.os }}-${{ runner.arch }}
+          name: cargo-packager-windows
+          path: ${{ runner.temp }}/cargo-packager
 
       - name: Import Windows code signing certificate
         if: runner.os == 'Windows'
@@ -288,6 +323,8 @@ jobs:
       - name: Sign and package Windows NSIS installer (-SkipBuild)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          QAQH_CARGO_PACKAGER: ${{ runner.temp }}\cargo-packager\cargo-packager.exe
         run: pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/nsis-package.ps1 -Profile release -SkipBuild
 
       - name: Cleanup Windows code signing certificate

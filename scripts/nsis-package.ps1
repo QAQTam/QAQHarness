@@ -4,7 +4,7 @@
 # 产物统一落到根 package/（与 Linux/macOS 的 package.py 同目录），不再写到 desktop/target。
 #
 # 步骤（任一步失败即中止，Fail-Closed）：
-#   1. 前置检查 cargo-packager：已就绪直接用；缺失则自动 `cargo install cargo-packager`
+#   1. 前置检查 cargo-packager：QAQH_CARGO_PACKAGER、PATH 或 ~/.cargo/bin 已有则直接用；否则 `cargo install`
 #   2. `just build-core/desktop/tui/pet <profile>` 编四个二进制
 #   3. 有 thumbprint 时：signtool 签 qaqh / qaqh-tui / qaqh-pet（qaqh-gpui 由 cargo-packager 签）
 #   4. 把 core/tui/pet 暂存进 desktop target（cargo-packager 从 cargo metadata 派生 binaries_dir）
@@ -35,6 +35,14 @@ $PetTarget = if ($env:QAQH_PET_TARGET_DIR) { $env:QAQH_PET_TARGET_DIR } else { J
 $Suffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 
 function Resolve-CargoPackager {
+    if ($env:QAQH_CARGO_PACKAGER) {
+        if (-not (Test-Path -LiteralPath $env:QAQH_CARGO_PACKAGER)) {
+            throw "QAQH_CARGO_PACKAGER 指向的文件不存在：$env:QAQH_CARGO_PACKAGER"
+        }
+        Write-Host "[nsis] 0/4 使用预置 cargo-packager：$env:QAQH_CARGO_PACKAGER"
+        return $env:QAQH_CARGO_PACKAGER
+    }
+
     $existing = Get-Command cargo-packager -ErrorAction SilentlyContinue
     if ($existing) {
         Write-Host "[nsis] 0/4 cargo-packager 已就绪：$($existing.Source)"
@@ -56,7 +64,7 @@ function Resolve-CargoPackager {
         throw "未找到 cargo，无法自动安装 cargo-packager；请先装 Rust 工具链"
     }
 
-    $installArgs = @('install', 'cargo-packager', '--locked')
+    $installArgs = @('install', 'cargo-packager', '--version', '0.11.8', '--locked')
     if ($env:QAQH_JOBS) { $installArgs += "-j$($env:QAQH_JOBS)" }
     Write-Host "[nsis] 0/4 未检测到 cargo-packager，自动安装：cargo $($installArgs -join ' ')（首次需数分钟，可用 QAQH_JOBS 限并发）"
     & cargo @installArgs
