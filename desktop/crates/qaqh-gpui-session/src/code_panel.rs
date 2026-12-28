@@ -161,6 +161,7 @@ impl Location {
 pub enum DrawerTab {
     #[default]
     Git,
+    GitHub,
     Files,
     Preview,
     Background,
@@ -216,6 +217,11 @@ pub fn open_tab(store: &mut SessionStore, tab: DrawerTab, cx: &mut Context<Sessi
                 store
                     .git_state
                     .load_diff(&store.session_id, path, &store.requests);
+            }
+        }
+        DrawerTab::GitHub => {
+            if store.git_state.status.is_none() && !store.git_state.status_loading {
+                store.git_state.refresh_status(&store.session_id, &store.requests);
             }
         }
         DrawerTab::Files => {

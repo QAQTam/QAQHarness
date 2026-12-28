@@ -226,20 +226,24 @@ pub enum ActionConclusion {
     Other,
 }
 
+pub fn run_badge(status: ActionRunStatus, conclusion: Option<ActionConclusion>) -> &'static str {
+    match (status, conclusion) {
+        (ActionRunStatus::Queued, _) => "Queued",
+        (ActionRunStatus::InProgress, _) => "Running",
+        (ActionRunStatus::Completed, Some(ActionConclusion::Success)) => "Success",
+        (ActionRunStatus::Completed, Some(ActionConclusion::Failure)) => "Failure",
+        (ActionRunStatus::Completed, Some(ActionConclusion::Cancelled)) => "Cancelled",
+        (ActionRunStatus::Completed, Some(ActionConclusion::Skipped)) => "Skipped",
+        (ActionRunStatus::Completed, Some(ActionConclusion::TimedOut)) => "Timed out",
+        (ActionRunStatus::Completed, Some(ActionConclusion::ActionRequired)) => "Action req",
+        (ActionRunStatus::Completed, Some(ActionConclusion::Neutral)) => "Neutral",
+        _ => "Unknown",
+    }
+}
+
 impl ActionRunMeta {
     pub fn badge_label(&self) -> &'static str {
-        match (self.status, self.conclusion) {
-            (ActionRunStatus::Queued, _) => "Queued",
-            (ActionRunStatus::InProgress, _) => "Running",
-            (ActionRunStatus::Completed, Some(ActionConclusion::Success)) => "Success",
-            (ActionRunStatus::Completed, Some(ActionConclusion::Failure)) => "Failure",
-            (ActionRunStatus::Completed, Some(ActionConclusion::Cancelled)) => "Cancelled",
-            (ActionRunStatus::Completed, Some(ActionConclusion::Skipped)) => "Skipped",
-            (ActionRunStatus::Completed, Some(ActionConclusion::TimedOut)) => "Timed out",
-            (ActionRunStatus::Completed, Some(ActionConclusion::ActionRequired)) => "Action req",
-            (ActionRunStatus::Completed, Some(ActionConclusion::Neutral)) => "Neutral",
-            _ => "Unknown",
-        }
+        run_badge(self.status, self.conclusion)
     }
 
     pub fn is_active(&self) -> bool {

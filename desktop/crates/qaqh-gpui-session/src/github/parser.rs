@@ -415,7 +415,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-fn parse_rfc3339_duration_secs(start: &str, end: &str) -> Option<u64> {
+pub(crate) fn parse_rfc3339_duration_secs(start: &str, end: &str) -> Option<u64> {
     let s = parse_rfc3339_utc_secs(start)?;
     let e = parse_rfc3339_utc_secs(end)?;
     (e >= s).then_some((e - s) as u64)

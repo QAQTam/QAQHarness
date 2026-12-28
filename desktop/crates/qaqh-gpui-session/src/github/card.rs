@@ -82,7 +82,7 @@ fn pull_issue_visual(
     }
 }
 
-fn action_visual(
+pub(super) fn action_visual(
     status: ActionRunStatus,
     conclusion: Option<ActionConclusion>,
     t: &Palette,

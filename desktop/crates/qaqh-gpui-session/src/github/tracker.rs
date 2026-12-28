@@ -10,6 +10,7 @@ use crate::store::SessionStore;
 
 use super::cache::{is_due, request_fetch};
 use super::discovery::{MAX_BOUND_REFS, scan_session};
+use super::pulse::PulseState;
 use super::runner::{GhAuthStatus, check_auth_status};
 use super::types::{GitHubCacheKey, GitHubRef};
 
@@ -24,8 +25,10 @@ pub struct GitHubSessionState {
     pub expanded_override: Option<bool>,
     pub auth_status: Option<GhAuthStatus>,
     pub auth_checking: bool,
+    pub pulse: PulseState,
     last_scan_sig: Option<(usize, usize, usize)>,
     poll_task: Option<Task<()>>,
+    pub(crate) pulse_poll: Option<Task<()>>,
 }
 
 impl GitHubSessionState {
@@ -87,6 +90,9 @@ impl SessionStore {
             let _ = weak.update(cx, |store, cx| {
                 store.github.auth_checking = false;
                 store.github.auth_status = Some(status);
+                if store.code_panel.is_open() && store.code_panel.tab == DrawerTab::GitHub {
+                    store.ensure_pulse_fetch(cx);
+                }
                 cx.notify();
             });
         })

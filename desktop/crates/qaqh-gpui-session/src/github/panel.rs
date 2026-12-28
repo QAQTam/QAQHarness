@@ -154,7 +154,7 @@ pub fn render(
     Some(panel)
 }
 
-fn render_auth_notice(status: Option<&GhAuthStatus>, t: &Palette) -> Option<Div> {
+pub(super) fn render_auth_notice(status: Option<&GhAuthStatus>, t: &Palette) -> Option<Div> {
     let (icon, message, copy_cmd) = match status? {
         GhAuthStatus::Ready => return None,
         GhAuthStatus::MissingTool => (

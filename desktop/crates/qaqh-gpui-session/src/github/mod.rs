@@ -4,8 +4,10 @@
 pub mod cache;
 pub mod card;
 pub mod discovery;
+pub mod page;
 pub mod panel;
 pub mod parser;
+pub mod pulse;
 pub mod runner;
 pub mod tracker;
 pub mod types;

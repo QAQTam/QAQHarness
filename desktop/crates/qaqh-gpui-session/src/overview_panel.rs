@@ -61,7 +61,36 @@ pub struct UntrackedHighlightCache {
     pub spans: CachedHighlightSpans,
 }
 
-/// Git 页签后台 Status 轮询间隔（仅在抽屉展开且处于 Git 页签时运行，收起即取消）。
+fn git_status_poll_active(store: &SessionStore) -> bool {
+    store.code_panel.is_open()
+        && matches!(store.code_panel.tab, DrawerTab::Git | DrawerTab::GitHub)
+        && !store.git_state.poll_paused
+}
+
+fn github_tab_button(active: bool, t: &Palette, cx: &mut Context<SessionStore>) -> AnyElement {
+    div()
+        .id("ov-tab-github")
+        .size(px(24.))
+        .rounded(px(RADIUS_CHIP))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(active, |el| el.bg(t.accent_soft))
+        .hover(|el| el.bg(t.hover))
+        .tooltip(|window, cx| Tooltip::new("GitHub：当前分支的 PR 与检查").build(window, cx))
+        .on_click(cx.listener(|store, _, _, cx| {
+            crate::code_panel::open_tab(store, DrawerTab::GitHub, cx);
+        }))
+        .child(
+            Icon::new(IconName::Github)
+                .with_size(Size::XSmall)
+                .text_color(if active { t.accent } else { t.dim }),
+        )
+        .into_any_element()
+}
+
+/// Git 状态轮询间隔（抽屉展开且处于 Git / GitHub 页签时运行，收起即取消）。
 const GIT_STATUS_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Overview 抽屉 UI 专属惰性控件状态（与传输状态机解耦）。
@@ -193,9 +222,7 @@ impl SessionStore {
                 cx.background_executor().timer(GIT_STATUS_POLL_INTERVAL).await;
                 let keep_going = weak
                     .update(cx, |store, _| {
-                        let still_active = store.code_panel.is_open()
-                            && store.code_panel.tab == DrawerTab::Git
-                            && !store.git_state.poll_paused;
+                        let still_active = git_status_poll_active(store);
                         if !still_active {
                             store.overview.git_poll_task = None;
                             return false;
@@ -247,16 +274,15 @@ pub fn render(
     ) else {
         store.sync_git_poll_task(false, cx);
         store.sync_github_poll_task(false, cx);
+        store.sync_github_pulse(false, cx);
         store.code_panel.clear_view_when_closed();
         return None;
     };
 
     let tab = store.code_panel.tab;
-    store.sync_git_poll_task(
-        store.code_panel.is_open() && tab == DrawerTab::Git && !store.git_state.poll_paused,
-        cx,
-    );
+    store.sync_git_poll_task(git_status_poll_active(store), cx);
     store.sync_github_poll_task(store.code_panel.is_open() && tab == DrawerTab::Git, cx);
+    store.sync_github_pulse(store.code_panel.is_open() && tab == DrawerTab::GitHub, cx);
     let wrap = store.code_panel.wrap();
 
     let tabs = segmented_strip(
@@ -300,6 +326,7 @@ pub fn render(
         ],
         t,
     );
+    let github_tab = github_tab_button(tab == DrawerTab::GitHub, t, cx);
 
     let header = div()
         .h(px(42.))
@@ -320,6 +347,7 @@ pub fn render(
                 .items_center()
                 .gap_1p5()
                 .flex_shrink_0()
+                .child(github_tab)
                 .child(
                     div()
                         .id("toggle-code-wrap")
@@ -373,6 +401,7 @@ pub fn render(
 
     let body = match tab {
         DrawerTab::Git => crate::git_ui::render(store, sample.card_width, wrap, t, window, cx),
+        DrawerTab::GitHub => crate::github::page::render(store, sample.card_width, wrap, t, cx),
         DrawerTab::Files => {
             crate::workspace_fs_ui::render(store, sample.card_width, wrap, t, ty, window, cx)
         }
