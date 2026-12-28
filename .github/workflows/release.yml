@@ -126,9 +126,12 @@ jobs:
       QAQH_GPUI_TARGET_DIR: /Users/lume/actions-runner/qaqh-release-target/desktop
       QAQH_TUI_TARGET_DIR: /Users/lume/actions-runner/qaqh-release-target/tui
     steps:
+      - name: Do not store CI tokens in the macOS keychain
+        run: git config --global credential.helper ""
       - uses: actions/checkout@v6
         with:
           clean: false
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
