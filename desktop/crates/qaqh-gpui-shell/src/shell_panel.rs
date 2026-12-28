@@ -15,9 +15,12 @@ use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::assets::IconName;
 use qaqh_gpui_kit::icons::{render_app_icon, shell_kind_icon};
 use qaqh_gpui_kit::kit::{
-    BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, button, shadow_stage, soft,
+    BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, button, shadow_card,
+    shadow_stage, soft, tab_thumb,
 };
-use qaqh_gpui_kit::motion::{live_dot, spring_f32, spring_panel_policy};
+use qaqh_gpui_kit::motion::{
+    live_dot, sample_tab_thumb, spring_f32, spring_panel_policy, tab_host_probe, tab_slot_probe,
+};
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette, terminal_palette};
 use qaqh_gpui_session::terminal_view::{
@@ -400,8 +403,17 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
     }
     let t = *cx.colors();
 
-    // 标签条:圆角胶囊标签 + 快捷新建档位 + 收起/重建。
+    // 标签条:弹簧滑块跟位;终端画面本身不淡入(PTY 逐帧淡化会拖进重绘)。
+    let shell_slots = daemon.desk_motion.shell.clone();
+    let active_index = daemon.shells.iter().position(|info| {
+        daemon.shell_active.as_deref() == Some(info.shell_id.as_str())
+    });
+    let thumb_ready = active_index.is_some_and(|index| shell_slots.local(index).is_some());
+    let thumb = active_index.filter(|_| thumb_ready).and_then(|index| {
+        sample_tab_thumb("shell-tabs", &shell_slots, index, window, cx)
+    });
     let mut tabs_row = div()
+        .relative()
         .flex()
         .items_center()
         .gap_1p5()
@@ -411,6 +423,8 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
         .bg(t.surface_subtle)
         .border_b_1()
         .border_color(t.border_subtle)
+        .child(tab_host_probe(shell_slots.clone()))
+        .children(thumb.map(|sample| tab_thumb(sample, &t)))
         .child(
             div()
                 .flex()
@@ -430,7 +444,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
                         .child("终端"),
                 ),
         );
-    for info in daemon.shells.clone() {
+    for (index, info) in daemon.shells.clone().into_iter().enumerate() {
         let active = daemon.shell_active.as_deref() == Some(info.shell_id.as_str());
         let label = tab_label(&info, &daemon.shells);
         let tab_id = info.shell_id.clone();
@@ -442,6 +456,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
         let is_open = matches!(tab_status, ShellUiStatus::Open);
         let mut chip = div()
             .id(SharedString::from(format!("shell-tab-{}", info.shell_id)))
+            .relative()
             .flex()
             .items_center()
             .gap_1p5()
@@ -456,10 +471,8 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
             })
             .cursor_pointer()
             .text_color(if active { t.text } else { t.dim })
-            .when(active, |el| {
-                el.bg(t.card)
-                    .border_1()
-                    .border_color(t.border_subtle)
+            .when(active && !thumb_ready, |el| {
+                el.bg(t.card).shadow(shadow_card(&t))
             })
             .when(!active, |el| el.hover(|style| style.bg(t.hover)))
             .on_click(cx.listener(move |daemon, _, window, cx| {
@@ -492,6 +505,7 @@ pub fn dock(daemon: &mut DaemonStore, window: &mut Window, cx: &mut Context<Daem
                 }))
                 .child(Icon::new(IconName::X).with_size(Size::XSmall)),
         );
+        chip = chip.child(tab_slot_probe(shell_slots.clone(), index));
         tabs_row = tabs_row.child(chip);
     }
     for kind in SHELL_KINDS {

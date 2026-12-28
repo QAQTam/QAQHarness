@@ -26,6 +26,7 @@ pub mod shell_panel;
 pub mod sidebar;
 pub mod splash_ui;
 mod store_cache;
+mod tab_motion;
 pub mod titlebar;
 pub mod tools_grid_ui;
 pub mod views;

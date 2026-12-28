@@ -2,12 +2,13 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, BoxShadow, ClickEvent, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, BoxShadow, ClickEvent, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::{Sizable, Size};
 
+use crate::motion::{self, TabSlots, TabThumbSample};
 use crate::theme::Palette;
 
 /// 圆角体系(v2.0):温润连续圆角梯级。
@@ -310,8 +311,43 @@ pub fn segmented_item(
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    segmented_chip(id, label, active, true, None, t, listener)
+}
+
+/// 滑块模式下的分段项。`raised` 仅在测量未就绪时铺静态底,避免首帧空选。
+pub fn segmented_tab(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    raised: bool,
+    slots: &TabSlots,
+    index: usize,
+    t: &Palette,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    segmented_chip(
+        id,
+        label,
+        active,
+        raised,
+        Some(motion::tab_slot_probe(slots.clone(), index)),
+        t,
+        listener,
+    )
+}
+
+fn segmented_chip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    raised: bool,
+    probe: Option<AnyElement>,
+    t: &Palette,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
     div()
         .id(id.into())
+        .relative()
         .px_2p5()
         .py_1()
         .rounded(px(RADIUS_CHIP))
@@ -322,18 +358,62 @@ pub fn segmented_item(
             FontWeight::NORMAL
         })
         .cursor_pointer()
-        .when(active, |item| {
+        .when(active && raised, |item| {
             item.bg(t.card)
                 .text_color(t.text)
                 .shadow(shadow_card(t))
         })
+        .when(active && !raised, |item| item.text_color(t.text))
         .when(!active, |item| {
             item.text_color(t.dim)
                 .hover(|style| style.bg(t.hover).text_color(t.text))
         })
         .on_click(listener)
         .child(label.into())
+        .children(probe)
         .into_any_element()
+}
+
+/// 选中滑块。铺在标签之下,不接收点击。
+pub fn tab_thumb(sample: TabThumbSample, t: &Palette) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(sample.x))
+        .top(px(sample.y))
+        .w(px(sample.width))
+        .h(px(sample.height))
+        .rounded(px(RADIUS_CHIP))
+        .bg(t.card)
+        .shadow(shadow_card(t))
+        .into_any_element()
+}
+
+/// 分段条 + 弹簧滑块。测量完成前退回各按钮自己的静态抬起底。
+pub fn sliding_segmented(
+    motion_id: &'static str,
+    slots: &TabSlots,
+    active: usize,
+    items: Vec<AnyElement>,
+    t: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let thumb = slots
+        .local(active)
+        .and_then(|_| motion::sample_tab_thumb(motion_id, slots, active, window, cx));
+    div()
+        .relative()
+        .flex()
+        .flex_wrap()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(t.surface_subtle)
+        .border_1()
+        .border_color(t.border_subtle)
+        .child(motion::tab_host_probe(slots.clone()))
+        .children(thumb.map(|sample| tab_thumb(sample, t)))
+        .children(items)
 }
 
 #[cfg(test)]

@@ -206,6 +206,7 @@ impl CodePanel {
 }
 
 pub fn open_tab(store: &mut SessionStore, tab: DrawerTab, cx: &mut Context<SessionStore>) {
+    crate::overview_panel::note_drawer(store, tab);
     store.code_panel.tab = tab;
     match tab {
         DrawerTab::Git => {
@@ -243,6 +244,7 @@ pub fn open_background(
         store.terminal_panel.synced = None;
         store.terminal_panel.synced_style = None;
     }
+    crate::overview_panel::note_drawer(store, DrawerTab::Background);
     store.code_panel.tab = DrawerTab::Background;
     set_open(store, true, cx);
     crate::terminal_panel::sync(store, cx);
@@ -973,8 +975,7 @@ fn parse_live_apply_patch(text: &str) -> Vec<LiveFilePatch> {
     files
 }
 
-/// 在本地基线源码中定位补丁 hunk 的起始行号(1-based)。
-/// 仅当锚点或原文件上下文序列唯一命中时返回行号,避免误判导致视图跳动。
+/// 在本地基线中定位 hunk 起始行(1-based);锚点不唯一则返回 None,避免误跳。
 fn locate_hunk_start(file_lines: &[String], hunk: &LiveHunk) -> Option<usize> {
     let mut seq: Vec<&str> = hunk
         .lines
@@ -1506,8 +1507,7 @@ pub fn review_button(
     )
 }
 
-/// Cross-line selection copies in `document_order`; each rendered code line
-/// must carry its row index or gpui-base falls back to hash-map order.
+/// Cross-line copy follows `document_order`; each code line carries its row index.
 fn ordered_code_line(text: SelectableText, order: usize) -> SelectableText {
     text.document_order(order as u64)
 }

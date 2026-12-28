@@ -1,7 +1,4 @@
-//! GPUI 实体状态(M3):字段直持 RingingV3 契约类型,零前端 DTO。
-//! 多会话:visited store 常驻缓存、事件按 seed 路由;输入框统一走
-//! gpui-component 的 InputState/TextareaState(InputState::new 需要
-//! &mut Window,故实体构造一律在窗口上下文内完成)。
+//! DaemonStore:RingingV3 契约字段,多会话 store 常驻,输入框在窗口上下文内构造。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -133,6 +130,7 @@ pub struct DaemonStore {
     pub section: PrimarySection,
     pub page_epoch: u64,
     pub tools_tab: ToolsTab,
+    pub desk_motion: crate::tab_motion::DeskMotion,
     pub skills_scanning: bool,
     pub skills_report: Option<SkillsCatalogView>,
     pub expanded_skills: HashSet<String>,
@@ -314,6 +312,7 @@ impl DaemonStore {
             section: PrimarySection::Home,
             page_epoch: 0,
             tools_tab: ToolsTab::Skills,
+            desk_motion: crate::tab_motion::DeskMotion::default(),
             skills_scanning: false,
             skills_report: None,
             expanded_skills: HashSet::new(),
