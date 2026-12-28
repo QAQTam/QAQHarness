@@ -120,6 +120,8 @@ pub(crate) fn drawer_index(tab: DrawerTab) -> i32 {
         DrawerTab::Files => 1,
         DrawerTab::Preview => 2,
         DrawerTab::Background => 3,
+        // 不在四格分段条里，滑块不落在任一文字页签上。
+        DrawerTab::GitHub => 4,
     }
 }
 
