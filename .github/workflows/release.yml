@@ -96,6 +96,7 @@ jobs:
         with:
           workspaces: ${{ matrix.workspace }}
           add-job-id-key: false
+          cache-workspace-crates: true
       - uses: extractions/setup-just@v4
 
       - name: Install Linux system libraries (desktop / tui)
