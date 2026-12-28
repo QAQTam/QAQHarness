@@ -32,6 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
       - name: Verify Cargo.toml versions match release tag
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -98,6 +102,10 @@ jobs:
           # macOS 在下方 build-macos 单 job 顺序编 core / desktop / tui 并直接打包。
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
@@ -142,6 +150,10 @@ jobs:
         with:
           clean: false
           persist-credentials: false
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
@@ -178,6 +190,10 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v6
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
       - uses: extractions/setup-just@v4
 
       - name: Download core binary
@@ -312,6 +328,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
       - name: Move v27-Canary to this commit
         if: github.ref == 'refs/heads/main'
         run: |

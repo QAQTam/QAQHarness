@@ -1,0 +1,27 @@
+name: Runner fingerprint
+description: Record runner size and coarse location. MAC addresses are never collected.
+inputs:
+  token:
+    description: Fine-grained PAT with contents write on the log repo. Empty skips the push.
+    required: false
+    default: ""
+  log-repo:
+    description: owner/name that receives JSON logs.
+    required: false
+    default: QAQTam/qaqh-runner-log
+runs:
+  using: composite
+  steps:
+    - name: Collect runner fingerprint
+      shell: bash
+      env:
+        FINGERPRINT_TOKEN: ${{ inputs.token }}
+        FINGERPRINT_REPO: ${{ inputs.log-repo }}
+        FP_REPOSITORY: ${{ github.repository }}
+        FP_WORKFLOW: ${{ github.workflow }}
+        FP_RUN_ID: ${{ github.run_id }}
+        FP_RUN_ATTEMPT: ${{ github.run_attempt }}
+        FP_JOB: ${{ github.job }}
+        FP_REF: ${{ github.ref }}
+        FP_SHA: ${{ github.sha }}
+      run: python3 "$GITHUB_WORKSPACE/scripts/runner-fingerprint.py"
