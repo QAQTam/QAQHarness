@@ -2,8 +2,17 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    tags:
+      - 'v*'
+      - '!v27-Canary'
   workflow_dispatch:
+
+# main 每次 push 出包并移动 v27-Canary（预发布，不抢 Latest）。
+# 缓存写在默认分支上，版本 tag 才能复用；v27-Canary 本身不触发本 workflow。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
@@ -290,33 +299,46 @@ jobs:
             package/*.sha256
           if-no-files-found: error
 
-  # 阶段 3：仅在 tag 推送时汇总安装包并发布 GitHub Release。
+  # 阶段 3：版本 tag 发稳定版；main 则覆盖预发布 v27-Canary。
+  # workflow_dispatch 只构建，不发布。
   release:
     name: publish release
     needs: [package, build-macos]
-    # workflow_dispatch is a build-only dry run; only tag pushes publish.
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - name: Move v27-Canary to this commit
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f v27-Canary "${GITHUB_SHA}"
+          git push origin "refs/tags/v27-Canary" --force
       - uses: actions/download-artifact@v8
         with:
           pattern: release-assets-*
           merge-multiple: true
           path: dist
       - name: Generate release notes
+        env:
+          RELEASE_TAG: ${{ github.ref == 'refs/heads/main' && 'v27-Canary' || github.ref_name }}
         run: |
           python3 scripts/generate-release-notes.py \
-            --tag "${{ github.ref_name }}" \
+            --tag "${RELEASE_TAG}" \
             --repo "${{ github.repository }}" \
             --output release-notes.md
       - uses: softprops/action-gh-release@v3
         with:
-          name: QAQHarness ${{ github.ref_name }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          tag_name: ${{ github.ref == 'refs/heads/main' && 'v27-Canary' || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ github.ref == 'refs/heads/main' && 'QAQHarness v27-Canary' || format('QAQHarness {0}', github.ref_name) }}
+          prerelease: ${{ github.ref == 'refs/heads/main' || contains(github.ref_name, '-') }}
           body_path: release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
-          make_latest: ${{ !contains(github.ref_name, '-') }}
+          make_latest: ${{ github.ref != 'refs/heads/main' && !contains(github.ref_name, '-') }}
