@@ -6,13 +6,13 @@
 //! - 统一 `WorkTrace` 与 `ToolBurst` 的工具归类桶，完整覆盖 PTC (`run_code`) 与各类内置工具。
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use qaqh_protocol::{BlockKind, ToolCallId, ToolCallStatus, ToolCallView};
 
 use crate::store::SessionStore;
+use crate::tool_file_label;
 
 const THINKING_PHRASES: &[&str] = &["梳理思路", "推演方案", "核对细节"];
 const WAITING_PHRASES: &[&str] = &["构思下一步", "分析上下文", "组织思路"];
@@ -237,7 +237,9 @@ pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
             return truncate_phrase(&desc, 16);
         }
         if let Some(file) = stream.target_files.first().and_then(|p| basename(p)) {
-            return format!("改写 {file}");
+            let verb = tool_file_label::active_verb(store.tool_catalog.as_ref(), &stream.tool_name)
+                .unwrap_or_else(|| "改写".to_string());
+            return format!("{verb} {file}");
         }
         if let Some(entry) = store
             .tool_catalog
@@ -394,7 +396,14 @@ fn is_live_tool_status(status: ToolCallStatus) -> bool {
 
 fn first_path_basename(args: Option<&serde_json::Value>) -> Option<String> {
     let obj = args?.as_object()?;
-    for key in ["path", "file_path", "target_file", "file"] {
+    for key in [
+        "path",
+        "file_path",
+        "target_file",
+        "file",
+        "target_path",
+        "source_path",
+    ] {
         if let Some(raw) = obj.get(key).and_then(serde_json::Value::as_str)
             && let Some(name) = basename(raw)
         {
@@ -405,14 +414,7 @@ fn first_path_basename(args: Option<&serde_json::Value>) -> Option<String> {
 }
 
 fn basename(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Path::new(trimmed)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(|name| truncate_phrase(name, 20))
+    tool_file_label::basename(raw)
 }
 
 fn truncate_phrase(text: &str, max_chars: usize) -> String {

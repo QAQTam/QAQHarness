@@ -238,7 +238,7 @@ impl Render for DaemonStore {
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .text_xs()
+                                .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text)
                                 .truncate()
@@ -406,7 +406,7 @@ impl Render for DaemonStore {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text)
                             .child("新建对话"),

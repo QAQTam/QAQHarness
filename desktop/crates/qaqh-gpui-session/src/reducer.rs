@@ -283,7 +283,6 @@ fn apply_event(
             let _ = dock.update(cx, |_, cx| cx.notify());
         }
         SessionEvent::AnswerDelta { block_id, text, .. } => {
-            store.note_stream_chars(text.len() as i64);
             append_stream(store, block_id.clone(), BlockKind::Answer, &text);
             arm_trace_tick(store, cx);
             let now = std::time::Instant::now();

@@ -2,6 +2,8 @@
 //! 接入 gpui_kit::base::motion 的 Spring / Presence / MotionReveal / Stagger / Keyframes,
 //! 全链受 MotionLevel(流畅物理 / 精简动效 / 零动效)与系统 reduce_motion() 门控,静止态零帧请求。
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -14,9 +16,9 @@ use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnimationExt as _, AnyElement, App, Div, ElementId, FontWeight, Hsla, Radians,
-    SharedString, SpringAnimation, SpringConfig, Window, div, linear_color_stop, linear_gradient,
-    px,
+    AnimationExt as _, AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla, Pixels, Radians,
+    SharedString, SpringAnimation, SpringConfig, Window, canvas, div, linear_color_stop,
+    linear_gradient, px,
 };
 
 use crate::settings::MotionLevel;
@@ -442,6 +444,189 @@ pub fn scroll_enter(
         .into_any_element()
 }
 
+/// 标签条各按钮与宿主条的上一帧窗口矩形。弹簧目标取二者之差,首帧无测量则不画滑块。
+#[derive(Clone, Default)]
+pub struct TabSlots {
+    inner: Rc<RefCell<TabSlotState>>,
+}
+
+#[derive(Default)]
+struct TabSlotState {
+    host: Option<Bounds<Pixels>>,
+    slots: Vec<Option<Bounds<Pixels>>>,
+    primed: bool,
+}
+
+/// 一次标签切换的方向与代际。`dir == 0` 表示还没切过,内容不播入场。
+#[derive(Clone, Default)]
+pub struct TabSwitch {
+    pub epoch: u64,
+    pub dir: i32,
+    pub slots: TabSlots,
+}
+
+impl TabSwitch {
+    pub fn note(&mut self, from: i32, to: i32) {
+        if from == to {
+            return;
+        }
+        self.dir = (to - from).signum();
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+}
+
+/// 滑块当前几何(相对标签条内容盒,单位 px)。
+#[derive(Clone, Copy, Debug)]
+pub struct TabThumbSample {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl TabSlots {
+    pub fn record_host(&self, bounds: Bounds<Pixels>) {
+        self.inner.borrow_mut().host = Some(bounds);
+    }
+
+    pub fn record_slot(&self, index: usize, bounds: Bounds<Pixels>) {
+        let mut state = self.inner.borrow_mut();
+        if state.slots.len() <= index {
+            state.slots.resize_with(index + 1, || None);
+        }
+        state.slots[index] = Some(bounds);
+    }
+
+    pub fn local(&self, index: usize) -> Option<TabThumbSample> {
+        let state = self.inner.borrow();
+        let host = state.host?;
+        let slot = state.slots.get(index).copied().flatten()?;
+        let sample = local_thumb(host, slot);
+        (sample.width >= 1.0 && sample.height >= 1.0).then_some(sample)
+    }
+
+    fn arm_snap(&self) -> bool {
+        let mut state = self.inner.borrow_mut();
+        if state.primed {
+            false
+        } else {
+            state.primed = true;
+            true
+        }
+    }
+}
+
+pub fn local_thumb(host: Bounds<Pixels>, slot: Bounds<Pixels>) -> TabThumbSample {
+    TabThumbSample {
+        x: f32::from(slot.origin.x - host.origin.x),
+        y: f32::from(slot.origin.y - host.origin.y),
+        width: f32::from(slot.size.width),
+        height: f32::from(slot.size.height),
+    }
+}
+
+fn spring_thumb_policy() -> Spring {
+    Spring::new(Duration::from_millis(180))
+        .with_damping(0.92)
+        .with_epsilon(0.5)
+}
+
+fn thumb_axis(
+    motion_id: &str,
+    axis: &str,
+    target: f32,
+    snap: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let policy = if snap {
+        spring_thumb_policy().with_travel(false)
+    } else {
+        spring_thumb_policy()
+    };
+    spring_f32(format!("{motion_id}-{axis}"), target, policy, window, cx)
+}
+
+/// 采样选中滑块。测量未就绪时返回 `None`(调用方继续用静态抬起底)。
+/// 首次量到直接落位,之后改索引或宽度走弹簧,停稳零帧。
+pub fn sample_tab_thumb(
+    motion_id: &'static str,
+    slots: &TabSlots,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<TabThumbSample> {
+    let target = slots.local(index)?;
+    let snap = slots.arm_snap();
+    Some(TabThumbSample {
+        x: thumb_axis(motion_id, "x", target.x, snap, window, cx),
+        y: thumb_axis(motion_id, "y", target.y, snap, window, cx),
+        width: thumb_axis(motion_id, "w", target.width, snap, window, cx),
+        height: thumb_axis(motion_id, "h", target.height, snap, window, cx),
+    })
+}
+
+pub fn tab_host_probe(slots: TabSlots) -> AnyElement {
+    canvas(
+        move |bounds, _, _| slots.record_host(bounds),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+pub fn tab_slot_probe(slots: TabSlots, index: usize) -> AnyElement {
+    canvas(
+        move |bounds, _, _| slots.record_slot(index, bounds),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// 标签内容入场:仅新树淡入,水平 8px,不交叉溶解。`direction == 0` 或零动效时原样返回。
+/// `fill` 为真时包装层占满剩余高度(概览抽屉);否则只撑内容宽(滚动页)。
+pub fn tab_enter(
+    id: impl Into<TransitionId>,
+    direction: i32,
+    fill: bool,
+    child: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    if direction == 0 || effective_motion(cx) == MotionLevel::Off {
+        return child;
+    }
+    let duration_ms = match effective_motion(cx) {
+        MotionLevel::Reduced => 90,
+        MotionLevel::Full => 160,
+        MotionLevel::Off => return child,
+    };
+    let keyframes = Keyframes::try_new([
+        Keyframe::new(0.0, 0.0_f32),
+        Keyframe::new(1.0, 1.0_f32),
+    ])
+    .expect("valid tab keyframes");
+    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(Easing::EaseOut);
+    let progress = animate_keyframes(id, &keyframes, timing, window, cx).value;
+    if progress >= 0.999 {
+        return child;
+    }
+    let travel = if effective_motion(cx) == MotionLevel::Reduced {
+        0.0
+    } else {
+        8.0
+    };
+    let shift = travel * (1.0 - progress) * (direction.signum() as f32);
+    let mut frame = div().w_full().min_w_0().ml(px(shift)).opacity(progress);
+    if fill {
+        frame = frame.flex_1().min_h_0().flex().flex_col();
+    }
+    frame.child(child).into_any_element()
+}
+
 /// 0..1 往返正弦呼吸曲线。
 pub fn pulse_easing(t: f32) -> f32 {
     0.5 - 0.5 * (t * std::f32::consts::TAU).cos()
@@ -540,6 +725,7 @@ pub fn bottom_fade_mask(stage_color: Hsla, height_px: f32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{point, size};
 
     #[test]
     fn clamp_overview_width_and_ratio_respect_min_bounds() {
@@ -552,5 +738,24 @@ mod tests {
         assert!((clamp_overview_ratio(10.0, 1000.0) - 0.32).abs() < 1e-4);
         // 极窄视口下仍保底 MIN_OVERVIEW_WIDTH。
         assert_eq!(clamp_overview_width(400.0, 400.0), MIN_OVERVIEW_WIDTH);
+    }
+
+    #[test]
+    fn tab_switch_note_tracks_direction_and_generation() {
+        let mut switch = TabSwitch::default();
+        switch.note(1, 1);
+        assert_eq!((switch.epoch, switch.dir), (0, 0));
+        switch.note(0, 3);
+        assert_eq!((switch.epoch, switch.dir), (1, 1));
+        switch.note(3, 1);
+        assert_eq!((switch.epoch, switch.dir), (2, -1));
+    }
+
+    #[test]
+    fn local_thumb_is_slot_relative_to_host() {
+        let host = Bounds::new(point(px(10.), px(20.)), size(px(200.), px(40.)));
+        let slot = Bounds::new(point(px(18.), px(24.)), size(px(40.), px(22.)));
+        let sample = local_thumb(host, slot);
+        assert_eq!((sample.x, sample.y, sample.width, sample.height), (8.0, 4.0, 40.0, 22.0));
     }
 }

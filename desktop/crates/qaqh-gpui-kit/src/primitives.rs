@@ -230,7 +230,7 @@ pub fn nav_pill(
         .flex()
         .items_center()
         .gap_2()
-        .text_xs()
+        .text_sm()
         .font_weight(if active {
             FontWeight::SEMIBOLD
         } else {

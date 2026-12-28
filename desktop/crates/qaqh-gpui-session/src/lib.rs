@@ -44,6 +44,7 @@ pub(crate) mod terminal_panel_state;
 pub(crate) mod terminal_row_cache;
 pub mod terminal_view;
 pub mod timeline;
+pub(crate) mod tool_file_label;
 pub(crate) mod timeline_cache;
 pub(crate) mod timeline_scroll;
 pub mod timeline_overlay;

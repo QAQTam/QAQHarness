@@ -420,6 +420,7 @@ mod tests {
                 images: vec![InputImage {
                     mime_type: "image/png".to_string(),
                     data: "aW1hZ2U=".to_string(),
+                    blob: None,
                 }],
                 ..Default::default()
             })
@@ -605,6 +606,7 @@ mod tests {
                 images: vec![InputImage {
                     mime_type: "image/png".to_string(),
                     data: "aW1hZ2U=".to_string(),
+                    blob: None,
                 }],
                 inter_agent: Some(InterAgentEnvelope {
                     message_id: "msg-1".to_string(),

@@ -20,9 +20,11 @@ use gpui_kit::{
     Window, canvas, div, px,
 };
 use qaqh_gpui_kit::kit::{
-    RADIUS_CHIP, RADIUS_STAGE, segmented_item, segmented_strip, shadow_stage,
+    RADIUS_CHIP, RADIUS_STAGE, segmented_tab, sliding_segmented, shadow_stage,
 };
-use qaqh_gpui_kit::motion::{clamp_overview_ratio, sample_overview_drawer, wrap_split_drawer};
+use qaqh_gpui_kit::motion::{
+    clamp_overview_ratio, sample_overview_drawer, tab_enter, wrap_split_drawer, TabSwitch,
+};
 use qaqh_gpui_kit::settings::Typography;
 use qaqh_gpui_kit::theme::Palette;
 
@@ -108,7 +110,25 @@ pub struct OverviewState {
     pub diff_expanded: bool,
     pub diff_highlight_cache: Option<DiffHighlightCache>,
     pub untracked_highlight_cache: Option<UntrackedHighlightCache>,
+    pub tab_switch: TabSwitch,
     git_poll_task: Option<Task<()>>,
+}
+
+pub(crate) fn drawer_index(tab: DrawerTab) -> i32 {
+    match tab {
+        DrawerTab::Git => 0,
+        DrawerTab::Files => 1,
+        DrawerTab::Preview => 2,
+        DrawerTab::Background => 3,
+    }
+}
+
+pub(crate) fn note_drawer(store: &mut SessionStore, next: DrawerTab) {
+    let from = drawer_index(store.code_panel.tab);
+    let to = drawer_index(next);
+    if from != to {
+        store.overview.tab_switch.note(from, to);
+    }
 }
 
 impl SessionStore {
@@ -285,39 +305,57 @@ pub fn render(
     store.sync_github_pulse(store.code_panel.is_open() && tab == DrawerTab::GitHub, cx);
     let wrap = store.code_panel.wrap();
 
-    let tabs = segmented_strip(
+    let slots = store.overview.tab_switch.slots.clone();
+    let active = drawer_index(tab) as usize;
+    let raised = slots.local(active).is_none();
+    let tabs = sliding_segmented(
+        "overview-tabs",
+        &slots,
+        active,
         vec![
-            segmented_item(
+            segmented_tab(
                 "ov-tab-git",
                 "Git",
                 tab == DrawerTab::Git,
+                raised,
+                &slots,
+                0,
                 t,
                 cx.listener(|store, _, _, cx| {
                     crate::code_panel::open_tab(store, DrawerTab::Git, cx);
                 }),
             ),
-            segmented_item(
+            segmented_tab(
                 "ov-tab-files",
                 "文件",
                 tab == DrawerTab::Files,
+                raised,
+                &slots,
+                1,
                 t,
                 cx.listener(|store, _, _, cx| {
                     crate::code_panel::open_tab(store, DrawerTab::Files, cx);
                 }),
             ),
-            segmented_item(
+            segmented_tab(
                 "ov-tab-preview",
                 "预览",
                 tab == DrawerTab::Preview,
+                raised,
+                &slots,
+                2,
                 t,
                 cx.listener(|store, _, _, cx| {
                     crate::code_panel::open_tab(store, DrawerTab::Preview, cx);
                 }),
             ),
-            segmented_item(
+            segmented_tab(
                 "ov-tab-background",
                 "后台",
                 tab == DrawerTab::Background,
+                raised,
+                &slots,
+                3,
                 t,
                 cx.listener(|store, _, _, cx| {
                     crate::code_panel::open_background(store, None, cx);
@@ -325,6 +363,8 @@ pub fn render(
             ),
         ],
         t,
+        window,
+        cx,
     );
     let github_tab = github_tab_button(tab == DrawerTab::GitHub, t, cx);
 
@@ -399,7 +439,7 @@ pub fn render(
                 ),
         );
 
-    let body = match tab {
+    let raw = match tab {
         DrawerTab::Git => crate::git_ui::render(store, sample.card_width, wrap, t, window, cx),
         DrawerTab::GitHub => crate::github::page::render(store, sample.card_width, wrap, t, cx),
         DrawerTab::Files => {
@@ -409,6 +449,20 @@ pub fn render(
         DrawerTab::Background => {
             crate::terminal_panel::render_embedded(store, cx.entity(), t, cx)
         }
+    };
+    let epoch = store.overview.tab_switch.epoch;
+    let dir = store.overview.tab_switch.dir;
+    let body = if tab == DrawerTab::Background {
+        raw.into_any_element()
+    } else {
+        tab_enter(
+            format!("overview-body-{epoch}"),
+            dir,
+            true,
+            raw.into_any_element(),
+            window,
+            cx,
+        )
     };
 
     let card = div()

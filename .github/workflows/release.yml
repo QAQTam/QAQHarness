@@ -44,8 +44,8 @@ jobs:
           print(f"OK: manifests={core_v} (ref_type={ref_type!r}, ref_name={ref_name!r})")
           PY
 
-  # 阶段 1（Fan-out）：三平台 × 各独立 workspace 并行编译。
-  # 公开仓库下每个组件独享 4 核 runner 与各自 Cargo.lock 的 rust-cache。
+  # 阶段 1（Fan-out）：Windows / Linux 各独立 workspace 并行编译。
+  # 公开仓库下每个组件独享 4 核 runner；同 OS 共享 rust-cache，不按 job-id 分片。
   build-bins:
     needs: verify-version
     name: build (${{ matrix.os }} / ${{ matrix.component }})
@@ -86,8 +86,7 @@ jobs:
             component: tui
             workspace: tui
             bin_path: tui/target/release/qaqh-tui
-          # macOS 不进这张并行矩阵：hosted arm64 容量不够同时开 3 台。
-          # 见下方 build-macos（同一台 runner 顺序编 core / desktop / tui）。
+          # macOS 在下方 build-macos 单 job 顺序编 core / desktop / tui 并直接打包。
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
@@ -96,6 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ matrix.workspace }}
+          add-job-id-key: false
       - uses: extractions/setup-just@v4
 
       - name: Install Linux system libraries (desktop / tui)
@@ -113,24 +113,25 @@ jobs:
           path: ${{ matrix.bin_path }}
           if-no-files-found: error
 
-  # macOS：一台 hosted arm64 runner 顺序编译，避免三组件并行占满容量。
-  # 产物名与 build-bins 对齐，package 矩阵按 os 下载。
+  # self-hosted macOS：顺序编译并直接打包，避免二次 checkout 清理 target/
+  # 与跨 job artifact 往返；target/ 固定在 runner 根持久目录复用。
+  # 标签由 runner 自身提供；若换机需同步调整 runs-on 与目录。
   build-macos:
     needs: verify-version
-    name: build (macos-latest / sequential)
-    runs-on: macos-latest
+    name: build & package (self-hosted / macos)
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
+    env:
+      CARGO_TARGET_DIR: /Users/lume/actions-runner/qaqh-release-target/core
+      QAQH_GPUI_TARGET_DIR: /Users/lume/actions-runner/qaqh-release-target/desktop
+      QAQH_TUI_TARGET_DIR: /Users/lume/actions-runner/qaqh-release-target/tui
     steps:
       - uses: actions/checkout@v6
+        with:
+          clean: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-02
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            core
-            desktop
-            tui
       - uses: extractions/setup-just@v4
 
       - name: Build core, desktop, tui (release, sequential)
@@ -139,36 +140,29 @@ jobs:
           python3 scripts/ci-build-progress.py just build-desktop release
           python3 scripts/ci-build-progress.py just build-tui release
 
+      - name: Package macOS archive (just package release)
+        run: just package release
+
       - uses: actions/upload-artifact@v7
         with:
-          name: bin-macos-latest-core
+          name: release-assets-macos-latest
           path: |
-            core/target/release/qaqh
-            core/target/release/qaqh-sandbox-exec
+            package/*.zip
+            package/*.tar.gz
+            package/*.cer
+            package/*.sha256
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bin-macos-latest-desktop
-          path: desktop/target/release/qaqh-gpui
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bin-macos-latest-tui
-          path: tui/target/release/qaqh-tui
-          if-no-files-found: error
-
-  # 阶段 2（Fan-in）：拉取各平台并行编译好的二进制，统一签名并打包到 package/。
+  # 阶段 2（Fan-in）：拉取 Windows / Linux 并行编译好的二进制，统一签名并打包到 package/。
   # 签名 Secrets 仅在 Windows package job 中使用，不暴露给并行编译 job。
   package:
     name: package (${{ matrix.os }})
-    needs: [build-bins, build-macos]
+    needs: build-bins
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v6
       - uses: extractions/setup-just@v4
@@ -295,7 +289,7 @@ jobs:
   # 阶段 3：仅在 tag 推送时汇总安装包并发布 GitHub Release。
   release:
     name: publish release
-    needs: package
+    needs: [package, build-macos]
     # workflow_dispatch is a build-only dry run; only tag pushes publish.
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest

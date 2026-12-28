@@ -16,7 +16,7 @@ use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, RADIUS_POPOVER, button,
-    card, pill, segmented_item, segmented_strip, shadow_composer, shadow_popover, soft,
+    card, pill, shadow_composer, shadow_popover, soft,
 };
 use qaqh_gpui_kit::motion::{
     effective_motion, live_dot, shimmer_label, stagger_enter,
@@ -1054,88 +1054,7 @@ pub(crate) fn tools_page(
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> AnyElement {
-    let tab_strip = segmented_strip(
-        vec![
-            segmented_item(
-                "tools-tab-skills",
-                "Skills",
-                daemon.tools_tab == ToolsTab::Skills,
-                t,
-                cx.listener(|daemon, _, _, cx| {
-                    if daemon.tools_tab != ToolsTab::Skills {
-                        daemon.tools_tab = ToolsTab::Skills;
-                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        cx.notify();
-                    }
-                }),
-            ),
-            segmented_item(
-                "tools-tab-plugins",
-                "插件",
-                daemon.tools_tab == ToolsTab::Plugins,
-                t,
-                cx.listener(|daemon, _, _, cx| {
-                    if daemon.tools_tab != ToolsTab::Plugins {
-                        daemon.tools_tab = ToolsTab::Plugins;
-                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        let tx = daemon.requests.clone();
-                        daemon.mcp.refresh_market(&tx);
-                        cx.notify();
-                    }
-                }),
-            ),
-            segmented_item(
-                "tools-tab-mcp",
-                "MCP",
-                daemon.tools_tab == ToolsTab::Mcp,
-                t,
-                cx.listener(|daemon, _, _, cx| {
-                    if daemon.tools_tab != ToolsTab::Mcp {
-                        daemon.tools_tab = ToolsTab::Mcp;
-                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        daemon.refresh_config();
-                        let tx = daemon.requests.clone();
-                        daemon.mcp.refresh(&tx);
-                        cx.notify();
-                    }
-                }),
-            ),
-            segmented_item(
-                "tools-tab-hooks",
-                "Hooks",
-                daemon.tools_tab == ToolsTab::Hooks,
-                t,
-                cx.listener(|daemon, _, _, cx| {
-                    if daemon.tools_tab != ToolsTab::Hooks {
-                        daemon.tools_tab = ToolsTab::Hooks;
-                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        let tx = daemon.requests.clone();
-                        let ws = daemon.hooks.selected_workspace.clone().or_else(|| {
-                            daemon.workspaces.iter().find(|w| !w.missing_dir).map(|w| w.path.clone())
-                        });
-                        daemon.hooks.refresh(&tx, ws);
-                        cx.notify();
-                    }
-                }),
-            ),
-            segmented_item(
-                "tools-tab-catalog",
-                "工具目录",
-                daemon.tools_tab == ToolsTab::Catalog,
-                t,
-                cx.listener(|daemon, _, _, cx| {
-                    if daemon.tools_tab != ToolsTab::Catalog {
-                        daemon.tools_tab = ToolsTab::Catalog;
-                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        daemon.refresh_tool_catalog(cx);
-                        cx.notify();
-                    }
-                }),
-            ),
-        ],
-        t,
-    )
-    .into_any_element();
+    let tab_strip = crate::tab_motion::tools_strip(daemon, window, cx, t);
 
     let rescan_btn = button(
         cx,
@@ -1166,13 +1085,7 @@ pub(crate) fn tools_page(
 
     let header_right = vec![tab_strip, rescan_btn.into_any_element()];
 
-    let body = match daemon.tools_tab {
-        ToolsTab::Skills => crate::tools_grid_ui::render_skills(daemon, window, cx, t),
-        ToolsTab::Plugins => crate::plugins_ui::render(daemon, window, cx, t),
-        ToolsTab::Mcp => crate::mcp_ui::render(daemon, window, cx, t),
-        ToolsTab::Hooks => crate::hooks_ui::render(daemon, window, cx, t),
-        ToolsTab::Catalog => crate::tools_grid_ui::render_catalog(daemon, window, cx, t),
-    };
+    let body = crate::tab_motion::tools_body(daemon, window, cx, t);
 
     page_shell(
         "tools-page-scroll",
