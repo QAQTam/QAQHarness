@@ -22,10 +22,13 @@ def build_isolated_env(root: pathlib.Path) -> dict[str, str]:
     cfg = root / "config"
     data = root / "data"
     state = root / "state"
-    for path in (cfg / "qaqh", data, state):
+    home = root / "home"
+    for path in (cfg / "qaqh", data, state, home):
         path.mkdir(parents=True, exist_ok=True)
     env.update(
         {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
             "XDG_CONFIG_HOME": str(cfg),
             "XDG_DATA_HOME": str(data),
             "XDG_STATE_HOME": str(state),
@@ -53,7 +56,7 @@ def run_driver(client: pathlib.Path, out_dir: pathlib.Path, timeout: int) -> dic
         "appearance light",
         "frame 2",
         f"screenshot {shot_light}",
-        "resize 1024x680",
+        "resize 1024 680",
         "frame 2",
         "quit",
     ]

@@ -1,6 +1,6 @@
 # ADR-0096 GPUI 桌面端四层自动化测试套件（L0–L3）
 
-状态: 已采纳（Phase 1–3 已实施；Phase 4 未实施） · 2026-12-29 · 所有者 / Gemini Antigravity
+状态: 已采纳（Phase 1–3 已实施；Phase 4 CI 验证中） · 2026-12-29 · 所有者 / Gemini Antigravity
 
 ## 背景
 
@@ -62,5 +62,6 @@ Electron → GPUI 切换已稳定进入 `gpui-kit = 1.2.0` / `gpui-fast = 0.1.25
 - [x] `app.rs:173` 改用 `gpui_kit::open_window(...)`（移除重复的手动 `base::Root::new` 包装），`qaqh-gpui/Cargo.toml` 增加 `driver = ["gpui-kit/driver"]`（严禁默认启用 `driver-in-release`）。
 - [x] `acceptance.py` 迁移至 `gpui_kit::driver` 行协议（隔离临时目录、`appearance`/`resize`/`frame`/`screenshot`/`quit` + PNG 校验），并删除 `acceptance.rs` 中 10 个绕过 UI 的直改动作（仅保留非 UI 故障/压测注入钩子）。
 
-### Phase 4（待开工）
-- [ ] CI 接入 L3 `driver` E2E（Linux `xvfb`/WGPU）与关键视图截图产物归档。
+### Phase 4（CI 验证中）
+- [x] `ci.yml` 新增 `desktop-driver-e2e` job（`ubuntu-latest` + `xvfb` + `mesa-vulkan-drivers`），构建 `--features driver` debug 二进制、运行 `scripts/acceptance.py` 并归档截图与报告 artifact。
+- [ ] 待 GitHub Actions 矩阵（`desktop-hs05` 双端 + `desktop-driver-e2e`）全绿实证后标记 Phase 4 已实施。

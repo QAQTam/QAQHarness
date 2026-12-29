@@ -249,3 +249,56 @@ jobs:
           python3 scripts/check-capabilities.py
           CARGO_BUILD_WARNINGS=deny cargo check --locked --workspace --lib --bins
           cargo test --locked -p qaqh-gpui-wire -p qaqh-gpui-kit -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui-shell
+
+  desktop-driver-e2e:
+    name: L3 GPUI Driver E2E (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+          components: rustc-codegen-cranelift-preview
+      - name: Install Linux GPUI and software Vulkan libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config xvfb mesa-vulkan-drivers xauth
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Check acceptance feature and build debug driver binary
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_WARNINGS=deny cargo check --locked -p qaqh-gpui --features acceptance
+          CARGO_BUILD_WARNINGS=deny cargo build --locked -p qaqh-gpui --features driver
+
+      - name: Run gpui_kit::driver E2E under Xvfb
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/acceptance.py
+          xvfb-run -a -s "-screen 0 1280x800x24" python3 scripts/acceptance.py \
+            --client target/debug/qaqh-gpui \
+            --out-dir dist/driver-e2e \
+            --timeout 120
+
+      - name: Upload driver E2E screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-driver-e2e-artifacts
+          path: desktop/dist/driver-e2e
+          if-no-files-found: warn
