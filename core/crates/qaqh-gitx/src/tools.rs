@@ -90,6 +90,25 @@ fn engine_error(operation: &'static str, error: GitxError) -> ToolExecutionError
             "not_owner",
             format!("{operation}: session `{session}` does not own worktree `{id}`"),
         ),
+        GitxError::EmptyIndex => (
+            "empty_index",
+            format!("{operation}: nothing staged to commit"),
+        ),
+        GitxError::Timeout {
+            command,
+            timeout_secs,
+        } => (
+            "git_timeout",
+            format!("{operation}: git `{command}` timed out after {timeout_secs}s"),
+        ),
+        GitxError::GrantStore(reason) => (
+            "grant_store_error",
+            format!("{operation}: grant store error: {reason}"),
+        ),
+        GitxError::LockConflict(detail) => (
+            "git_lock_conflict",
+            format!("{operation}: repository lock conflict: {detail}"),
+        ),
     };
     gitx_error(code, message)
 }

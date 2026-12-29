@@ -7,6 +7,8 @@ use thiserror::Error;
 pub enum GitHubError {
     #[error("OAuth App login required for this operation")]
     OAuthRequired,
+    #[error("OAuth token expired and could not be refreshed; sign in again")]
+    OAuthExpired,
     #[error("GitHub web login session required for live CI features")]
     WebSessionRequired,
     #[error("OAuth App client_id is not configured")]

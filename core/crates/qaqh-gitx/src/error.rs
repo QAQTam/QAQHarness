@@ -31,6 +31,18 @@ pub enum GitxError {
 
     #[error("session `{1}` does not own worktree `{0}`")]
     NotOwner(String, String),
+
+    #[error("nothing staged to commit")]
+    EmptyIndex,
+
+    #[error("git command timed out (`{command}` after {timeout_secs}s)")]
+    Timeout { command: String, timeout_secs: u64 },
+
+    #[error("git grant store error: {0}")]
+    GrantStore(String),
+
+    #[error("git repository lock conflict: {0}")]
+    LockConflict(String),
 }
 
 pub type Result<T> = std::result::Result<T, GitxError>;

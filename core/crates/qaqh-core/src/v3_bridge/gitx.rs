@@ -13,7 +13,7 @@ use super::bad_request;
 use super::internal;
 use super::{CallContext, RealBackend};
 
-fn ensure_session_idle(backend: &RealBackend, session_id: &str) -> Result<(), RpcError> {
+pub(super) fn ensure_session_idle(backend: &RealBackend, session_id: &str) -> Result<(), RpcError> {
     let (_, activities) = backend.service.activity_snapshot();
     let busy = activities.iter().any(|activity| {
         activity.session_id == session_id
@@ -311,24 +311,67 @@ pub(super) async fn handle(
                 summary: info.summary,
             })))
         }
-        other @ (GitxRequest::Stage { .. }
-        | GitxRequest::Unstage { .. }
-        | GitxRequest::CommitStaged { .. }
-        | GitxRequest::Remotes { .. }
-        | GitxRequest::Fetch { .. }
-        | GitxRequest::Pull { .. }
-        | GitxRequest::Push { .. }
-        | GitxRequest::AuthGrants
-        | GitxRequest::SetAuthGrant { .. }
-        | GitxRequest::RevokeAuthGrant { .. }) => {
-            if other.is_mutating() || matches!(other, GitxRequest::AuthGrants) {
-                context.identity.require_owner("Gitx::Stage1Pending")?;
-            }
-            Err(RpcError {
-                code: ErrorCode::Unavailable,
-                message: "ADR-0101 Stage 1 pending: operation not yet wired".to_string(),
-                retryable: false,
-            })
+        GitxRequest::Stage { session_id, paths } => {
+            super::gitx_sync::handle_stage(backend, context, session_id, paths).await
+        }
+        GitxRequest::Unstage { session_id, paths } => {
+            super::gitx_sync::handle_unstage(backend, context, session_id, paths).await
+        }
+        GitxRequest::CommitStaged {
+            session_id,
+            message,
+        } => super::gitx_sync::handle_commit_staged(backend, context, session_id, message).await,
+        GitxRequest::Remotes { session_id } => {
+            super::gitx_sync::handle_remotes(backend, context, session_id).await
+        }
+        GitxRequest::Fetch {
+            session_id,
+            remote,
+            prune,
+            grant,
+        } => {
+            super::gitx_sync::handle_fetch(backend, context, session_id, remote, prune, grant).await
+        }
+        GitxRequest::Pull {
+            session_id,
+            remote,
+            branch,
+            rebase,
+            grant,
+        } => {
+            super::gitx_sync::handle_pull(
+                backend, context, session_id, remote, branch, rebase, grant,
+            )
+            .await
+        }
+        GitxRequest::Push {
+            session_id,
+            remote,
+            branch,
+            set_upstream,
+            force_with_lease,
+            grant,
+        } => {
+            super::gitx_sync::handle_push(
+                backend,
+                context,
+                session_id,
+                remote,
+                branch,
+                set_upstream,
+                force_with_lease,
+                grant,
+            )
+            .await
+        }
+        GitxRequest::AuthGrants => super::gitx_sync::handle_auth_grants(context),
+        GitxRequest::SetAuthGrant {
+            scope,
+            provider,
+            allow,
+        } => super::gitx_sync::handle_set_auth_grant(context, scope, provider, allow),
+        GitxRequest::RevokeAuthGrant { scope } => {
+            super::gitx_sync::handle_revoke_auth_grant(context, scope)
         }
     }
 }
@@ -483,7 +526,10 @@ fn map_worktree(worktree: qaqh_gitx::ManagedWorktreeRecord) -> Result<WorktreeVi
     })
 }
 
-fn map_gitx_error(error: GitxError) -> RpcError {
+pub(super) fn map_gitx_error(error: GitxError) -> RpcError {
+    if let Some(mapped) = super::gitx_sync::map_stage1_error(&error) {
+        return mapped;
+    }
     match &error {
         GitxError::Io(io)
             if io.kind() == std::io::ErrorKind::InvalidInput

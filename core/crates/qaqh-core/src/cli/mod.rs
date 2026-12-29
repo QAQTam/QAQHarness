@@ -3,6 +3,7 @@
 use crate::init_file_logging;
 
 mod desktop;
+mod git_credential;
 mod github;
 mod marketplace;
 mod mcp;
@@ -46,6 +47,7 @@ pub fn run() {
         Some("tool") => std::process::exit(tool::run(&args[1..])),
         Some("mcp") => std::process::exit(mcp::mcp_cli(&args[1..])),
         Some("github") => std::process::exit(github::github_cli(&args[1..])),
+        Some("git-credential") => std::process::exit(git_credential::git_credential_cli(&args[1..])),
         Some("marketplace") => std::process::exit(marketplace::marketplace_cli(&args[1..])),
         Some("resume" | "doctor") => std::process::exit(tui::run(&args)),
         Some("--desktop") => std::process::exit(desktop::run(&args[1..])),
