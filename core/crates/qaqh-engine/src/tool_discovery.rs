@@ -239,22 +239,19 @@ mod tests {
     #[test]
     fn discovered_order_preserves_insertion_order_unlike_btreeset() {
         let mut discovered = DiscoveredTools::default();
-        assert!(discovered.record("worktree_list".into()));
-        assert!(discovered.record("copy_range".into()));
         assert!(discovered.record("delete".into()));
-        assert!(!discovered.record("worktree_list".into()));
+        assert!(discovered.record("copy_range".into()));
+        assert!(discovered.record("ask".into()));
+        assert!(!discovered.record("delete".into()));
 
-        assert_eq!(
-            discovered.order(),
-            &["worktree_list", "copy_range", "delete"]
-        );
+        assert_eq!(discovered.order(), &["delete", "copy_range", "ask"]);
 
         let btree: BTreeSet<&str> = discovered.order().iter().map(String::as_str).collect();
         let btree_order: Vec<&str> = btree.into_iter().collect();
         assert_ne!(
             discovered.order(),
             btree_order.as_slice(),
-            "BTreeSet alphabetically reorders copy_range before worktree_list and breaks prefix cache"
+            "BTreeSet alphabetically reorders ask/copy_range before delete and breaks prefix cache"
         );
     }
 
@@ -263,7 +260,7 @@ mod tests {
         let manager = test_manager();
         let base = manager.filtered_defs();
         let base_names: Vec<String> = base.iter().map(|d| d.function.name.clone()).collect();
-        let order = vec!["worktree_list".to_string(), "copy_range".to_string()];
+        let order = vec!["delete".to_string(), "copy_range".to_string()];
 
         let (projected, deferred) = project_request_tools(
             Some(base.clone()),
@@ -279,16 +276,13 @@ mod tests {
             .map(|d| d.function.name)
             .collect();
         assert_eq!(&names[..base_names.len()], base_names.as_slice());
-        assert_eq!(
-            &names[base_names.len()..],
-            &["worktree_list", "copy_range"]
-        );
+        assert_eq!(&names[base_names.len()..], &["delete", "copy_range"]);
 
         // Unlocking a lexicographically earlier tool must NOT reorder previously appended tools.
         let order_later = vec![
-            "worktree_list".to_string(),
-            "copy_range".to_string(),
             "delete".to_string(),
+            "copy_range".to_string(),
+            "ask".to_string(),
         ];
         let (projected_later, _) = project_request_tools(
             Some(base),
@@ -303,7 +297,7 @@ mod tests {
             .map(|d| d.function.name)
             .collect();
         assert_eq!(&names_later[..names.len()], names.as_slice());
-        assert_eq!(names_later.last().map(String::as_str), Some("delete"));
+        assert_eq!(names_later.last().map(String::as_str), Some("ask"));
     }
 
     #[test]
@@ -322,19 +316,19 @@ mod tests {
                     ContentPart::ToolCall(ToolCall {
                         id: Some("c-1".into()),
                         name: TOOL_LOAD_NAME.into(),
-                        arguments: serde_json::json!({ "names": ["worktree_list"] }),
+                        arguments: serde_json::json!({ "names": ["delete"] }),
                         provider_state: None,
                     }),
                     ContentPart::ToolCall(ToolCall {
                         id: Some("c-err".into()),
                         name: TOOL_LOAD_NAME.into(),
-                        arguments: serde_json::json!({ "names": ["delete"] }),
+                        arguments: serde_json::json!({ "names": ["ask"] }),
                         provider_state: None,
                     }),
                     ContentPart::ToolCall(ToolCall {
                         id: Some("c-2".into()),
                         name: TOOL_LOAD_NAME.into(),
-                        arguments: serde_json::json!({ "names": ["copy_range", "worktree_list"] }),
+                        arguments: serde_json::json!({ "names": ["copy_range", "delete"] }),
                         provider_state: None,
                     }),
                 ],
@@ -349,7 +343,7 @@ mod tests {
                             serde_json::json!({
                                 "status": "ok",
                                 "catalog_only": true,
-                                "loaded": ["delete"],
+                                "loaded": ["ask"],
                             })
                             .to_string(),
                         ),
@@ -361,7 +355,7 @@ mod tests {
                             serde_json::json!({
                                 "status": "ok",
                                 "catalog_only": false,
-                                "loaded": ["worktree_list", "nonexistent_tool"],
+                                "loaded": ["delete", "nonexistent_tool"],
                             })
                             .to_string(),
                         ),
@@ -371,7 +365,7 @@ mod tests {
                         name: None,
                         result: ToolOutputPayload::error(
                             serde_json::json!({
-                                "loaded": ["delete"],
+                                "loaded": ["ask"],
                             })
                             .to_string(),
                         ),
@@ -383,7 +377,7 @@ mod tests {
                             serde_json::json!({
                                 "status": "ok",
                                 "catalog_only": false,
-                                "loaded": ["copy_range", "worktree_list"],
+                                "loaded": ["copy_range", "delete"],
                             })
                             .to_string(),
                         ),
@@ -394,7 +388,7 @@ mod tests {
 
         assert_eq!(
             rebuild_discovered_from_messages(&messages, &manager),
-            vec!["worktree_list", "copy_range"]
+            vec!["delete", "copy_range"]
         );
     }
 
