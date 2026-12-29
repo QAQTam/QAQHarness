@@ -523,15 +523,10 @@ pub async fn dispatch_authorized_v2_with_causal(
                 &output_budget,
                 &FoldPolicy::default(),
             );
-            let mut result = crate::workspace::ToolOutputPayload::ok(model.text.clone());
-            if let qaqh_tool_core::v2::ToolArtifact::ImageArtifact {
-                mime,
-                image: qaqh_tool_core::v2::ContentRef2::Inline { text },
-                ..
-            } = &artifact
-            {
-                result = result.with_image(mime.clone(), text.clone());
-            }
+            let mut result = super::artifact_images::attach(
+                crate::workspace::ToolOutputPayload::ok(model.text.clone()),
+                &artifact,
+            );
             if let qaqh_tool_core::v2::ToolArtifact::FileMutation {
                 diff: qaqh_tool_core::v2::ContentRef2::Inline { text },
                 ..
@@ -1210,6 +1205,7 @@ mod tests {
                         text: "hit".to_string(),
                     },
                     preview: "hit".to_string(),
+                    images: Vec::new(),
                 })
             },
         )]);

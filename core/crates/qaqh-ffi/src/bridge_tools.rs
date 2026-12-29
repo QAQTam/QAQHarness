@@ -83,6 +83,7 @@ fn run_bridge<A: Serialize + Send + 'static>(
             tool: tool_name.to_owned(),
             payload: ContentRef2::Inline { text: raw },
             preview,
+            images: Vec::new(),
         })
     })
 }

@@ -6,6 +6,7 @@ pub use crate::permission::conflict;
 pub mod authorization;
 pub mod compact_anchors;
 pub mod execution;
+mod artifact_images;
 mod execution_audit;
 
 
