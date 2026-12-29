@@ -5917,7 +5917,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-client"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5932,7 +5932,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config-schema"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -5949,7 +5949,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "qaqh-github-api",
  "qaqh-github-auth",
@@ -5961,7 +5961,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-api"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "qaqh-github-auth",
  "qaqh-github-types",
@@ -5975,7 +5975,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-auth"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -5993,7 +5993,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-live"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -6013,7 +6013,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-types"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -6021,7 +6021,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "embed-resource",
  "futures",
@@ -6042,7 +6042,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-kit"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -6054,7 +6054,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-render"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "gpui-kit",
  "qaqh-gpui-kit",
@@ -6071,7 +6071,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-session"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "alacritty_terminal",
  "futures",
@@ -6090,7 +6090,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-shell"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "bytes",
  "futures",
@@ -6106,7 +6106,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gpui-wire"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "bytes",
  "futures",
@@ -6121,7 +6121,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "bytes",
  "hex",
@@ -6133,7 +6133,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.14.0"
+version = "27.15.0"
 dependencies = [
  "log",
  "qaqh-protocol",

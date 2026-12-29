@@ -1,6 +1,6 @@
 [package]
 name = "qaqh-pet"
-version = "27.14.0"
+version = "27.15.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "QAQ-Harness 跨平台原生桌宠（纯血 RingingV3 + tiny-skia 纯 CPU 软光栅；Linux wlr-layer-shell / X11 兜底 / Windows 分层窗）"
