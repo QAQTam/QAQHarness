@@ -88,6 +88,7 @@ pub(super) fn render_pulls_tab(
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
+    let host = super::markdown_body::MdHost::capture(store, cx);
     let repo = &store.github.repo;
     let active_filter = repo.pull_filter;
     let filter_bar = div()
@@ -212,6 +213,7 @@ pub(super) fn render_pulls_tab(
         &repo.pull_reviews,
         repo.pull_detail_loading,
         repo.pull_detail_fault.as_deref(),
+        &host,
         t,
         cx,
     );
@@ -234,6 +236,7 @@ fn render_pull_detail(
     reviews: &[PullReview],
     loading: bool,
     fault: Option<&str>,
+    host: &super::markdown_body::MdHost,
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> Div {
@@ -367,9 +370,7 @@ fn render_pull_detail(
                 .p_3()
                 .rounded(px(RADIUS_CONTROL))
                 .bg(t.surface_subtle)
-                .text_xs()
-                .text_color(t.text)
-                .child(SharedString::from(pr.body.clone())),
+                .child(host.render(format!("gh-md-pr-{}", pr.number), &pr.body, t)),
         );
     }
 
@@ -406,7 +407,7 @@ fn render_pull_detail(
                             .child(chip(r.state.label(), color)),
                     )
                     .when(!r.body.trim().is_empty(), |el| {
-                        el.child(div().text_xs().text_color(t.dim).child(SharedString::from(r.body.clone())))
+                        el.child(host.render(format!("gh-md-review-{}", r.id), &r.body, t))
                     }),
             );
         }

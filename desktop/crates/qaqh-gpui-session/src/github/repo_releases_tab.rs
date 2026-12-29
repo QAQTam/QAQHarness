@@ -32,6 +32,7 @@ pub(super) fn render_releases_tab(
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
+    let host = super::markdown_body::MdHost::capture(store, cx);
     let repo = &store.github.repo;
     let mut list_scroll = div()
         .id("gh-wb-releases-list")
@@ -229,9 +230,7 @@ pub(super) fn render_releases_tab(
                     .p_3()
                     .rounded(px(RADIUS_CONTROL))
                     .bg(t.surface_subtle)
-                    .text_xs()
-                    .text_color(t.text)
-                    .child(SharedString::from(rel.body.clone())),
+                    .child(host.render(format!("gh-md-rel-{}", rel.id), &rel.body, t)),
             );
         }
         div()

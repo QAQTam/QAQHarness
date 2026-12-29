@@ -452,10 +452,12 @@ impl SessionStore {
                 store.github.repo.releases_fetched_at = Some(Instant::now());
                 match res {
                     Ok(items) => {
-                        if store.github.repo.selected_release.is_none() {
-                            store.github.repo.selected_release = items.first().map(|r| r.id);
-                        }
                         store.github.repo.releases = items;
+                        super::navigate::apply_pending_release(store);
+                        if store.github.repo.selected_release.is_none() {
+                            store.github.repo.selected_release =
+                                store.github.repo.releases.first().map(|r| r.id);
+                        }
                     }
                     Err(err) => store.github.repo.releases_fault = Some(err),
                 }
