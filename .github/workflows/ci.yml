@@ -208,9 +208,13 @@ jobs:
           cargo test --locked -p qaqh-tools --test integration sandbox_pkg_a_self_admin -- --test-threads=1
 
   desktop-hs05:
-    name: HS-05 桌面端联动门禁 (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: HS-05 桌面端联动门禁 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         shell: bash
@@ -228,6 +232,7 @@ jobs:
           toolchain: nightly-2026-12-02
           components: rustc-codegen-cranelift-preview
       - name: Install Linux GPUI system libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config
@@ -243,4 +248,4 @@ jobs:
           set -euo pipefail
           python3 scripts/check-capabilities.py
           CARGO_BUILD_WARNINGS=deny cargo check --locked --workspace --lib --bins
-          cargo test --locked -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+          cargo test --locked -p qaqh-gpui-wire -p qaqh-gpui-kit -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui-shell

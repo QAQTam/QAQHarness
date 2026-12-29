@@ -120,64 +120,53 @@ fn request_fetch(
     true
 }
 
-// gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use gpui_kit::{AppContext as _, WindowOptions};
+    use gpui_kit::AppContext as _;
     use qaqh_protocol::SessionId;
 
     use crate::github::parse_url;
     use crate::persist::Draft;
 
-    #[test]
-    fn request_fetch_inside_session_update_does_not_reenter_panic() {
+    #[gpui_kit::test]
+    fn request_fetch_inside_session_update_does_not_reenter_panic(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         crate::persist_writer::isolated_test_run(|| {
-            let finished = Arc::new(AtomicBool::new(false));
-            let flag = finished.clone();
-            gpui_kit::platform::headless().run(move |cx| {
+            cx.update(|cx| {
                 qaqh_gpui_kit::settings::init(cx);
                 gpui_kit::init(cx);
                 qaqh_gpui_kit::theme::init(cx);
-                crate::persist::load().expect("seed isolated workbench");
-                let (tx, rx) = futures::channel::mpsc::unbounded();
-                let seed = SessionId::new("ses_github_reentry").expect("sid");
-                let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
-                    cx.new(|cx| {
-                        SessionStore::new(
-                            seed,
-                            tx,
-                            Draft::default(),
-                            crate::blob_cache::SharedBlobCache::default(),
-                            window,
-                            cx,
-                        )
-                    })
-                });
-                let flag = flag.clone();
-                cx.spawn(async move |cx| {
-                    let _keep_channel_open = rx;
-                    let window = open_task.await.expect("headless open_window");
-                    let _ = cx.update_window(window.into(), |root_view, _, cx| {
-                        let store = root_view
-                            .downcast::<SessionStore>()
-                            .expect("root is SessionStore");
-                        let gh_ref = parse_url("https://github.com/openai/codex/pull/1")
-                            .expect("valid github url");
-                        store.update(cx, |_, cx| {
-                            let started = request_fetch(gh_ref, true, false, cx.weak_entity(), cx);
-                            assert!(started);
-                        });
-                        flag.store(true, Ordering::SeqCst);
-                    });
-                    let _ = cx.update(|cx| cx.quit());
-                })
-                .detach();
             });
-            assert!(finished.load(Ordering::SeqCst));
+            crate::persist::load().expect("seed isolated workbench");
+            let (tx, _rx) = futures::channel::mpsc::unbounded();
+            let seed = SessionId::new("ses_github_reentry").expect("sid");
+            let window = cx.add_window(move |window, cx| {
+                SessionStore::new(
+                    seed,
+                    tx,
+                    Draft::default(),
+                    crate::blob_cache::SharedBlobCache::default(),
+                    window,
+                    cx,
+                )
+            });
+            let mut ran = false;
+            cx.update_window(window.into(), |root_view, _, cx| {
+                let store = root_view
+                    .downcast::<SessionStore>()
+                    .expect("root is SessionStore");
+                let gh_ref = parse_url("https://github.com/openai/codex/pull/1")
+                    .expect("valid github url");
+                store.update(cx, |_, cx| {
+                    let started = request_fetch(gh_ref, true, false, cx.weak_entity(), cx);
+                    assert!(started);
+                });
+                ran = true;
+            })
+            .expect("update test window");
+            assert!(ran);
         });
     }
 }

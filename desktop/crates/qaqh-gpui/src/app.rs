@@ -15,6 +15,7 @@ use gpui_kit::Render;
 use gpui_kit::Window;
 use gpui_kit::WindowBackgroundAppearance;
 use gpui_kit::WindowBounds;
+#[cfg(target_os = "linux")]
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::div;
 use gpui_kit::prelude::*;
@@ -454,6 +455,7 @@ pub fn launch(tray_enabled: bool) {
                                         }
                                         // 组件缺失不是"用户取消":托盘点了没反应最差,
                                         // 主窗必须给出可操作的提示(kdialog/zenity/yad)。
+                                        #[cfg(target_os = "linux")]
                                         ExitDecision::DialogUnavailable => {
                                             prompt_active.set(false);
                                             let main = tray_window.borrow().clone();

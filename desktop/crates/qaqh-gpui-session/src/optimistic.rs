@@ -104,14 +104,9 @@ pub(crate) fn push_item(store: &SessionStore, items: &mut Vec<TimelineItem>) {
     }
 }
 
-// gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use gpui_kit::{AppContext as _, WindowOptions};
+    use gpui_kit::AppContext as _;
     use qaqh_gpui_wire::delivery::DeliveryState;
     use qaqh_protocol::{
         BlockActor, BlockId, BlockKind, BlockView, ContentRef, DeliveryClass, FrameMeta,
@@ -157,61 +152,52 @@ mod tests {
     }
 
     fn with_store(
+        cx: &mut gpui_kit::TestAppContext,
         run: impl FnOnce(&mut SessionStore, &mut gpui_kit::Window, &mut gpui_kit::Context<SessionStore>)
         + 'static,
     ) {
         crate::persist_writer::isolated_test_run(|| {
-            let passed = Arc::new(AtomicBool::new(false));
-            let passed_flag = passed.clone();
-            gpui_kit::platform::headless().run(move |cx| {
+            cx.update(|cx| {
                 qaqh_gpui_kit::settings::init(cx);
                 gpui_kit::init(cx);
                 qaqh_gpui_kit::theme::init(cx);
-                crate::persist::load().expect("seed isolated workbench");
-                let (tx, rx) = futures::channel::mpsc::unbounded();
-                let seed = SessionId::new("ses_optimistic_send").expect("sid");
-                let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
-                    cx.new(|cx| {
-                        SessionStore::new(
-                            seed,
-                            tx,
-                            Draft::default(),
-                            crate::blob_cache::SharedBlobCache::default(),
-                            window,
-                            cx,
-                        )
-                    })
-                });
-                let flag = passed_flag.clone();
-                cx.spawn(async move |cx| {
-                    let _keep_channel_open = rx;
-                    let window = open_task.await.expect("headless open_window");
-                    cx.update_window(window.into(), |root_view, window, cx| {
-                        let store = root_view
-                            .downcast::<SessionStore>()
-                            .expect("root is SessionStore");
-                        store.update(cx, |store, cx| {
-                            store.stream = StreamState::Open;
-                            store.snapshot_pending = false;
-                            run(store, window, cx);
-                        });
-                        flag.store(true, Ordering::SeqCst);
-                    });
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
             });
-            assert!(
-                passed.load(Ordering::SeqCst),
-                "headless store scenario must run"
-            );
+            crate::persist::load().expect("seed isolated workbench");
+            let (tx, _rx) = futures::channel::mpsc::unbounded();
+            let seed = SessionId::new("ses_optimistic_send").expect("sid");
+            let window = cx.add_window(move |window, cx| {
+                SessionStore::new(
+                    seed,
+                    tx,
+                    Draft::default(),
+                    crate::blob_cache::SharedBlobCache::default(),
+                    window,
+                    cx,
+                )
+            });
+            let mut ran = false;
+            cx.update_window(window.into(), |root_view, window, cx| {
+                let store = root_view
+                    .downcast::<SessionStore>()
+                    .expect("root is SessionStore");
+                store.update(cx, |store, cx| {
+                    store.stream = StreamState::Open;
+                    store.snapshot_pending = false;
+                    run(store, window, cx);
+                });
+                ran = true;
+            })
+            .expect("update test window");
+            assert!(ran, "headless store scenario must run");
         });
     }
 
     /// 宪法 #12 红→绿：发送同帧清空输入框，并在两条投影路径末尾追加乐观用户气泡。
-    #[test]
-    fn send_clears_composer_same_frame_and_shows_optimistic_bubble() {
-        with_store(|store, window, cx| {
+    #[gpui_kit::test]
+    fn send_clears_composer_same_frame_and_shows_optimistic_bubble(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        with_store(cx, |store, window, cx| {
             store.composer.update(cx, |composer, cx| {
                 composer.set_value("检查一下", window, cx)
             });
@@ -240,9 +226,9 @@ mod tests {
     }
 
     /// 宪法 #12 红→绿：权威用户块到达后乐观气泡消散且 pending_send 结清。
-    #[test]
-    fn authoritative_user_block_clears_optimistic_bubble() {
-        with_store(|store, window, cx| {
+    #[gpui_kit::test]
+    fn authoritative_user_block_clears_optimistic_bubble(cx: &mut gpui_kit::TestAppContext) {
+        with_store(cx, |store, window, cx| {
             store.composer.update(cx, |composer, cx| {
                 composer.set_value("检查一下", window, cx)
             });
@@ -282,9 +268,11 @@ mod tests {
     }
 
     /// 宪法 #12 红→绿：被拒命令经 restore_outbox 原样回填草稿且乐观气泡消失。
-    #[test]
-    fn rejected_command_restores_draft_and_drops_optimistic_bubble() {
-        with_store(|store, window, cx| {
+    #[gpui_kit::test]
+    fn rejected_command_restores_draft_and_drops_optimistic_bubble(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        with_store(cx, |store, window, cx| {
             store.attachments.push(ContentRef::Inline {
                 text: "附件".into(),
             });
