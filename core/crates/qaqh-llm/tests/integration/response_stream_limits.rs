@@ -11,6 +11,7 @@ async fn run(mock: &MockServer) -> (anyhow::Result<()>, Vec<StreamEvent>) {
         &provider,
         vec![Message::user("inspect")],
         None,
+        None,
         4096,
         None,
         None,

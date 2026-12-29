@@ -50,6 +50,7 @@ pub(crate) async fn stream_once(
         &spec.provider,
         messages,
         spec.tools,
+        spec.deferred_tools,
         spec.max_tokens,
         spec.effort,
         Some(user_id),

@@ -97,6 +97,7 @@ pub async fn chat_stream(
     provider: &ProviderConfig,
     messages: Vec<model::Message>,
     tools: Option<Vec<qaqh_tool_core::ToolDef>>,
+    deferred_tools: Option<Vec<qaqh_tool_core::ToolDef>>,
     max_tokens: u32,
     effort: Option<String>,
     user_id: Option<String>,
@@ -131,6 +132,7 @@ pub async fn chat_stream(
                 &provider.model,
                 messages,
                 tools,
+                deferred_tools,
                 max_tokens,
                 effort,
                 user_id,
@@ -145,6 +147,7 @@ pub async fn chat_stream(
                 &provider.model,
                 messages,
                 tools,
+                deferred_tools,
                 max_tokens,
                 effort,
                 user_id,
@@ -154,6 +157,14 @@ pub async fn chat_stream(
             .await
         }
         ProviderKind::Chat => {
+            if provider.deferred_tools_mode != qaqh_config_schema::provider::DeferredToolsMode::AppendTools
+                || deferred_tools.as_ref().is_some_and(|list| !list.is_empty())
+            {
+                return Err(anyhow::anyhow!(
+                    "chat wire only supports append_tools deferred loading, got {:?}",
+                    provider.deferred_tools_mode
+                ));
+            }
             chat_sdk::chat_stream_chat(
                 provider,
                 &provider.model,
@@ -168,6 +179,14 @@ pub async fn chat_stream(
             .await
         }
         ProviderKind::Gemini => {
+            if provider.deferred_tools_mode != qaqh_config_schema::provider::DeferredToolsMode::AppendTools
+                || deferred_tools.as_ref().is_some_and(|list| !list.is_empty())
+            {
+                return Err(anyhow::anyhow!(
+                    "gemini wire only supports append_tools deferred loading, got {:?}",
+                    provider.deferred_tools_mode
+                ));
+            }
             gemini_sdk::chat_stream_gemini(
                 provider,
                 &provider.model,

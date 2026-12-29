@@ -54,7 +54,28 @@ pub enum SettingValue<T> {
     Inherit,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeferredToolsMode {
+    #[default]
+    AppendTools,
+    ResponsesToolSearch,
+    MessagesToolReference,
+    SystemMessageTools,
+}
+
+pub fn resolve_deferred_tools_mode(
+    provider_mode: DeferredToolsMode,
+    model_modes: &std::collections::BTreeSet<DeferredToolsMode>,
+) -> DeferredToolsMode {
+    match provider_mode {
+        DeferredToolsMode::AppendTools => DeferredToolsMode::AppendTools,
+        native if model_modes.contains(&native) => native,
+        _ => DeferredToolsMode::AppendTools,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCapabilities {
     #[serde(default)]
     pub tool_calls: bool,
@@ -64,6 +85,8 @@ pub struct ModelCapabilities {
     pub native_web_search: bool,
     #[serde(default)]
     pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub deferred_tools: std::collections::BTreeSet<DeferredToolsMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -280,6 +303,9 @@ pub struct EndpointCompat {
     #[serde(default)]
     pub qwen4_max_thinking_optimization: bool,
 
+    #[serde(default)]
+    pub deferred_tools: DeferredToolsMode,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySpec>,
 }
@@ -335,6 +361,7 @@ impl Default for EndpointCompat {
             responses_tool_layout: ResponsesToolLayout::Flat,
             apply_patch_custom_grammar: ApplyPatchCustomGrammar::None,
             qwen4_max_thinking_optimization: false,
+            deferred_tools: DeferredToolsMode::AppendTools,
             retry: None,
         }
     }
@@ -470,5 +497,72 @@ idle_timeout_secs = 60
             ..Default::default()
         };
         assert_eq!(compat.path_for(Wire::Chat), "/v1/inner/responses");
+    }
+
+    #[test]
+    fn deferred_tools_dual_gate_intersects_provider_and_model() {
+        use std::collections::BTreeSet;
+
+        assert_eq!(DeferredToolsMode::default(), DeferredToolsMode::AppendTools);
+        assert_eq!(EndpointCompat::default().deferred_tools, DeferredToolsMode::AppendTools);
+        assert!(ModelCapabilities::default().deferred_tools.is_empty());
+
+        let responses_only = BTreeSet::from([DeferredToolsMode::ResponsesToolSearch]);
+        let both = BTreeSet::from([
+            DeferredToolsMode::ResponsesToolSearch,
+            DeferredToolsMode::MessagesToolReference,
+        ]);
+        let empty = BTreeSet::new();
+
+        // Third-party relay (AppendTools) overrides a capable model.
+        assert_eq!(
+            resolve_deferred_tools_mode(DeferredToolsMode::AppendTools, &both),
+            DeferredToolsMode::AppendTools
+        );
+        // Official endpoint with non-supporting model (e.g. deepseek-v4-pro) falls back to AppendTools.
+        assert_eq!(
+            resolve_deferred_tools_mode(DeferredToolsMode::ResponsesToolSearch, &empty),
+            DeferredToolsMode::AppendTools
+        );
+        // Mismatched native mode between provider and model falls back to AppendTools.
+        assert_eq!(
+            resolve_deferred_tools_mode(DeferredToolsMode::MessagesToolReference, &responses_only),
+            DeferredToolsMode::AppendTools
+        );
+        // Exact intersection enables the native mode.
+        assert_eq!(
+            resolve_deferred_tools_mode(DeferredToolsMode::ResponsesToolSearch, &responses_only),
+            DeferredToolsMode::ResponsesToolSearch
+        );
+        assert_eq!(
+            resolve_deferred_tools_mode(DeferredToolsMode::MessagesToolReference, &both),
+            DeferredToolsMode::MessagesToolReference
+        );
+        assert_eq!(
+            resolve_deferred_tools_mode(DeferredToolsMode::ResponsesToolSearch, &both),
+            DeferredToolsMode::ResponsesToolSearch
+        );
+    }
+
+    #[test]
+    fn deferred_tools_mode_toml_round_trips_and_rejects_unknown_values() {
+        #[derive(Serialize, Deserialize)]
+        struct Wrapper {
+            deferred_tools: DeferredToolsMode,
+        }
+        for (mode, name) in [
+            (DeferredToolsMode::AppendTools, "append_tools"),
+            (DeferredToolsMode::ResponsesToolSearch, "responses_tool_search"),
+            (DeferredToolsMode::MessagesToolReference, "messages_tool_reference"),
+            (DeferredToolsMode::SystemMessageTools, "system_message_tools"),
+        ] {
+            let parsed: Wrapper =
+                toml::from_str(&format!("deferred_tools = \"{name}\"")).expect(name);
+            assert_eq!(parsed.deferred_tools, mode);
+            let encoded = toml::to_string(&parsed).expect("encode");
+            assert!(encoded.contains(name), "encoded={encoded}");
+        }
+        assert!(toml::from_str::<Wrapper>("deferred_tools = \"tool_search\"").is_err());
+        assert!(toml::from_str::<Wrapper>("deferred_tools = \"auto\"").is_err());
     }
 }

@@ -207,28 +207,63 @@ impl ToolManager {
     }
 }
 
-pub const TOOL_SEARCH_NAME: &str = "tool_search";
+pub const TOOL_LOAD_NAME: &str = "tool_load";
 
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ToolSearchArgs {
-    /// Capability keyword(s), or "*" for all deferred tools
-    pub query: String,
-    /// Max results (default 12)
-    #[serde(default = "default_tool_search_max_results")]
+pub struct ToolLoadArgs {
+    /// Capability keyword(s), or "*" for a lightweight deferred tool catalog
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Exact deferred tool name(s) to activate for subsequent requests
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Max results for keyword search (default 12)
+    #[serde(default = "default_tool_load_max_results")]
     pub max_results: u32,
 }
 
-fn default_tool_search_max_results() -> u32 {
+fn default_tool_load_max_results() -> u32 {
     12
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SearchHit {
     pub name: String,
     pub description: String,
     pub exposure: &'static str,
-    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ToolLoadResolution {
+    pub catalog_only: bool,
+    pub loaded: Vec<String>,
+    pub already_direct: Vec<String>,
+    pub not_found: Vec<String>,
+    pub hits: Vec<SearchHit>,
+}
+
+impl ToolLoadArgs {
+    pub fn is_catalog_only(&self) -> bool {
+        self.names.is_empty()
+            && matches!(
+                self.query
+                    .as_deref()
+                    .map(str::trim)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("*" | "all")
+            )
+    }
+
+    pub fn is_empty_request(&self) -> bool {
+        self.names.is_empty()
+            && self
+                .query
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+    }
 }
 
 impl ToolManager {
@@ -262,6 +297,32 @@ impl ToolManager {
                 && self.is_global_allowed(name)
                 && tool.descriptor.exposure == ToolExposure::Deferred
         })
+    }
+
+    pub fn tool_def_for(&self, name: &str) -> Option<qaqh_tool_core::ToolDef> {
+        let tool = self.builtins.get(name)?;
+        if !self.is_allowed(name)
+            || !self.is_global_allowed(name)
+            || matches!(
+                tool.descriptor.exposure,
+                ToolExposure::Hidden | ToolExposure::Internal
+            )
+        {
+            return None;
+        }
+        Some(tool.tool_def())
+    }
+
+    pub fn deferred_tool_defs(&self) -> Vec<qaqh_tool_core::ToolDef> {
+        self.builtins
+            .iter()
+            .filter(|(name, tool)| {
+                self.is_allowed(name)
+                    && self.is_global_allowed(name)
+                    && tool.descriptor.exposure == ToolExposure::Deferred
+            })
+            .map(|(_, tool)| tool.tool_def())
+            .collect()
     }
 
     pub fn defer_tools<I, S>(&mut self, names: I) -> usize
@@ -423,7 +484,7 @@ impl ToolManager {
             if !self.is_allowed(name)
                 || !self.is_global_allowed(name)
                 || matches!(exposure, ToolExposure::Hidden | ToolExposure::Internal)
-                || name == TOOL_SEARCH_NAME
+                || name == TOOL_LOAD_NAME
             {
                 continue;
             }
@@ -476,7 +537,6 @@ impl ToolManager {
                             ToolExposure::Direct => "direct",
                             _ => "deferred",
                         },
-                        parameters: tool.descriptor.input_schema.clone(),
                     },
                 ));
             }
@@ -484,6 +544,72 @@ impl ToolManager {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
         scored.truncate(max_results);
         scored.into_iter().map(|(_, hit)| hit).collect()
+    }
+
+    pub fn resolve_load(&self, args: &ToolLoadArgs) -> Result<ToolLoadResolution, String> {
+        if args.is_empty_request() {
+            return Err("tool_load requires non-empty `query` or `names`".to_string());
+        }
+        let max_results = args.max_results.max(1) as usize;
+        let mut resolution = ToolLoadResolution::default();
+        if !args.names.is_empty() {
+            for raw in &args.names {
+                let name = raw.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                if name == TOOL_LOAD_NAME {
+                    resolution.already_direct.push(name.to_string());
+                    continue;
+                }
+                match self.builtins.get(name) {
+                    Some(tool)
+                        if self.is_allowed(name)
+                            && self.is_global_allowed(name)
+                            && !matches!(
+                                tool.descriptor.exposure,
+                                ToolExposure::Hidden | ToolExposure::Internal
+                            ) =>
+                    {
+                        let exposure = tool.descriptor.exposure;
+                        resolution.hits.push(SearchHit {
+                            name: name.to_string(),
+                            description: tool.descriptor.description.clone(),
+                            exposure: match exposure {
+                                ToolExposure::Direct => "direct",
+                                _ => "deferred",
+                            },
+                        });
+                        if exposure == ToolExposure::Deferred {
+                            if !resolution.loaded.iter().any(|existing| existing == name) {
+                                resolution.loaded.push(name.to_string());
+                            }
+                        } else if !resolution
+                            .already_direct
+                            .iter()
+                            .any(|existing| existing == name)
+                        {
+                            resolution.already_direct.push(name.to_string());
+                        }
+                    }
+                    _ => resolution.not_found.push(name.to_string()),
+                }
+            }
+            return Ok(resolution);
+        }
+        let query = args.query.as_deref().unwrap_or_default();
+        resolution.catalog_only = args.is_catalog_only();
+        resolution.hits = self.search_tools(query, max_results);
+        if !resolution.catalog_only {
+            for hit in &resolution.hits {
+                if hit.exposure == "deferred"
+                    && !resolution.loaded.iter().any(|existing| existing == &hit.name)
+                {
+                    resolution.loaded.push(hit.name.clone());
+                }
+            }
+        }
+        Ok(resolution)
     }
 }
 
@@ -647,8 +773,8 @@ mod tests {
     }
 
     #[test]
-    fn tool_search_finds_and_promotes_deferred_tools() {
-        let mut mgr = mgr_with(&["glob", TOOL_SEARCH_NAME]);
+    fn tool_load_finds_and_resolves_deferred_tools_without_schema_bloat() {
+        let mut mgr = mgr_with(&["glob", TOOL_LOAD_NAME]);
         assert_eq!(mgr.defer_tools(["glob"]), 1, "glob 降为 Deferred");
         assert!(
             !mgr.all_defs().iter().any(|d| d.function.name == "glob"),
@@ -659,9 +785,35 @@ mod tests {
         let hits = mgr.search_tools("glob", 8);
         assert_eq!(hits.first().expect("hit").name, "glob");
         assert_eq!(hits.first().expect("hit").exposure, "deferred");
-        assert!(hits.first().expect("hit").parameters.is_object());
         assert_eq!(mgr.search_tools("*", 8).len(), 1);
         assert!(mgr.is_callable("glob"));
+
+        let catalog = mgr
+            .resolve_load(&ToolLoadArgs {
+                query: Some("*".to_string()),
+                names: Vec::new(),
+                max_results: 8,
+            })
+            .expect("catalog query");
+        assert!(catalog.catalog_only);
+        assert!(catalog.loaded.is_empty(), "wildcard catalog must not activate tools");
+        assert_eq!(catalog.hits.len(), 1);
+
+        let by_name = mgr
+            .resolve_load(&ToolLoadArgs {
+                query: None,
+                names: vec!["glob".to_string(), "ghost".to_string()],
+                max_results: 8,
+            })
+            .expect("exact name load");
+        assert!(!by_name.catalog_only);
+        assert_eq!(by_name.loaded, vec!["glob".to_string()]);
+        assert_eq!(by_name.not_found, vec!["ghost".to_string()]);
+        assert!(
+            mgr.resolve_load(&ToolLoadArgs::default()).is_err(),
+            "empty tool_load must fail closed"
+        );
+
         mgr.promote_tools(["glob"]);
         assert!(
             mgr.all_defs().iter().any(|d| d.function.name == "glob"),
@@ -671,9 +823,9 @@ mod tests {
 
     #[test]
     fn defer_non_direct_keeps_standard_surface_and_tags_find_deferred() {
-        let mut mgr = mgr_with(&["read", "worktree_list", TOOL_SEARCH_NAME]);
-        mgr.defer_non_direct(&["read", TOOL_SEARCH_NAME]);
-        assert_eq!(names(&mgr), vec!["read", TOOL_SEARCH_NAME]);
+        let mut mgr = mgr_with(&["read", "worktree_list", TOOL_LOAD_NAME]);
+        mgr.defer_non_direct(&["read", TOOL_LOAD_NAME]);
+        assert_eq!(names(&mgr), vec!["read", TOOL_LOAD_NAME]);
         assert!(mgr.is_callable("worktree_list"));
         let hits = mgr.search_tools("*", 10);
         assert_eq!(hits.len(), 1);
@@ -681,12 +833,12 @@ mod tests {
     }
 
     #[test]
-    fn tool_search_hides_internal_skips_itself_and_respects_global_ceiling() {
-        let mut mgr = mgr_with(&[TOOL_SEARCH_NAME, "read"]);
-        mgr.set_global_allowed(Some(vec![TOOL_SEARCH_NAME.into()]));
-        let hits = mgr.search_tools("search", 8);
+    fn tool_load_hides_internal_skips_itself_and_respects_global_ceiling() {
+        let mut mgr = mgr_with(&[TOOL_LOAD_NAME, "read"]);
+        mgr.set_global_allowed(Some(vec![TOOL_LOAD_NAME.into()]));
+        let hits = mgr.search_tools("load", 8);
         assert!(
-            !hits.iter().any(|hit| hit.name == TOOL_SEARCH_NAME),
+            !hits.iter().any(|hit| hit.name == TOOL_LOAD_NAME),
             "元工具自身不出现在命中里"
         );
         assert!(mgr.search_tools("read", 8).is_empty(), "全局天花板外不得泄露");

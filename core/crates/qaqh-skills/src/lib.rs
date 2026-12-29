@@ -503,10 +503,10 @@ enum BundledPolicy {
 fn bundled_policy(name: &str) -> BundledPolicy {
     match name {
         "qaqh-ask" => BundledPolicy::Lazy {
-            gates: &["ask", "tool_search"],
+            gates: &["ask", "tool_load"],
         },
         "qaqh-a2ui" => BundledPolicy::Lazy {
-            gates: &["a2ui", "tool_search"],
+            gates: &["a2ui", "tool_load"],
         },
         "qaqh-exec" => BundledPolicy::Lazy {
             gates: &["exec_command"],
@@ -514,8 +514,8 @@ fn bundled_policy(name: &str) -> BundledPolicy {
         "qaqh-apply-patch" => BundledPolicy::Lazy {
             gates: &["apply_patch"],
         },
-        "qaqh-tool-search" => BundledPolicy::Lazy {
-            gates: &["tool_search"],
+        "qaqh-tool-load" => BundledPolicy::Lazy {
+            gates: &["tool_load"],
         },
         "qaqh-mcp" => BundledPolicy::Lazy {
             gates: &["mcp_list"],
@@ -967,7 +967,7 @@ mod tests {
         assert!(!section.contains("- qaqh-ask (bundled):"));
         assert!(!section.contains("- qaqh-a2ui (bundled):"));
         assert!(!section.contains("- qaqh-apply-patch (bundled):"));
-        assert!(!section.contains("- qaqh-tool-search (bundled):"));
+        assert!(!section.contains("- qaqh-tool-load (bundled):"));
         assert!(!section.contains("- qaqh-handoff (bundled):"));
 
         assert!(!section.contains("### skill:"));
@@ -975,7 +975,7 @@ mod tests {
 
         let tools_with_search = [
             "apply_patch".to_string(),
-            "tool_search".to_string(),
+            "tool_load".to_string(),
             "exec_command".to_string(),
             "handoff".to_string(),
         ];
@@ -984,7 +984,7 @@ mod tests {
         assert!(with_search.contains("- qaqh-ask (bundled):"));
         assert!(with_search.contains("- qaqh-a2ui (bundled):"));
         assert!(with_search.contains("- qaqh-apply-patch (bundled):"));
-        assert!(with_search.contains("- qaqh-tool-search (bundled):"));
+        assert!(with_search.contains("- qaqh-tool-load (bundled):"));
         assert!(with_search.contains("- qaqh-handoff (bundled):"));
         assert!(!with_search.contains("## ASK v1 grammar"));
         assert!(!with_search.contains("## 14 Catalog Components"));

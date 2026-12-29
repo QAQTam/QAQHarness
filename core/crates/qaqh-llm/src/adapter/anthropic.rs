@@ -447,26 +447,8 @@ pub(crate) fn to_anthropic_body(
             json!(system)
         };
     }
-    if !normalized.tools.is_empty() {
-        let mut tools: Vec<Value> = normalized
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool.parameters,
-                })
-            })
-            .collect();
-
-        if request.prompt_cache
-            && let Some(last) = tools.last_mut()
-            && let Some(object) = last.as_object_mut()
-        {
-            object.insert("cache_control".to_string(), ephemeral_marker());
-        }
-        body["tools"] = Value::Array(tools);
+    if let Some(tools) = super::deferred_tools::build_anthropic_tools(request, &normalized.tools) {
+        body["tools"] = tools;
     }
     if let Some(temperature) = request.temperature {
         body["temperature"] = json!(temperature);
@@ -485,6 +467,7 @@ pub(crate) fn to_anthropic_body(
 }
 
 pub(crate) fn validate_anthropic_request(request: &ChatRequest) -> Result<()> {
+    super::deferred_tools::validate_deferred_tools(Protocol::AnthropicMessages, request)?;
     validate_server_tools(Protocol::AnthropicMessages, request)?;
     validate_tool_choice(&request.tools, request.tool_choice.as_ref())?;
     if request.response_format.is_some() {

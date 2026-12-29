@@ -61,6 +61,35 @@ pub fn provider_spec(
         }
     };
     let mut provider = apply_endpoint_compat(provider, &config.compat);
+    let deferred_mode = qaqh_config_schema::provider::resolve_deferred_tools_mode(
+        config.compat.deferred_tools,
+        &config.model_capabilities.deferred_tools,
+    );
+    match (deferred_mode, config.wire) {
+        (qaqh_config_schema::provider::DeferredToolsMode::AppendTools, _)
+        | (
+            qaqh_config_schema::provider::DeferredToolsMode::ResponsesToolSearch,
+            qaqh_config_schema::provider::Wire::Responses,
+        )
+        | (
+            qaqh_config_schema::provider::DeferredToolsMode::MessagesToolReference,
+            qaqh_config_schema::provider::Wire::Messages,
+        ) => {}
+        (qaqh_config_schema::provider::DeferredToolsMode::SystemMessageTools, _) => {
+            return Err(format!(
+                "provider {}: deferred_tools mode system_message_tools is not implemented yet",
+                config.provider_id
+            ));
+        }
+        (mode, wire) => {
+            return Err(format!(
+                "provider {}: deferred_tools mode {mode:?} is incompatible with wire {}",
+                config.provider_id,
+                wire.as_str()
+            ));
+        }
+    }
+    provider.deferred_tools_mode = deferred_mode;
     if !config.provider_headers.is_empty() {
         provider.custom_headers = config
             .provider_headers
@@ -539,6 +568,56 @@ mod tests {
             provider.cache_usage_semantics,
             qaqh_config_schema::provider::CacheUsageSemantics::Exclusive
         );
+    }
+
+    #[test]
+    fn provider_spec_dual_gates_deferred_tools_and_rejects_wire_mismatch() {
+        use qaqh_config_schema::provider::{DeferredToolsMode, Wire};
+
+        let mut config = qaqh_config::Config::default();
+        config.provider_id = "test-ep".into();
+        config.base_url = "https://example.com".into();
+        config.wire = Wire::Responses;
+        config.max_tokens = 4096;
+        config.model = "deepseek-flash".into();
+
+        // Relay (AppendTools) overrides capable model.
+        config.compat.deferred_tools = DeferredToolsMode::AppendTools;
+        config.model_capabilities.deferred_tools =
+            [DeferredToolsMode::ResponsesToolSearch].into_iter().collect();
+        let relay = provider_spec(&config, Vec::new()).expect("relay spec");
+        assert_eq!(
+            relay.provider.deferred_tools_mode,
+            DeferredToolsMode::AppendTools
+        );
+
+        // Official endpoint with incapable model (e.g. deepseek-v4-pro) falls back to AppendTools.
+        config.compat.deferred_tools = DeferredToolsMode::ResponsesToolSearch;
+        config.model_capabilities.deferred_tools.clear();
+        let incapable = provider_spec(&config, Vec::new()).expect("incapable spec");
+        assert_eq!(
+            incapable.provider.deferred_tools_mode,
+            DeferredToolsMode::AppendTools
+        );
+
+        // Exact intersection enables native mode.
+        config.model_capabilities.deferred_tools =
+            [DeferredToolsMode::ResponsesToolSearch].into_iter().collect();
+        let native = provider_spec(&config, Vec::new()).expect("native spec");
+        assert_eq!(
+            native.provider.deferred_tools_mode,
+            DeferredToolsMode::ResponsesToolSearch
+        );
+
+        // Native mode mismatched with wire fails closed.
+        config.wire = Wire::Chat;
+        assert!(provider_spec(&config, Vec::new()).is_err());
+
+        // Reserved Phase 3 mode fails closed even when both sides declare it.
+        config.compat.deferred_tools = DeferredToolsMode::SystemMessageTools;
+        config.model_capabilities.deferred_tools =
+            [DeferredToolsMode::SystemMessageTools].into_iter().collect();
+        assert!(provider_spec(&config, Vec::new()).is_err());
     }
 
     #[tokio::test]

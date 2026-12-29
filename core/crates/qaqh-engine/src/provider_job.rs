@@ -44,6 +44,7 @@ pub struct ProviderRequestSpec {
 
     pub credential: qaqh_config_schema::provider::CredentialSource,
     pub tools: Option<Vec<ToolDef>>,
+    pub deferred_tools: Option<Vec<ToolDef>>,
     pub max_tokens: u32,
     pub effort: Option<String>,
 
@@ -106,6 +107,7 @@ impl ProviderRequestSpec {
             provider,
             credential: qaqh_config_schema::provider::CredentialSource::ApiKey,
             tools: None,
+            deferred_tools: None,
             max_tokens,
             effort: None,
             context_window: 0,

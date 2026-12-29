@@ -26,7 +26,7 @@ pub use policy::{
 };
 pub use provider::{
     ApplyPatchCustomGrammar, ApplyPatchInputFormat, CacheTokenField, CacheUsageSemantics,
-    CredentialSource, EndpointCompat, ModelCapabilities, ModelSelection, ModelSelectionOptions,
-    OpenRouterProviderRouting, ProviderUsage, ResponsesToolLayout, RetrySpec, SettingValue,
-    ThinkingParamMode, UserSendMode, Wire,
+    CredentialSource, DeferredToolsMode, EndpointCompat, ModelCapabilities, ModelSelection,
+    ModelSelectionOptions, OpenRouterProviderRouting, ProviderUsage, ResponsesToolLayout,
+    RetrySpec, SettingValue, ThinkingParamMode, UserSendMode, Wire, resolve_deferred_tools_mode,
 };

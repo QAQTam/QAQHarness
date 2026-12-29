@@ -208,6 +208,8 @@ pub struct ProviderConfig {
     pub require_provider_parameters: bool,
     pub qwen4_max_thinking_optimization: bool,
 
+    pub deferred_tools_mode: qaqh_config_schema::provider::DeferredToolsMode,
+
     pub do_sample: Option<bool>,
 
     pub responses_compat: ResponsesCompat,
@@ -364,6 +366,7 @@ impl ProviderConfig {
             supports_reasoning_content: true,
             require_provider_parameters: false,
             qwen4_max_thinking_optimization: false,
+            deferred_tools_mode: qaqh_config_schema::provider::DeferredToolsMode::AppendTools,
             do_sample,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
@@ -407,6 +410,7 @@ impl ProviderConfig {
             supports_reasoning_content: false,
             require_provider_parameters: false,
             qwen4_max_thinking_optimization: false,
+            deferred_tools_mode: qaqh_config_schema::provider::DeferredToolsMode::AppendTools,
             do_sample: None,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
@@ -450,6 +454,7 @@ impl ProviderConfig {
             supports_reasoning_content: true,
             require_provider_parameters: false,
             qwen4_max_thinking_optimization: false,
+            deferred_tools_mode: qaqh_config_schema::provider::DeferredToolsMode::AppendTools,
             do_sample: None,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,
@@ -488,6 +493,7 @@ impl ProviderConfig {
             supports_reasoning_content: true,
             require_provider_parameters: false,
             qwen4_max_thinking_optimization: false,
+            deferred_tools_mode: qaqh_config_schema::provider::DeferredToolsMode::AppendTools,
             do_sample: None,
             responses_compat: ResponsesCompat::default(),
             prompt_cache_key: None,

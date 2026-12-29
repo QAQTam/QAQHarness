@@ -286,6 +286,12 @@ pub struct ChatRequest {
     pub tool_declarations: Vec<ToolDeclaration>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_tools: Vec<ToolSpec>,
+
+    #[serde(default)]
+    pub deferred_tools_mode: qaqh_config_schema::provider::DeferredToolsMode,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server_tools: Vec<ServerTool>,
 
     pub tool_choice: Option<ToolChoice>,

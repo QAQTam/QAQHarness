@@ -46,7 +46,7 @@ fn ptc_mode_exposes_run_code_hides_wrapped_tools_and_renders_sdk() {
             "wrapped tool {wrapped} must not be directly callable"
         );
     }
-    assert!(manager.is_callable("tool_search"));
+    assert!(manager.is_callable("tool_load"));
     assert!(manager.is_callable("todo_write"));
     let sdk = crate::ptc_host::ptc_instructions("ptc", &manager).expect("sdk instructions");
     assert!(sdk.contains("declare const tools:"));
