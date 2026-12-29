@@ -1,10 +1,12 @@
 mod android_certs;
 mod anthropic;
+mod deferred_tools;
 mod endpoint;
 mod gemini;
 mod openai_chat;
 mod openai_responses;
 mod openai_responses_custom;
+pub(crate) use deferred_tools::validate_server_tools;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -71,15 +73,6 @@ pub trait ModelAdapter: Send + Sync {
             self.provider_name()
         )))
     }
-}
-
-pub(crate) fn validate_server_tools(protocol: Protocol, request: &ChatRequest) -> Result<()> {
-    if !request.server_tools.is_empty() && protocol != Protocol::OpenAiResponses {
-        return Err(Error::Unsupported(format!(
-            "{protocol:?} does not implement generic server-side tools"
-        )));
-    }
-    Ok(())
 }
 
 pub(crate) fn validate_tool_choice(tools: &[ToolSpec], choice: Option<&ToolChoice>) -> Result<()> {

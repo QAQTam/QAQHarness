@@ -65,7 +65,7 @@ mod tests {
                 "skill_list",
                 "todo_update",
                 "todo_write",
-                "tool_search",
+                "tool_load",
             ]
         );
     }

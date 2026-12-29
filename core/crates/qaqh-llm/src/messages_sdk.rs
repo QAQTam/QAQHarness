@@ -812,13 +812,26 @@ pub async fn chat_stream_messages(
     model: &str,
     messages: Vec<Message>,
     tools: Option<Vec<ToolDef>>,
+    deferred_tools: Option<Vec<ToolDef>>,
     max_tokens: u32,
     effort: Option<String>,
     user_id: Option<String>,
     cancel: Option<&Arc<AtomicBool>>,
     on_event: &mut (dyn FnMut(StreamEvent) + Send),
 ) -> anyhow::Result<()> {
-    let request = build_messages_request(provider, model, messages, tools, max_tokens, effort)?;
+    let mut request =
+        build_messages_request(provider, model, messages, tools, max_tokens, effort)?;
+    request.deferred_tools_mode = provider.deferred_tools_mode;
+    if provider.deferred_tools_mode
+        == qaqh_config_schema::provider::DeferredToolsMode::MessagesToolReference
+    {
+        request.deferred_tools = convert_tools(deferred_tools);
+    } else if deferred_tools.as_ref().is_some_and(|list| !list.is_empty()) {
+        return Err(anyhow::anyhow!(
+            "deferred_tools provided for messages wire with incompatible mode {:?}",
+            provider.deferred_tools_mode
+        ));
+    }
 
     let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let (adapter, hub) = build_adapter(provider, model, &policy);

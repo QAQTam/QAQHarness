@@ -87,6 +87,7 @@ impl SessionLoop {
             }
         };
         let mut messages = hydrate_context_messages(&self.session_id(), active);
+        crate::tool_discovery::restore_discovered_from_context(self, &messages);
 
         let carried = self.last_context();
         if carried.is_some() {

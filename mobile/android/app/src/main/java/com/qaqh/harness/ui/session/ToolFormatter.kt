@@ -66,7 +66,7 @@ object ToolFormatter {
             "exec", "exec_command", "write_stdin", "shell", "bash", "run" -> Icons.Outlined.Terminal
             "read", "read_file" -> Icons.Outlined.Description
             "read_image" -> Icons.Outlined.Image
-            "grep", "search", "grep_search", "glob", "ls", "find", "list_dir", "find_by_name", "tool_search" ->
+            "grep", "search", "grep_search", "glob", "ls", "find", "list_dir", "find_by_name", "tool_load" ->
                 Icons.Outlined.Search
             "write", "write_file", "edit", "edit_file", "apply_patch", "copy_range" ->
                 Icons.Outlined.EditNote
@@ -171,7 +171,7 @@ object ToolFormatter {
         "exec", "exec_command", "shell", "bash", "run" -> "运行"
         "write_stdin" -> "操作终端"
         "read", "read_file", "read_image" -> "读取"
-        "grep", "search", "grep_search", "tool_search" -> "搜索"
+        "grep", "search", "grep_search", "tool_load" -> "搜索"
         "glob", "ls", "find", "list_dir", "find_by_name" -> "查找"
         "write", "write_file" -> "写入"
         "edit", "edit_file", "apply_patch" -> "编辑"

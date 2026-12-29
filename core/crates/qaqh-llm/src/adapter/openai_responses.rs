@@ -519,6 +519,7 @@ pub(crate) fn to_responses_body(
         })
         .collect::<Vec<_>>();
     tools.extend(request.tool_declarations.iter().map(responses_declaration));
+    super::deferred_tools::append_responses_deferred_tools(&mut tools, request);
     tools.extend(request.server_tools.iter().map(responses_server_tool));
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools);
@@ -551,6 +552,7 @@ pub(crate) fn to_responses_body(
 }
 
 pub(crate) fn validate_responses_request(request: &ChatRequest) -> Result<()> {
+    super::deferred_tools::validate_deferred_tools(Protocol::OpenAiResponses, request)?;
     validate_tool_choice(&request.tools, request.tool_choice.as_ref())?;
     if !request.stop.is_empty() {
         return Err(Error::Unsupported(
@@ -1068,7 +1070,7 @@ impl SseMapper for ResponsesStreamMapper {
                     Some("reasoning") => {
                         *self.reasoning_mut(output_index).2 = Some(item.clone());
                     }
-                    Some(kind) if is_responses_server_item(kind) => {
+                    Some(kind) if super::deferred_tools::is_responses_server_item(kind) => {
                         self.parts.insert(
                             output_index,
                             ResponsesPartAccumulator::ProviderItem(item.clone()),
@@ -1162,7 +1164,7 @@ impl SseMapper for ResponsesStreamMapper {
                             }
                         }
                     }
-                    Some(kind) if is_responses_server_item(kind) => {
+                    Some(kind) if super::deferred_tools::is_responses_server_item(kind) => {
                         self.parts.insert(
                             output_index,
                             ResponsesPartAccumulator::ProviderItem(item.clone()),
@@ -1295,7 +1297,7 @@ pub(crate) fn from_responses_response(value: Value) -> Result<ChatResponse> {
                     }
                     parts.push(ContentPart::NativeToolCall(call));
                 }
-                Some(kind) if is_responses_server_item(kind) => {
+                Some(kind) if super::deferred_tools::is_responses_server_item(kind) => {
                     parts.push(ContentPart::ServerItem(responses_server_tool_item(item)));
                 }
                 _ => {}
@@ -1312,19 +1314,6 @@ pub(crate) fn from_responses_response(value: Value) -> Result<ChatResponse> {
         metadata: None,
         report: CompletionReport::default(),
     })
-}
-
-fn is_responses_server_item(kind: &str) -> bool {
-    matches!(
-        kind,
-        "web_search_call"
-            | "url_context_call"
-            | "file_search_call"
-            | "computer_call"
-            | "code_interpreter_call"
-            | "image_generation_call"
-            | "mcp_call"
-    )
 }
 
 pub(super) fn responses_server_tool_item(item: &Value) -> qaqh_tool_core::model::ServerItem {

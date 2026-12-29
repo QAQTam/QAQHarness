@@ -7,7 +7,7 @@ metadata:
 
 # MCP
 
-MCP tools are exposed through `mcp_list` and `mcp_call` (deferred tools; discover via `tool_search` then call directly):
+MCP tools are exposed through `mcp_list` and `mcp_call` (deferred tools; activate via `tool_load` then call directly):
 
 1. Call `mcp_list` with `{}` (optional `server` or `query`) to list authorized servers, tool names, and compact parameter rules.
 2. Call `mcp_call` with `{"server": "...", "tool": "...", "args": {...}}`.

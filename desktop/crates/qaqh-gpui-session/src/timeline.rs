@@ -480,7 +480,7 @@ fn tool_category_icon(name: &str, is_exec: bool) -> IconName {
         "run_code" => IconName::FileCode,
         "read" | "read_image" => IconName::FileText,
         "edit" | "apply_patch" | "write" | "delete" => IconName::FilePen,
-        "glob" | "grep" | "search" | "web_fetch" | "tool_search" => IconName::Search,
+        "glob" | "grep" | "search" | "web_fetch" | "tool_load" => IconName::Search,
         "todo" | "todo_create" | "todo_write" | "todo_update" | "todo_list" | "task_create"
         | "task_claim" | "task_update" | "task_close" | "task_list" => IconName::ListChecks,
         "spawn_teammate" | "send_message" | "wait_teammate" | "list_teammates"

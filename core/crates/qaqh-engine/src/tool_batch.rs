@@ -446,44 +446,7 @@ impl SessionLoop {
         name: &str,
         input: &serde_json::Value,
     ) -> Result<(), String> {
-        if name == qaqh_tools::workspace::manager::TOOL_SEARCH_NAME {
-            let args: qaqh_tools::workspace::manager::ToolSearchArgs =
-                serde_json::from_value(qaqh_tool_core::v2::strip_description(input))
-                    .map_err(|error| format!("invalid tool_search arguments: {error}"))?;
-            let max_results = args.max_results.max(1) as usize;
-            let hits = {
-                let manager = self
-                    .port
-                    .manager
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                manager.search_tools(&args.query, max_results)
-            };
-            let mut discovered = self
-                .discovered_tools
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            for hit in hits {
-                if self.port.is_tool_discovered(&hit.name) {
-                    discovered.insert(hit.name);
-                }
-            }
-            return Ok(());
-        }
-        let discovered = self
-            .discovered_tools
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self.port.is_tool_callable(name)
-            || control_plane_tool(name).is_some()
-            || (discovered.contains(name) && self.port.is_tool_discovered(name))
-        {
-            Ok(())
-        } else {
-            Err(format!(
-                "tool `{name}` is not declared or discovered via `tool_search` in this session"
-            ))
-        }
+        crate::tool_discovery::authorize_tool_call(self, name, input)
     }
 
     fn try_unwrap_parallel_candidate(
@@ -496,7 +459,7 @@ impl SessionLoop {
     ) -> Option<(String, serde_json::Value)> {
         if hook_denials.contains_key(call_id)
             || hook_asks.contains_key(call_id)
-            || self.authorize_discovered_call(name, input).is_err()
+            || !crate::tool_discovery::is_tool_authorized_readonly(self, name)
         {
             return None;
         }
@@ -549,7 +512,7 @@ impl SessionLoop {
         {
             return false;
         }
-        if self.authorize_discovered_call(name, effective_input).is_err() {
+        if !crate::tool_discovery::is_tool_authorized_readonly(self, name) {
             return false;
         }
 
@@ -1011,7 +974,7 @@ mod tests {
                 None,
                 false,
             ),
-            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolSearchToolV2 {
+            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolLoadToolV2 {
                 manager: Arc::downgrade(&manager),
             }),
         ];
@@ -1027,7 +990,7 @@ mod tests {
         let uses = vec![
             (
                 c0.clone(),
-                "tool_search".to_string(),
+                "tool_load".to_string(),
                 serde_json::json!({ "query": "read_after" }),
             ),
             (
@@ -1083,7 +1046,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_search_reveals_deferred_tool_for_direct_call_and_rejects_undiscovered() {
+    async fn tool_load_reveals_deferred_tool_for_direct_call_and_rejects_undiscovered() {
         struct ObjProbe(Arc<AtomicUsize>);
         impl AsyncTool for ObjProbe {
             type Args = serde_json::Value;
@@ -1131,7 +1094,7 @@ mod tests {
         let manager = Arc::new(std::sync::Mutex::new(qaqh_tools::workspace::ToolManager::new()));
         let tools = vec![
             ErasedAsyncTool::erase(ObjProbe(Arc::clone(&ran))),
-            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolSearchToolV2 {
+            ErasedAsyncTool::erase(qaqh_tools::workspace::v2::ToolLoadToolV2 {
                 manager: Arc::downgrade(&manager),
             }),
         ];
@@ -1162,8 +1125,8 @@ mod tests {
         let uses = vec![
             (
                 c0.clone(),
-                "tool_search".to_string(),
-                serde_json::json!({ "query": "deferred_probe" }),
+                "tool_load".to_string(),
+                serde_json::json!({ "names": ["deferred_probe"] }),
             ),
             (
                 c1.clone(),
@@ -1229,7 +1192,7 @@ mod tests {
         }
         assert!(messages[2].parts.iter().any(|part| matches!(
             part,
-            ContentPart::ToolResult { result, .. } if result.status == qaqh_tool_core::tool_payload::ToolStatus::Error && result.model_text().contains("not declared or discovered")
+            ContentPart::ToolResult { result, .. } if result.status == qaqh_tool_core::tool_payload::ToolStatus::Error && result.model_text().contains("not declared or loaded")
         )));
     }
 }

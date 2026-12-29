@@ -108,7 +108,7 @@ fn skill_icon(name: &str) -> Option<IconName> {
         "qaqh-exec" => Some(IconName::SquareTerminal),
         "qaqh-apply-patch" => Some(IconName::SquarePen),
         "qaqh-host-env" => Some(IconName::SlidersHorizontal),
-        "qaqh-tool-search" => Some(IconName::Wrench),
+        "qaqh-tool-load" => Some(IconName::Wrench),
         _ => None,
     }
 }

@@ -18,6 +18,7 @@ fn sighted_model() -> ModelCapabilities {
         image_input: true,
         native_web_search: false,
         reasoning: false,
+        deferred_tools: Default::default(),
     }
 }
 
