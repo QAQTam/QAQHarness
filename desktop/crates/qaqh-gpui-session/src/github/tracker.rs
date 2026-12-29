@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, ScrollHandle, Task};
 use qaqh_github::types::RepoSlug;
 
 use crate::store::SessionStore;
@@ -33,6 +33,7 @@ pub struct GitHubSessionState {
     pub action_busy: bool,
     pub action_notice: Option<String>,
     pub pulse: PulseState,
+    pub checks_scroll: ScrollHandle,
     pub live_tail: LiveTailState,
     pub repo: super::repo_data::RepoWorkbenchState,
     /// 独立 GitHub 抽屉是否展开。与 Overview 互斥，不占用 `DrawerTab`。

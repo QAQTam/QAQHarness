@@ -65,7 +65,6 @@ impl LiveTailState {
         self.steps.clear();
         self.step_label = None;
         self.lines.clear();
-        self.log_scroll = ScrollHandle::new();
         self.alive_connected = false;
         self.last_alive_note = None;
         self.degraded = None;
@@ -89,6 +88,17 @@ impl LiveTailState {
 
     pub fn joined_text(&self) -> String {
         self.lines.iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
+pub(super) fn live_log_label(matches_job: bool, tail: &LiveTailState) -> String {
+    if !matches_job {
+        return "实时日志 · 切换任务中…".into();
+    }
+    match &tail.step_label {
+        Some(step) => format!("实时日志 · {step} ({} 行)", tail.lines.len()),
+        None if !tail.lines.is_empty() => format!("实时日志 ({} 行)", tail.lines.len()),
+        None => "实时日志 · 正在连接实时流…".into(),
     }
 }
 
@@ -176,6 +186,7 @@ impl SessionStore {
         }
 
         // 切走前保存旧运行中 Job 的缓冲；切回时秒级恢复已有日志行，不白屏。
+        let same_job = self.github.live_tail.job_id == job_id;
         self.github
             .live_tail
             .save_and_stop(&mut self.github.pulse.cache);
@@ -186,7 +197,13 @@ impl SessionStore {
             self.github.live_tail.step_label = buf.step_label;
             self.github.live_tail.steps = buf.steps;
             self.github.live_tail.lines = buf.lines;
-            self.github.live_tail.auto_scroll_if_following();
+            if same_job {
+                self.github.live_tail.auto_scroll_if_following();
+            } else {
+                self.github.live_tail.log_scroll.scroll_to_bottom();
+            }
+        } else if !same_job {
+            self.github.live_tail.log_scroll.scroll_to_bottom();
         }
         self.github.live_tail.run_id = Some(run_id);
         self.github.live_tail.job_id = job_id;
@@ -210,10 +227,7 @@ impl SessionStore {
                 keep_ansi: true,
                 ..TailConfig::default()
             };
-            if let Err(err) = client
-                .tail_job_live(&slug, run_id, job_id, cfg, tx)
-                .await
-            {
+            if let Err(err) = client.tail_job_live(&slug, run_id, job_id, cfg, tx).await {
                 let _ = ui_tx.unbounded_send(LiveEvent::Degraded(
                     qaqh_github::types::DegradationNotice {
                         source: FATAL_DEGRADED_SOURCE.into(),

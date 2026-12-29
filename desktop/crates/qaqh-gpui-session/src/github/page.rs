@@ -18,7 +18,7 @@ use crate::store::SessionStore;
 
 use super::ansi_log::append_log_block;
 use super::card::{action_visual, spin_icon, status_icon};
-use super::live_tail::LiveTailState;
+use super::live_tail::{LiveTailState, live_log_label};
 use super::parser::format_duration;
 use super::pulse::{
     CheckPulse, JobLogState, JobPulse, PulseSnapshot, ReviewDecision, RunDetail, StepPulse,
@@ -195,7 +195,14 @@ pub fn render(
 
     let split = card_width >= 440.0;
     let jobs_steps_split = card_width >= 680.0;
-    let list = check_list(&snapshot, selected, split, t, cx);
+    let list = check_list(
+        &snapshot,
+        selected,
+        split,
+        &store.github.checks_scroll,
+        t,
+        cx,
+    );
     let detail_pane = detail_pane(
         &snapshot,
         selected,
@@ -370,7 +377,7 @@ fn identity_bar(
 fn check_list(
     snapshot: &PulseSnapshot,
     selected: Option<u64>,
-    split: bool,
+    split: bool, checks_scroll: &gpui_kit::ScrollHandle,
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
@@ -383,7 +390,9 @@ fn check_list(
         .flex()
         .flex_col()
         .gap_0p5()
-        .overflow_y_scrollbar();
+        .overflow_y_scroll()
+        .track_scroll(checks_scroll)
+        .vertical_scrollbar(checks_scroll);
     if snapshot.checks.is_empty() {
         let text = if snapshot.head_sha.is_none() {
             "没有 HEAD 提交"
@@ -593,14 +602,7 @@ fn detail_pane(
                     .child(SharedString::from(format!("实时降级：{degraded}"))),
             );
         }
-        let label = if live_matches_job {
-            match &live_tail.step_label {
-                Some(step) => format!("实时日志 · {step} ({} 行)", live_tail.lines.len()),
-                None => "实时日志 · 正在连接实时流…".into(),
-            }
-        } else {
-            "实时日志 · 切换任务中…".into()
-        };
+        let label = live_log_label(live_matches_job, live_tail);
         let body = if live_matches_job {
             live_tail.joined_text()
         } else {
@@ -803,9 +805,7 @@ fn resolve_steps(
             })
             .collect();
     }
-    current_job
-        .map(|job| job.steps.clone())
-        .unwrap_or_default()
+    current_job.map(|job| job.steps.clone()).unwrap_or_default()
 }
 
 fn loading_row(id: &'static str, text: &'static str, t: &Palette) -> Div {

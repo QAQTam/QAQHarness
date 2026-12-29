@@ -311,10 +311,8 @@ mod tests {
     fn adaptive_mode_prioritizes_active_then_burst_then_dormant_and_settled() {
         let now = Instant::now();
         let active_snap = sample_snapshot(&[(ActionRunStatus::InProgress, None)]);
-        let done_snap = sample_snapshot(&[(
-            ActionRunStatus::Completed,
-            Some(ActionConclusion::Success),
-        )]);
+        let done_snap =
+            sample_snapshot(&[(ActionRunStatus::Completed, Some(ActionConclusion::Success))]);
         let burst = Some(now + Duration::from_secs(30));
 
         assert_eq!(
@@ -368,10 +366,8 @@ mod tests {
             Some(GitHubStatusIndicator::Failed)
         );
 
-        let passed = sample_snapshot(&[(
-            ActionRunStatus::Completed,
-            Some(ActionConclusion::Success),
-        )]);
+        let passed =
+            sample_snapshot(&[(ActionRunStatus::Completed, Some(ActionConclusion::Success))]);
         assert_eq!(
             summarize_indicator(&passed),
             Some(GitHubStatusIndicator::Passed)
@@ -478,5 +474,48 @@ mod tests {
             None,
             now,
         ));
+    }
+
+    #[test]
+    fn reentry_keeps_background_ttl_inside_foreground_window() {
+        let now = Instant::now();
+        let active = sample_snapshot(&[(ActionRunStatus::InProgress, None)]);
+        let settled =
+            sample_snapshot(&[(ActionRunStatus::Completed, Some(ActionConclusion::Success))]);
+        let away = Duration::from_secs(10);
+        let bg_active = compute_ttl(
+            compute_mode(false, Some(&active), None, now),
+            false,
+            false,
+            false,
+            Some(&active),
+        );
+        let fg_active = compute_ttl(
+            compute_mode(true, Some(&active), None, now),
+            true,
+            false,
+            false,
+            Some(&active),
+        );
+        assert_eq!(bg_active, TTL_ACTIVE_BG);
+        assert_eq!(fg_active, TTL_ACTIVE_REST);
+        assert!(
+            away < bg_active,
+            "10s-old active run is fresh in the background"
+        );
+        assert!(
+            away >= fg_active,
+            "the same age is stale on the foreground cadence"
+        );
+
+        let bg_settled = compute_ttl(
+            compute_mode(false, Some(&settled), None, now),
+            false,
+            false,
+            false,
+            Some(&settled),
+        );
+        assert_eq!(bg_settled, TTL_DORMANT);
+        assert!(away < bg_settled);
     }
 }

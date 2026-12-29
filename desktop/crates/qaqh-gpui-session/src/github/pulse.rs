@@ -1,5 +1,4 @@
-//! 当前工作树在 GitHub 上的脉搏：仓库、当前分支 PR、HEAD SHA 的检查与日志。
-//! 底层直连顶层共享库 `qaqh-github`（OAuth REST 稳定主链路 + WebSession 实时增强自动降级），零 `gh` CLI 依赖。
+//! 当前工作树在 GitHub 上的脉搏：仓库、当前分支 PR、HEAD SHA 的检查与日志。直连 `qaqh-github`。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,8 +9,8 @@ use qaqh_github::types::{validate_git_branch, validate_git_sha};
 use crate::store::SessionStore;
 
 use super::pulse_cache::{
-    BURST_WINDOW, CachedJobLog, GitHubStatusIndicator, PulseCache, PulseMode, TTL_BURST,
-    compute_mode, compute_ttl, is_active_check, should_refresh_detail, summarize_indicator,
+    BURST_WINDOW, CachedJobLog, GitHubStatusIndicator, PulseCache, PulseMode, compute_mode,
+    compute_ttl, is_active_check, should_refresh_detail, summarize_indicator,
 };
 use super::pulse_map::{
     clip_log, first_failed_step, is_bad, map_job, map_pull, map_runs, pick_default_job, sort_jobs,
@@ -369,15 +368,12 @@ impl SessionStore {
         if self.github.auth_status.is_none() {
             self.check_github_auth(false, cx);
         }
-        let stale = self
-            .github
-            .pulse
-            .fetched_at
-            .is_none_or(|at| at.elapsed() >= TTL_BURST);
-        if stale {
-            self.github.pulse.fetched_at = None;
+        let alive = self.github.live_tail.alive_connected;
+        let due = self.github.pulse.is_due(false, alive);
+        self.ensure_pulse_fetch_with(false, cx);
+        if !due {
+            self.github.pulse.fetched_at = Some(Instant::now());
         }
-        self.ensure_pulse_fetch(cx);
         self.sync_github_live_tail(cx);
     }
 
@@ -553,6 +549,10 @@ impl SessionStore {
     }
 
     pub(crate) fn ensure_pulse_fetch(&mut self, cx: &mut Context<Self>) {
+        self.ensure_pulse_fetch_with(self.github.is_surface_open(), cx);
+    }
+
+    fn ensure_pulse_fetch_with(&mut self, surface_open: bool, cx: &mut Context<Self>) {
         let Some(cwd) = workspace_dir(self) else {
             self.github.pulse.note_blocked(PulseFault::NoWorkspace);
             return;
@@ -614,7 +614,7 @@ impl SessionStore {
             || !self
                 .github
                 .pulse
-                .is_due(self.github.is_surface_open(), self.github.live_tail.alive_connected)
+                .is_due(surface_open, self.github.live_tail.alive_connected)
         {
             return;
         }
