@@ -24,7 +24,7 @@ use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
     AccountRequest, AskAnswer, BlockKind, BlockView, CompactionSummary, ExecSessionSnapshot,
     GoalView, ImageRefView, InteractionView, SessionEventFrame, SessionRequest,
-    SessionSettingsPatch, SessionSummary, SubagentSummary, ToolArtifactView, ToolCallView,
+    SessionSettingsPatch, SessionSummary, ToolArtifactView, ToolCallView,
     TurnSummary, WorkspaceEntry,
 };
 use qaqh_protocol::{
@@ -260,7 +260,6 @@ pub struct SessionStore {
     pub git_grants: crate::git_consent::GitGrantSlot,
     /// Git 远端同步状态（`ADR-0101` Stage 2）。
     pub git_sync: crate::git_sync_ui::GitSyncState,
-    pub subagents: Vec<SubagentSummary>,
     /// 会话目标(ADR-0015):bootstrap + goal_updated 事件维护。
     pub goal: Option<GoalView>,
     /// 固定压缩摘要(独立于回合窗口)。
@@ -454,7 +453,6 @@ impl SessionStore {
             consent_expanded: HashSet::new(),
             git_grants: crate::git_consent::GitGrantSlot::default(),
             git_sync: crate::git_sync_ui::GitSyncState::default(),
-            subagents: Vec::new(),
             goal: None,
             pinned_compaction: None,
             blobs,

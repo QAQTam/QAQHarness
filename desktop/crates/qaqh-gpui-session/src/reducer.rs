@@ -51,7 +51,6 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
             .any(|view| &view.interaction_id == id)
     });
     store.ask_hint = None;
-    store.subagents = snapshot.subagents;
     store.exec_sessions = snapshot.exec_sessions;
     store.surfaces = snapshot.surfaces;
     store.goal = snapshot.goal;
@@ -542,16 +541,7 @@ fn apply_event(
                 error: reason,
             });
         }
-        SessionEvent::SubagentUpdated { subagent, .. } => {
-            match store
-                .subagents
-                .iter_mut()
-                .find(|slot| slot.session_id == subagent.session_id)
-            {
-                Some(slot) => *slot = subagent,
-                None => store.subagents.push(subagent),
-            }
-        }
+        SessionEvent::SubagentUpdated { .. } => {}
         SessionEvent::SessionMetaChanged { title, .. } => {
             store.title = title.clone();
             if let Some(settings) = store.settings.as_mut() {

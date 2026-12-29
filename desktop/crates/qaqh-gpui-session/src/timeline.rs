@@ -3278,33 +3278,7 @@ impl Render for SessionStore {
                     .children(streaming_els)
                     .children(arg_stream_els)
                     .children(unref_tool_els)
-                    .children(live_idle_el)
-                    .children(store.subagents.iter().map(|subagent| {
-                        let status = format!("{:?}", subagent.status);
-                        let row = div()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(t.surface_subtle)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(t.dim)
-                            .child(
-                                Icon::new(IconName::Bot)
-                                    .with_size(Size::XSmall)
-                                    .text_color(t.accent),
-                            )
-                            .child(SharedString::from(format!(
-                                "子代理 {} · {status} · {}",
-                                subagent.session_id.as_str(),
-                                subagent.nickname.as_deref().unwrap_or("未命名"),
-                            )));
-                        prose_rail(&ty).child(row).into_any_element()
-                    })),
+                    .children(live_idle_el),
             )
             .into_any_element()
         })
