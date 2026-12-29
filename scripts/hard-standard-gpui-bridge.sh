@@ -38,11 +38,11 @@ CARGO_TARGET_DIR="$GPUI_TARGET" cargo check --locked "${JOBS_ARGS[@]}" \
     --manifest-path "$GPUI/Cargo.toml" --workspace \
     || fail "前端 workspace cargo check 失败"
 
-step "3/4 前端交付语义单测（wire / render / session）"
+step "3/4 前端交付语义单测（wire / kit / render / session / shell）"
 CARGO_TARGET_DIR="$GPUI_TARGET" cargo test --locked "${JOBS_ARGS[@]}" \
     --manifest-path "$GPUI/Cargo.toml" \
-    -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session \
-    || fail "前端 wire/render/session 测试失败"
+    -p qaqh-gpui-wire -p qaqh-gpui-kit -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui-shell \
+    || fail "前端 wire/kit/render/session/shell 测试失败"
 
 step "4/4 真实跨进程握手联通烟测（独立临时 QAQH_DATA_DIR）"
 CARGO_TARGET_DIR="$BACKEND_TARGET" cargo build --locked "${JOBS_ARGS[@]}" \

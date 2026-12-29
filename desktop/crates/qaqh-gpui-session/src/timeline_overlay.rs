@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{MouseButton, WeakEntity, Window, div, px};
+use gpui_kit::{MouseButton, Role, TestSupportExt as _, WeakEntity, Window, div, px};
 
 use qaqh_gpui_kit::kit::shadow_card;
 use qaqh_gpui_kit::motion::{effective_motion, presence_overlay};
@@ -98,6 +98,9 @@ impl Render for TimelineOverlay {
             .child(
                 div()
                     .id("scroll-to-latest-msg")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label("回到最新消息")
                     .size(px(32.))
                     .mt(px(shift))
                     .opacity(p)

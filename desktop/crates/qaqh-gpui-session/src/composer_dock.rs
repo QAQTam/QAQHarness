@@ -71,7 +71,6 @@ impl Render for ComposerDock {
 // gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
-    use gpui_kit::{AppContext as _, WindowOptions};
     use qaqh_protocol::SessionId;
 
     use crate::blob_cache::SharedBlobCache;
@@ -80,43 +79,31 @@ mod tests {
 
     /// 宪法 #12 红→绿反证：`SessionStore::new` 构造期间（实体槽位已 reserve 但尚未 insert）
     /// 嵌套构造 `ComposerDock` 绝不能反向 `upgrade().read(cx)` 触发双重借用 panic。
-    #[test]
-    fn session_store_construction_does_not_reenter_entity_map() {
-        let constructed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let constructed_flag = constructed.clone();
-
-        gpui_kit::platform::headless().run(move |cx| {
+    #[gpui_kit::test]
+    fn session_store_construction_does_not_reenter_entity_map(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
             qaqh_gpui_kit::settings::init(cx);
             gpui_kit::init(cx);
             qaqh_gpui_kit::theme::init(cx);
+        });
 
-            let (tx, _rx) = futures::channel::mpsc::unbounded();
-            let seed = SessionId::new("ses_reentrancy_guard").expect("valid session id");
-            let flag = constructed_flag.clone();
-            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
-                let store = cx.new(|cx| {
-                    SessionStore::new(
-                        seed,
-                        tx,
-                        Draft::default(),
-                        SharedBlobCache::default(),
-                        window,
-                        cx,
-                    )
-                });
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                store
-            });
-            cx.spawn(async move |cx| {
-                let result = open_task.await;
-                assert!(
-                    result.is_ok(),
-                    "headless open_window failed: {:?}",
-                    result.err()
-                );
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let seed = SessionId::new("ses_reentrancy_guard").expect("valid session id");
+        let constructed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = constructed.clone();
+        let _window = cx.add_window(move |window, cx| {
+            let store = SessionStore::new(
+                seed,
+                tx,
+                Draft::default(),
+                SharedBlobCache::default(),
+                window,
+                cx,
+            );
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            store
         });
 
         assert!(

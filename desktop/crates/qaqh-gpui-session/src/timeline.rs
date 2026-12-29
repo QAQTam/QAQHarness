@@ -3714,90 +3714,80 @@ mod unref_tool_tests {
         );
     }
 
-    // gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn build_timeline_keeps_all_answers_in_order_and_folds_todos_with_tools() {
-        use gpui_kit::{AppContext as _, WindowOptions};
+    #[gpui_kit::test]
+    fn build_timeline_keeps_all_answers_in_order_and_folds_todos_with_tools(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         use qaqh_protocol::{BlockView, ContentRef, SessionId};
 
-        let passed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let passed_flag = passed.clone();
-
-        gpui_kit::platform::headless().run(move |cx| {
+        cx.update(|cx| {
             qaqh_gpui_kit::settings::init(cx);
             gpui_kit::init(cx);
             qaqh_gpui_kit::theme::init(cx);
+        });
 
-            let (tx, _rx) = futures::channel::mpsc::unbounded();
-            let seed = SessionId::new("ses_timeline_ux_invariants").expect("valid session id");
-            let flag = passed_flag.clone();
-            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
-                cx.new(|cx| {
-                    let mut store = SessionStore::new(
-                        seed,
-                        tx,
-                        crate::persist::Draft::default(),
-                        crate::blob_cache::SharedBlobCache::default(),
-                        window,
-                        cx,
-                    );
-                    let turn = TurnId::new("turn-1").expect("turn id");
-                    let c_todo = ToolCallId::new("call-todo").expect("call id");
-                    let c_ptc = ToolCallId::new("call-ptc").expect("call id");
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let seed = SessionId::new("ses_timeline_ux_invariants").expect("valid session id");
+        let passed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = passed.clone();
+        let _window = cx.add_window(move |window, cx| {
+            let mut store = SessionStore::new(
+                seed,
+                tx,
+                crate::persist::Draft::default(),
+                crate::blob_cache::SharedBlobCache::default(),
+                window,
+                cx,
+            );
+            let turn = TurnId::new("turn-1").expect("turn id");
+            let c_todo = ToolCallId::new("call-todo").expect("call id");
+            let c_ptc = ToolCallId::new("call-ptc").expect("call id");
 
-                    let mut todo_tool = sample_tool("call-todo", ToolCallStatus::Succeeded);
-                    todo_tool.tool_name = "todo_write".to_string();
-                    let mut ptc_tool = sample_tool("call-ptc", ToolCallStatus::Succeeded);
-                    ptc_tool.tool_name = "run_code".to_string();
-                    store.tools = vec![todo_tool, ptc_tool];
+            let mut todo_tool = sample_tool("call-todo", ToolCallStatus::Succeeded);
+            todo_tool.tool_name = "todo_write".to_string();
+            let mut ptc_tool = sample_tool("call-ptc", ToolCallStatus::Succeeded);
+            ptc_tool.tool_name = "run_code".to_string();
+            store.tools = vec![todo_tool, ptc_tool];
 
-                    let mk_block = |id: &str, ord: u64, kind: BlockKind, text: &str, call: Option<ToolCallId>| BlockView {
-                        block_id: BlockId::new(id).expect("bid"),
-                        ord,
-                        turn_id: Some(turn.clone()),
-                        kind,
-                        actor: (kind == BlockKind::User).then_some(BlockActor::User),
-                        purpose: (kind == BlockKind::User).then_some(InputPurpose::TriggerTurn),
-                        content: ContentRef::Inline { text: text.to_string() },
-                        tool_call_id: call,
-                        images: Vec::new(),
-                        attachments: Vec::new(),
-                        model: None,
-                        generated_ms: None,
-                        created_at_ms: 0,
-                        usage: None,
-                        inter_agent: None,
-                        subagent_terminal: None,
-                    };
+            let mk_block = |id: &str, ord: u64, kind: BlockKind, text: &str, call: Option<ToolCallId>| BlockView {
+                block_id: BlockId::new(id).expect("bid"),
+                ord,
+                turn_id: Some(turn.clone()),
+                kind,
+                actor: (kind == BlockKind::User).then_some(BlockActor::User),
+                purpose: (kind == BlockKind::User).then_some(InputPurpose::TriggerTurn),
+                content: ContentRef::Inline { text: text.to_string() },
+                tool_call_id: call,
+                images: Vec::new(),
+                attachments: Vec::new(),
+                model: None,
+                generated_ms: None,
+                created_at_ms: 0,
+                usage: None,
+                inter_agent: None,
+                subagent_terminal: None,
+            };
 
-                    // User -> Answer(中途发言) -> TodoCall + PtcCall -> Answer(最终答复)
-                    store.entries = vec![
-                        mk_block("b0", 0, BlockKind::User, "开始改造", None),
-                        mk_block("b1", 1, BlockKind::Answer, "先检查仓库再动手。", None),
-                        mk_block("b2", 2, BlockKind::ToolCall, "", Some(c_todo)),
-                        mk_block("b3", 3, BlockKind::ToolCall, "", Some(c_ptc)),
-                        mk_block("b4", 4, BlockKind::Answer, "已全部完成。", None),
-                    ];
+            // User -> Answer(中途发言) -> TodoCall + PtcCall -> Answer(最终答复)
+            store.entries = vec![
+                mk_block("b0", 0, BlockKind::User, "开始改造", None),
+                mk_block("b1", 1, BlockKind::Answer, "先检查仓库再动手。", None),
+                mk_block("b2", 2, BlockKind::ToolCall, "", Some(c_todo)),
+                mk_block("b3", 3, BlockKind::ToolCall, "", Some(c_ptc)),
+                mk_block("b4", 4, BlockKind::Answer, "已全部完成。", None),
+            ];
 
-                    let proj = build_timeline_items(&store);
-                    assert_eq!(proj.items.len(), 4, "应为 User + 中途 Answer + 已工作(todo+ptc) + 最终 Answer");
-                    assert!(matches!(proj.items[0], TimelineItem::Single(0)));
-                    assert!(matches!(proj.items[1], TimelineItem::Single(1)), "中途 Answer 不得被收回纳箱");
-                    assert!(
-                        matches!(&proj.items[2], TimelineItem::WorkTrace { indices, settled: true, .. } if indices == &[2, 3]),
-                        "助手正文发出后,先前工具应收成一行"
-                    );
-                    assert!(matches!(proj.items[3], TimelineItem::Single(4)), "最终 Answer 必须直接可见");
-                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    store
-                })
-            });
-            cx.spawn(async move |cx| {
-                let _ = open_task.await.expect("headless open_window");
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
+            let proj = build_timeline_items(&store);
+            assert_eq!(proj.items.len(), 4, "应为 User + 中途 Answer + 已工作(todo+ptc) + 最终 Answer");
+            assert!(matches!(proj.items[0], TimelineItem::Single(0)));
+            assert!(matches!(proj.items[1], TimelineItem::Single(1)), "中途 Answer 不得被收回纳箱");
+            assert!(
+                matches!(&proj.items[2], TimelineItem::WorkTrace { indices, settled: true, .. } if indices == &[2, 3]),
+                "助手正文发出后,先前工具应收成一行"
+            );
+            assert!(matches!(proj.items[3], TimelineItem::Single(4)), "最终 Answer 必须直接可见");
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            store
         });
 
         assert!(passed.load(std::sync::atomic::Ordering::SeqCst));

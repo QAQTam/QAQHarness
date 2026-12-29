@@ -323,11 +323,8 @@ impl DaemonStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use futures::channel::mpsc::UnboundedReceiver;
-    use gpui_kit::{AppContext as _, Entity, Window, WindowOptions};
+    use gpui_kit::{AppContext as _, Entity, Window};
     use qaqh_config_schema::profile::{ConfigDto, ConfigPatch, SandboxPatch};
     use qaqh_gpui_session::persist::{Draft, Workbench};
     use qaqh_gpui_session::store::{SessionStore, rows_from};
@@ -359,6 +356,7 @@ mod tests {
     }
 
     fn run_headless(
+        cx: &mut gpui_kit::TestAppContext,
         run: impl FnOnce(
             &mut DaemonStore,
             &mut Window,
@@ -366,38 +364,28 @@ mod tests {
             &mut UnboundedReceiver<BridgeRequest>,
         ) + 'static,
     ) {
-        let passed = Arc::new(AtomicBool::new(false));
-        let flag = passed.clone();
-        gpui_kit::platform::headless().run(move |cx| {
+        cx.update(|cx| {
             qaqh_gpui_kit::settings::init(cx);
             gpui_kit::init(cx);
             qaqh_gpui_kit::theme::init(cx);
-
-            let (tx, mut rx) = futures::channel::mpsc::unbounded();
-            let open_task = cx.open_window(WindowOptions::default(), move |window, cx| {
-                cx.new(|cx| DaemonStore::new(tx, Workbench::default(), None, window, cx))
-            });
-            let flag = flag.clone();
-            cx.spawn(async move |cx| {
-                let window = open_task.await.expect("headless open_window");
-                cx.update_window(window.into(), |root_view, window, cx| {
-                    let daemon = root_view
-                        .downcast::<DaemonStore>()
-                        .expect("root DaemonStore");
-                    daemon.update(cx, |daemon, cx| {
-                        run(daemon, window, cx, &mut rx);
-                    });
-                    flag.store(true, Ordering::SeqCst);
-                })
-                .expect("update_window");
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
         });
-        assert!(
-            passed.load(Ordering::SeqCst),
-            "headless daemon scenario must run"
-        );
+
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let window = cx.add_window(move |window, cx| {
+            DaemonStore::new(tx, Workbench::default(), None, window, cx)
+        });
+        let mut ran = false;
+        cx.update_window(window.into(), |root_view, window, cx| {
+            let daemon = root_view
+                .downcast::<DaemonStore>()
+                .expect("root DaemonStore");
+            daemon.update(cx, |daemon, cx| {
+                run(daemon, window, cx, &mut rx);
+            });
+            ran = true;
+        })
+        .expect("update_window");
+        assert!(ran, "headless daemon scenario must run");
     }
 
     fn attach_store(
@@ -435,9 +423,11 @@ mod tests {
 
     /// 宪法 #12 红→绿：PatchSettings 回执 Summary 必须以权威摘要解锁 settings_pending
     /// 并同步侧栏行，连续两次也绝不死锁；全程零额外轮询请求。
-    #[test]
-    fn summary_response_unlocks_pending_settings_and_updates_sidebar() {
-        run_headless(|daemon, window, cx, rx| {
+    #[gpui_kit::test]
+    fn summary_response_unlocks_pending_settings_and_updates_sidebar(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        run_headless(cx, |daemon, window, cx, rx| {
             let id = SessionId::new("SES-PATCH-RESPONSE").expect("sid");
             let old = summary(&id, "旧标题", 1);
             daemon.summaries = vec![old.clone()];
@@ -489,9 +479,11 @@ mod tests {
 
     /// 宪法 #12 红→绿：DaemonEvents 驱动名册/活动态幂等同步；管理面事件才触发权威重取，
     /// 且 MCP 刷新被严格抑制在「工具→MCP」页签。
-    #[test]
-    fn daemon_events_sync_roster_and_gate_management_refreshes() {
-        run_headless(|daemon, window, cx, rx| {
+    #[gpui_kit::test]
+    fn daemon_events_sync_roster_and_gate_management_refreshes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        run_headless(cx, |daemon, window, cx, rx| {
             let id = SessionId::new("SES-DAEMON-SYNC").expect("sid");
             let old = summary(&id, "初始标题", 1);
             daemon.summaries = vec![old.clone()];
@@ -599,9 +591,9 @@ mod tests {
     }
 
     /// 宪法 #12 红→绿：SessionRemoved 摘除侧栏行；当前会话被删则退回欢迎态。
-    #[test]
-    fn session_removed_drops_roster_row_and_clears_current() {
-        run_headless(|daemon, window, cx, rx| {
+    #[gpui_kit::test]
+    fn session_removed_drops_roster_row_and_clears_current(cx: &mut gpui_kit::TestAppContext) {
+        run_headless(cx, |daemon, window, cx, rx| {
             let id = SessionId::new("SES-REMOVED").expect("sid");
             let old = summary(&id, "将被删除", 1);
             daemon.summaries = vec![old.clone()];
@@ -629,9 +621,9 @@ mod tests {
     }
 
     /// 宪法 #12 红→绿：命令被拒必须把原消息（文本/图片/附件）原样恢复为草稿并清空 outbox。
-    #[test]
-    fn rejected_command_restores_pending_message_to_composer() {
-        run_headless(|daemon, window, cx, _rx| {
+    #[gpui_kit::test]
+    fn rejected_command_restores_pending_message_to_composer(cx: &mut gpui_kit::TestAppContext) {
+        run_headless(cx, |daemon, window, cx, _rx| {
             let id = SessionId::new("SES-REJECT-RESTORE").expect("sid");
             let store = attach_store(daemon, cx, window, &id, None);
             store.update(cx, |store, _| {
@@ -673,9 +665,9 @@ mod tests {
 
     /// 宪法 #12 红→绿：设置开关写口同帧乐观投影，失败一次即重取权威配置回滚，
     /// 且不会因 LoadFull 自身失败形成重取环；权威 FullDocument 到达覆盖本地投影。
-    #[test]
-    fn config_write_is_optimistic_and_rolls_back_on_error() {
-        run_headless(|daemon, window, cx, rx| {
+    #[gpui_kit::test]
+    fn config_write_is_optimistic_and_rolls_back_on_error(cx: &mut gpui_kit::TestAppContext) {
+        run_headless(cx, |daemon, window, cx, rx| {
             daemon.config = Some(ConfigDto::default());
             assert!(!daemon.config.as_ref().expect("config").sandbox.enabled);
 
@@ -774,11 +766,13 @@ mod tests {
 
     /// 宪法 #12 红→绿：`BridgeMsg::Workspace(Ok(Created|List))` 必须实时更新工作区与会话归属
     /// （覆盖新建、重命名、移动会话与移除工作区后解绑会话）。
-    #[test]
-    fn workspace_responses_update_list_created_and_session_membership() {
+    #[gpui_kit::test]
+    fn workspace_responses_update_list_created_and_session_membership(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         use qaqh_protocol::{WorkspaceId, WorkspaceResponse};
 
-        run_headless(|daemon, window, cx, _rx| {
+        run_headless(cx, |daemon, window, cx, _rx| {
             let sid = SessionId::new("SES-WS-MEMBER").expect("sid");
             let wid1 = WorkspaceId::new("ws_one").expect("wid1");
             let wid2 = WorkspaceId::new("ws_two").expect("wid2");
@@ -877,14 +871,16 @@ mod tests {
     }
 
     /// 宪法 #12 红→绿：Marketplace `Ack`、MCP `Imported` 与 Account `Ack` 回执必须触发权威刷新。
-    #[test]
-    fn marketplace_mcp_and_account_acks_trigger_authoritative_refresh() {
+    #[gpui_kit::test]
+    fn marketplace_mcp_and_account_acks_trigger_authoritative_refresh(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         use qaqh_protocol::{
             AccountRequest, AccountResponse, MarketplaceRequest, MarketplaceResponse,
             McpImportOutcome, McpResponse,
         };
 
-        run_headless(|daemon, window, cx, rx| {
+        run_headless(cx, |daemon, window, cx, rx| {
             daemon.handle(
                 BridgeMsg::Marketplace(Ok(MarketplaceResponse::Ack)),
                 window,
@@ -1040,9 +1036,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn navigate_home_opens_startup_view_even_with_active_session() {
-        run_headless(|daemon, window, cx, _rx| {
+    #[gpui_kit::test]
+    fn navigate_home_opens_startup_view_even_with_active_session(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        run_headless(cx, |daemon, window, cx, _rx| {
             let sid = SessionId::new("SES-HOME-NAV").expect("sid");
             let store = attach_store(daemon, cx, window, &sid, None);
             daemon.current = Some(store);
