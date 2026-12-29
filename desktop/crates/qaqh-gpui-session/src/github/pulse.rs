@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AsyncApp, Context};
-use qaqh_github::types::{
-    JobSummary, PullState, PullSummary, ReviewDecision as SharedReview, RunConclusion, RunStatus,
-    WorkflowRunSummary, validate_git_branch, validate_git_sha,
-};
+use qaqh_github::types::{validate_git_branch, validate_git_sha};
 
 use crate::store::SessionStore;
 
+use super::pulse_map::{
+    clip_log, first_failed_step, is_bad, map_job, map_pull, map_runs, pick_default_job, sort_jobs,
+};
 use super::runner::{RemoteResolveError, resolve_origin_slug, run_on_tokio, shared_client};
 use super::types::{ActionConclusion, ActionRunStatus, run_badge};
 
@@ -20,8 +20,8 @@ const TTL_ACTIVE: Duration = Duration::from_secs(15);
 const TTL_OPEN_PR: Duration = Duration::from_secs(45);
 const TTL_QUIET: Duration = Duration::from_secs(300);
 const TTL_FAULT: Duration = Duration::from_secs(15);
-pub(crate) const LOG_TAIL_LINES: usize = 80;
-const MAX_RUNS: usize = 12;
+pub(crate) const LOG_TAIL_LINES: usize = 160;
+pub(crate) const MAX_RUNS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PulseKey {
@@ -111,7 +111,9 @@ pub struct PulseSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepPulse {
+    pub number: u64,
     pub name: String,
+    pub status: ActionRunStatus,
     pub conclusion: Option<ActionConclusion>,
 }
 
@@ -128,6 +130,22 @@ impl JobPulse {
     pub fn badge(&self) -> &'static str {
         run_badge(self.status, self.conclusion)
     }
+
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            ActionRunStatus::Queued | ActionRunStatus::InProgress
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobLogState {
+    pub job_id: u64,
+    pub text: Option<String>,
+    pub truncated: bool,
+    pub loading: bool,
+    pub fault: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,8 +155,6 @@ pub struct RunDetail {
     pub conclusion: Option<ActionConclusion>,
     pub jobs: Vec<JobPulse>,
     pub failed_step: Option<String>,
-    pub log_tail: Option<String>,
-    pub log_truncated: bool,
 }
 
 #[derive(Default)]
@@ -149,11 +165,16 @@ pub struct PulseState {
     pub fault: Option<PulseFault>,
     pub fetching: bool,
     pub selected: Option<u64>,
+    pub user_selected_run: bool,
+    pub selected_job: Option<u64>,
+    pub steps_collapsed: bool,
     pub detail: Option<RunDetail>,
     pub detail_fault: Option<String>,
     pub detail_loading: bool,
+    pub job_log: Option<JobLogState>,
     generation: u64,
     detail_generation: u64,
+    job_log_generation: u64,
 }
 
 impl PulseState {
@@ -163,9 +184,13 @@ impl PulseState {
         self.fault = None;
         self.fetched_at = None;
         self.selected = None;
+        self.user_selected_run = false;
+        self.selected_job = None;
+        self.steps_collapsed = false;
         self.detail = None;
         self.detail_fault = None;
         self.detail_loading = false;
+        self.job_log = None;
     }
 
     fn note_blocked(&mut self, fault: PulseFault) {
@@ -174,9 +199,12 @@ impl PulseState {
         }
         self.snapshot = None;
         self.selected = None;
+        self.user_selected_run = false;
+        self.selected_job = None;
         self.detail = None;
         self.detail_fault = None;
         self.detail_loading = false;
+        self.job_log = None;
         self.fault = Some(fault);
         self.fetching = false;
     }
@@ -215,14 +243,45 @@ impl PulseState {
                 .as_ref()
                 .is_some_and(|snap| snap.checks.iter().any(|check| check.id == id))
         });
+        let auto_active_id = (!self.user_selected_run)
+            .then(|| {
+                self.snapshot.as_ref().and_then(|snap| {
+                    snap.checks
+                        .iter()
+                        .find(|c| {
+                            matches!(
+                                c.status,
+                                ActionRunStatus::InProgress | ActionRunStatus::Queued
+                            )
+                        })
+                        .map(|c| c.id)
+                })
+            })
+            .flatten();
+
         if !selected_ok {
-            self.selected = self
-                .snapshot
-                .as_ref()
-                .and_then(|snap| snap.checks.first().map(|check| check.id));
+            self.selected = auto_active_id.or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.checks.first().map(|check| check.id))
+            });
+            self.selected_job = None;
             self.detail = None;
             self.detail_fault = None;
             self.detail_loading = false;
+            self.job_log = None;
+            return;
+        }
+        if let Some(active_id) = auto_active_id
+            && self.selected != Some(active_id)
+        {
+            self.selected = Some(active_id);
+            self.selected_job = None;
+            self.steps_collapsed = false;
+            self.detail = None;
+            self.detail_fault = None;
+            self.detail_loading = false;
+            self.job_log = None;
             return;
         }
         let stale = self.detail.as_ref().is_some_and(|detail| {
@@ -236,7 +295,20 @@ impl PulseState {
         if stale {
             self.detail = None;
             self.detail_fault = None;
+            self.job_log = None;
         }
+    }
+
+    fn reconcile_job_selection(&mut self) -> Option<JobPulse> {
+        let jobs = &self.detail.as_ref()?.jobs;
+        if let Some(current) = self.selected_job
+            && let Some(job) = jobs.iter().find(|j| j.id == current)
+        {
+            return Some(job.clone());
+        }
+        let picked = pick_default_job(jobs).cloned();
+        self.selected_job = picked.as_ref().map(|j| j.id);
+        picked
     }
 }
 
@@ -246,15 +318,6 @@ pub(crate) fn git_branch_ok(raw: &str) -> bool {
 
 pub(crate) fn git_sha_ok(raw: &str) -> bool {
     validate_git_sha(raw)
-}
-
-pub(crate) fn clip_log(raw: &str, max_lines: usize) -> (String, bool) {
-    let lines: Vec<&str> = raw.lines().collect();
-    if lines.len() <= max_lines {
-        return (lines.join("\n"), false);
-    }
-    let start = lines.len() - max_lines;
-    (lines[start..].join("\n"), true)
 }
 
 fn needs_log(check: &CheckPulse) -> bool {
@@ -282,6 +345,7 @@ impl SessionStore {
         self.github.pulse.fetching = false;
         self.github.pulse.detail_fault = None;
         self.github.pulse.detail = None;
+        self.github.pulse.job_log = None;
         self.git_state
             .refresh_status(&self.session_id, &self.requests);
         self.check_github_auth(true, cx);
@@ -301,12 +365,52 @@ impl SessionStore {
             return;
         }
         self.github.pulse.selected = Some(run_id);
+        self.github.pulse.user_selected_run = true;
+        self.github.pulse.selected_job = None;
+        self.github.pulse.steps_collapsed = false;
         self.github.pulse.detail = None;
         self.github.pulse.detail_fault = None;
         self.github.pulse.detail_loading = false;
+        self.github.pulse.job_log = None;
         self.github.pulse.detail_generation = self.github.pulse.detail_generation.wrapping_add(1);
+        self.github.pulse.job_log_generation = self.github.pulse.job_log_generation.wrapping_add(1);
         self.start_detail_fetch(cx);
         self.sync_github_live_tail(cx);
+        cx.notify();
+    }
+
+    pub fn select_github_job(&mut self, job_id: u64, cx: &mut Context<Self>) {
+        let Some(job) = self
+            .github
+            .pulse
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.jobs.iter().find(|job| job.id == job_id))
+            .cloned()
+        else {
+            return;
+        };
+        if self.github.pulse.selected_job == Some(job_id) {
+            self.github.pulse.steps_collapsed = !self.github.pulse.steps_collapsed;
+            cx.notify();
+            return;
+        }
+        self.github.pulse.selected_job = Some(job_id);
+        self.github.pulse.steps_collapsed = false;
+        if job.is_active() {
+            self.github.pulse.job_log = None;
+            self.github.pulse.job_log_generation =
+                self.github.pulse.job_log_generation.wrapping_add(1);
+            self.sync_github_live_tail(cx);
+        } else {
+            self.sync_github_live_tail(cx);
+            self.start_job_log_fetch(job_id, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_github_steps(&mut self, cx: &mut Context<Self>) {
+        self.github.pulse.steps_collapsed = !self.github.pulse.steps_collapsed;
         cx.notify();
     }
 
@@ -513,14 +617,92 @@ impl SessionStore {
                             conclusion: check.conclusion,
                             jobs: body.jobs,
                             failed_step: body.failed_step,
-                            log_tail: body.log_tail,
-                            log_truncated: body.log_truncated,
                         });
                         store.github.pulse.detail_fault = None;
+                        let picked = store.github.pulse.reconcile_job_selection();
+                        if let Some(log_job_id) = body.log_job_id
+                            && store.github.pulse.selected_job == Some(log_job_id)
+                        {
+                            store.github.pulse.job_log = Some(JobLogState {
+                                job_id: log_job_id,
+                                text: body.log_tail,
+                                truncated: body.log_truncated,
+                                loading: false,
+                                fault: None,
+                            });
+                        } else if let Some(job) = picked
+                            && !job.is_active()
+                        {
+                            store.start_job_log_fetch(job.id, cx);
+                        }
+                        store.sync_github_live_tail(cx);
                     }
                     Err(fault) => {
                         store.github.pulse.detail = None;
                         store.github.pulse.detail_fault = Some(fault.message());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_job_log_fetch(&mut self, job_id: u64, cx: &mut Context<Self>) {
+        if self
+            .github
+            .pulse
+            .job_log
+            .as_ref()
+            .is_some_and(|log| log.job_id == job_id && (log.loading || log.text.is_some()))
+        {
+            return;
+        }
+        let Some(repo_name) = self
+            .github
+            .pulse
+            .snapshot
+            .as_ref()
+            .map(|snap| snap.repo.name_with_owner.clone())
+        else {
+            return;
+        };
+        self.github.pulse.job_log_generation = self.github.pulse.job_log_generation.wrapping_add(1);
+        let generation = self.github.pulse.job_log_generation;
+        self.github.pulse.job_log = Some(JobLogState {
+            job_id,
+            text: None,
+            truncated: false,
+            loading: true,
+            fault: None,
+        });
+        let weak = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            let result = load_job_log(repo_name, job_id).await;
+            let _ = weak.update(cx, |store, cx| {
+                if store.github.pulse.job_log_generation != generation
+                    || store.github.pulse.selected_job != Some(job_id)
+                {
+                    return;
+                }
+                match result {
+                    Ok((text, truncated)) => {
+                        store.github.pulse.job_log = Some(JobLogState {
+                            job_id,
+                            text: Some(text),
+                            truncated,
+                            loading: false,
+                            fault: None,
+                        });
+                    }
+                    Err(fault) => {
+                        store.github.pulse.job_log = Some(JobLogState {
+                            job_id,
+                            text: None,
+                            truncated: false,
+                            loading: false,
+                            fault: Some(fault),
+                        });
                     }
                 }
                 cx.notify();
@@ -533,6 +715,7 @@ impl SessionStore {
 struct DetailBody {
     jobs: Vec<JobPulse>,
     failed_step: Option<String>,
+    log_job_id: Option<u64>,
     log_tail: Option<String>,
     log_truncated: bool,
 }
@@ -617,25 +800,26 @@ async fn load_detail(
         sort_jobs(&mut jobs);
         let failed_step = first_failed_step(&jobs);
 
-        let (log_tail, log_truncated) = if fetch_log {
+        let (log_job_id, log_tail, log_truncated) = if fetch_log {
             if let Some(failed_job) = jobs.iter().find(|job| is_bad(job.conclusion)) {
                 match api.get_job_logs(&slug, failed_job.id).await {
                     Ok(raw) => {
                         let (clipped, trunc) = clip_log(&raw, LOG_TAIL_LINES);
-                        (Some(clipped), trunc)
+                        (Some(failed_job.id), Some(clipped), trunc)
                     }
-                    Err(_) => (None, false),
+                    Err(_) => (None, None, false),
                 }
             } else {
-                (None, false)
+                (None, None, false)
             }
         } else {
-            (None, false)
+            (None, None, false)
         };
 
         Ok(DetailBody {
             jobs,
             failed_step,
+            log_job_id,
             log_tail,
             log_truncated,
         })
@@ -644,138 +828,18 @@ async fn load_detail(
     .map_err(PulseFault::Failed)?
 }
 
-pub(crate) fn map_pull(pull: PullSummary) -> PullPulse {
-    PullPulse {
-        number: pull.number,
-        title: pull.title,
-        is_draft: pull.state == PullState::Draft,
-        head: pull.head_ref,
-        base: pull.base_ref,
-        url: pull.html_url,
-        review: pull.review.map(|r| match r {
-            SharedReview::Approved => ReviewDecision::Approved,
-            SharedReview::ChangesRequested => ReviewDecision::ChangesRequested,
-            SharedReview::ReviewRequired => ReviewDecision::ReviewRequired,
-            SharedReview::Other(raw) => ReviewDecision::Other(raw),
-        }),
-    }
-}
-
-pub(crate) fn map_runs(runs: Vec<WorkflowRunSummary>) -> Vec<CheckPulse> {
-    let mut checks: Vec<CheckPulse> = runs
-        .into_iter()
-        .take(MAX_RUNS)
-        .map(|r| CheckPulse {
-            id: r.id,
-            name: r.workflow_name,
-            status: map_status(r.status),
-            conclusion: r.conclusion.map(map_conclusion),
-            url: r.html_url,
-            duration_secs: None,
-        })
-        .collect();
-    sort_checks(&mut checks);
-    checks
-}
-
-pub(crate) fn map_job(job: JobSummary) -> JobPulse {
-    JobPulse {
-        id: job.id,
-        name: job.name,
-        status: map_status(job.status),
-        conclusion: job.conclusion.map(map_conclusion),
-        steps: job
-            .steps
-            .into_iter()
-            .map(|s| StepPulse {
-                name: s.name,
-                conclusion: s.conclusion.map(map_conclusion),
-            })
-            .collect(),
-    }
-}
-
-fn map_status(status: RunStatus) -> ActionRunStatus {
-    match status {
-        RunStatus::Queued | RunStatus::Waiting | RunStatus::Pending | RunStatus::Requested => {
-            ActionRunStatus::Queued
-        }
-        RunStatus::InProgress => ActionRunStatus::InProgress,
-        RunStatus::Completed => ActionRunStatus::Completed,
-        RunStatus::Unknown => ActionRunStatus::Other,
-    }
-}
-
-fn map_conclusion(conclusion: RunConclusion) -> ActionConclusion {
-    match conclusion {
-        RunConclusion::Success => ActionConclusion::Success,
-        RunConclusion::Failure | RunConclusion::StartupFailure => ActionConclusion::Failure,
-        RunConclusion::Cancelled => ActionConclusion::Cancelled,
-        RunConclusion::Skipped => ActionConclusion::Skipped,
-        RunConclusion::TimedOut => ActionConclusion::TimedOut,
-        RunConclusion::ActionRequired => ActionConclusion::ActionRequired,
-        RunConclusion::Neutral => ActionConclusion::Neutral,
-        RunConclusion::Stale | RunConclusion::Unknown => ActionConclusion::Other,
-    }
-}
-
-fn sort_checks(checks: &mut [CheckPulse]) {
-    checks.sort_by_key(check_rank);
-}
-
-fn sort_jobs(jobs: &mut [JobPulse]) {
-    jobs.sort_by_key(|job| conclusion_rank(job.conclusion));
-}
-
-fn check_rank(check: &CheckPulse) -> u8 {
-    match (check.status, check.conclusion) {
-        (
-            ActionRunStatus::Completed,
-            Some(
-                ActionConclusion::Failure
-                | ActionConclusion::TimedOut
-                | ActionConclusion::ActionRequired,
-            ),
-        ) => 0,
-        (ActionRunStatus::InProgress, _) => 1,
-        (ActionRunStatus::Queued, _) => 2,
-        (ActionRunStatus::Completed, Some(ActionConclusion::Success)) => 4,
-        _ => 3,
-    }
-}
-
-fn conclusion_rank(conclusion: Option<ActionConclusion>) -> u8 {
-    match conclusion {
-        Some(
-            ActionConclusion::Failure
-            | ActionConclusion::TimedOut
-            | ActionConclusion::ActionRequired,
-        ) => 0,
-        Some(ActionConclusion::Success) => 2,
-        _ => 1,
-    }
-}
-
-pub(crate) fn first_failed_step(jobs: &[JobPulse]) -> Option<String> {
-    for job in jobs {
-        if let Some(step) = job.steps.iter().find(|step| is_bad(step.conclusion)) {
-            return Some(format!("{} · {}", job.name, step.name));
-        }
-    }
-    jobs.iter()
-        .find(|job| is_bad(job.conclusion))
-        .map(|job| job.name.clone())
-}
-
-fn is_bad(conclusion: Option<ActionConclusion>) -> bool {
-    matches!(
-        conclusion,
-        Some(
-            ActionConclusion::Failure
-                | ActionConclusion::TimedOut
-                | ActionConclusion::ActionRequired
-        )
-    )
+async fn load_job_log(repo_name: String, job_id: u64) -> Result<(String, bool), String> {
+    let slug = qaqh_github::types::RepoSlug::parse(&repo_name).map_err(|err| err.to_string())?;
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client().map_err(|err| err.to_string())?;
+        let raw = api
+            .get_job_logs(&slug, job_id)
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(clip_log(&raw, LOG_TAIL_LINES))
+    })
+    .await?
 }
 
 #[cfg(test)]

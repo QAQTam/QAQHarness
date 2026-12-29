@@ -1,4 +1,4 @@
-//! 当前工作树的 GitHub 单页：内置 OAuth App Device Flow 登录、PR 与 SHA 检查、重跑/取消操作与运行中 CI 实时 `backscroll` 流。
+//! 当前工作树的 GitHub 单页：内置 OAuth App Device Flow 登录、窄栏 Runs 列表、可点选 Job、自动展开 Steps 与运行中 CI 实时 `backscroll` 流。
 
 use std::time::Instant;
 
@@ -14,13 +14,18 @@ use qaqh_gpui_kit::theme::Palette;
 
 use crate::store::SessionStore;
 
-use super::card::action_visual;
+use super::card::{action_visual, spin_icon, status_icon};
 use super::live_tail::LiveTailState;
 use super::parser::format_duration;
-use super::pulse::{CheckPulse, JobPulse, PulseSnapshot, ReviewDecision, RunDetail};
+use super::pulse::{
+    CheckPulse, JobLogState, JobPulse, PulseSnapshot, ReviewDecision, RunDetail, StepPulse,
+};
+use super::pulse_map::{map_conclusion, map_status};
 use super::runner::GhAuthStatus;
 use super::tracker::DeviceLoginState;
 use super::types::{ActionConclusion, ActionRunStatus};
+
+const RUNS_SIDEBAR_WIDTH: f32 = 196.0;
 
 pub fn render(
     store: &mut SessionStore,
@@ -83,9 +88,12 @@ pub fn render(
     let refreshing = store.github.pulse.fetching;
     let fault = store.github.pulse.fault.clone();
     let selected = store.github.pulse.selected;
+    let selected_job = store.github.pulse.selected_job;
+    let steps_collapsed = store.github.pulse.steps_collapsed;
     let detail = store.github.pulse.detail.clone();
     let detail_loading = store.github.pulse.detail_loading;
     let detail_fault = store.github.pulse.detail_fault.clone();
+    let job_log = store.github.pulse.job_log.clone();
     let action_busy = store.github.action_busy;
     let action_notice = store.github.action_notice.clone();
     let auth_meta = match store.github.auth_status.as_ref() {
@@ -126,15 +134,19 @@ pub fn render(
         );
     }
 
-    let split = card_width >= 480.0;
+    let split = card_width >= 440.0;
     let list = check_list(&snapshot, selected, split, t, cx);
     let detail_pane = detail_pane(
         &snapshot,
         selected,
+        selected_job,
+        steps_collapsed,
         detail.as_ref(),
         detail_loading,
         detail_fault.as_deref(),
+        job_log.as_ref(),
         &store.github.live_tail,
+        auth_meta.1,
         action_busy,
         wrap,
         split,
@@ -284,10 +296,9 @@ fn check_list(
 ) -> AnyElement {
     let mut list = div()
         .id("gh-pulse-checks")
-        .when(split, |el| el.flex_1())
-        .when(!split, |el| el.max_h(px(220.)).flex_shrink_0())
+        .when(split, |el| el.w(px(RUNS_SIDEBAR_WIDTH)).flex_shrink_0())
+        .when(!split, |el| el.max_h(px(140.)).flex_shrink_0())
         .min_h_0()
-        .min_w_0()
         .p_1()
         .flex()
         .flex_col()
@@ -313,25 +324,31 @@ fn check_row(
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
-    let (icon, color, _) = action_visual(check.status, check.conclusion, t);
+    let (_, color, _) = action_visual(check.status, check.conclusion, t);
     let run_id = check.id;
     let url = check.url.clone();
     let duration = check.duration_secs.map(format_duration);
     div()
         .id(SharedString::from(format!("gh-pulse-check-{run_id}")))
         .h(px(26.))
-        .px_2()
+        .px_1p5()
         .rounded(px(RADIUS_CHIP))
         .flex()
         .items_center()
-        .gap_1p5()
+        .gap_1()
         .cursor_pointer()
         .when(active, |row| row.bg(t.accent_soft))
         .when(!active, |row| row.hover(|style| style.bg(t.hover)))
         .on_click(cx.listener(move |store, _, _, cx| {
             store.select_github_check(run_id, cx);
         }))
-        .child(Icon::new(icon).with_size(Size::XSmall).text_color(color))
+        .child(status_icon(
+            SharedString::from(format!("gh-check-spin-{run_id}")),
+            check.status,
+            check.conclusion,
+            true,
+            t,
+        ))
         .child(
             div()
                 .flex_1()
@@ -367,10 +384,14 @@ fn check_row(
 fn detail_pane(
     snapshot: &PulseSnapshot,
     selected: Option<u64>,
+    selected_job: Option<u64>,
+    steps_collapsed: bool,
     detail: Option<&RunDetail>,
     loading: bool,
     fault: Option<&str>,
+    job_log: Option<&JobLogState>,
     live_tail: &LiveTailState,
+    has_web_session: bool,
     action_busy: bool,
     wrap: bool,
     split: bool,
@@ -411,112 +432,88 @@ fn detail_pane(
                 | ActionConclusion::ActionRequired
         )
     );
+    let live_active_for_run = live_tail.run_id == Some(id) && live_tail.active;
 
-    pane = pane.child(
-        div()
-            .h(px(28.))
-            .px_2()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .border_b_1()
-            .border_color(t.border_subtle)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text)
-                    .child(SharedString::from(check.name.clone())),
-            )
-            .when(can_rerun, |row| {
-                row.child(icon_button(
-                    "gh-pulse-rerun-failed",
-                    IconName::RotateCcw,
-                    "重跑失败的任务",
-                    if action_busy { t.accent } else { t.dim },
-                    t,
-                    cx.listener(|store, _, _, cx| {
-                        store.rerun_selected_github_run(cx);
-                    }),
-                ))
-            })
-            .when(is_running, |row| {
-                row.child(icon_button(
-                    "gh-pulse-cancel-run",
-                    IconName::CircleStop,
-                    "取消正在运行的 workflow",
-                    if action_busy { t.warn } else { t.bad },
-                    t,
-                    cx.listener(|store, _, _, cx| {
-                        store.cancel_selected_github_run(cx);
-                    }),
-                ))
-            })
-            .child(icon_button(
-                "gh-pulse-open-run",
-                IconName::ExternalLink,
-                "在浏览器中打开",
-                t.dim,
-                t,
-                move |_, _, cx| cx.open_url(&url),
-            )),
-    );
+    pane = pane.child(run_header(
+        check,
+        live_active_for_run,
+        live_tail.alive_connected,
+        live_tail.last_alive_note.as_deref(),
+        has_web_session,
+        is_running,
+        can_rerun,
+        action_busy,
+        url,
+        t,
+        cx,
+    ));
 
     if loading && detail.is_none() {
-        return pane.child(message("正在读取 job…", t));
-    }
-    if let Some(fault) = fault
+        pane = pane.child(loading_row("gh-detail-load", "正在读取 job…", t));
+    } else if let Some(fault) = fault
         && detail.is_none()
     {
         return pane.child(message(fault, t));
     }
+
+    let current_job = detail.and_then(|d| {
+        selected_job
+            .and_then(|jid| d.jobs.iter().find(|j| j.id == jid))
+            .or_else(|| d.jobs.first())
+    });
+
     if let Some(detail) = detail {
         if let Some(step) = &detail.failed_step {
             pane = pane.child(
                 div()
                     .px_2()
-                    .py_1()
+                    .py_0p5()
                     .text_xs()
                     .text_color(t.bad)
                     .child(SharedString::from(step.clone())),
             );
         }
         let mut jobs = div()
+            .id("gh-pulse-jobs")
+            .max_h(px(156.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_0p5()
             .px_1()
-            .py_1();
+            .py_1()
+            .border_b_1()
+            .border_color(t.border_subtle)
+            .overflow_y_scrollbar();
         if detail.jobs.is_empty() {
             jobs = jobs.child(message("没有 job", t));
         }
-        for (index, job) in detail.jobs.iter().enumerate() {
-            jobs = jobs.child(job_row(index, job, t));
+        for job in &detail.jobs {
+            let is_sel = current_job.is_some_and(|sel| sel.id == job.id);
+            jobs = jobs.child(job_row(job, is_sel, t, cx));
         }
         pane = pane.child(jobs);
-
-        if let Some(log) = detail.log_tail.clone() {
-            let title = if detail.log_truncated {
-                "失败日志 · 已截断"
-            } else {
-                "失败日志"
-            };
-            pane = append_log_block(pane, "gh-pulse-log", title, log, wrap, t);
-            return pane;
-        }
     }
 
-    if live_tail.run_id == Some(id) && (live_tail.active || !live_tail.lines.is_empty()) {
-        let label = match &live_tail.step_label {
-            Some(step) => format!("实时日志 · {step}"),
-            None => "实时日志 · 等待进度行…".into(),
-        };
-        if let Some(degraded) = &live_tail.degraded {
+    let live_matches_job = live_tail.run_id == Some(id)
+        && (live_tail.job_id == current_job.map(|j| j.id) || live_tail.job_id.is_none());
+    let steps = resolve_steps(live_tail, live_matches_job, current_job);
+    if !steps.is_empty() {
+        pane = pane.child(steps_panel(&steps, steps_collapsed, t, cx));
+    }
+
+    let job_is_active = current_job.map_or(is_running, JobPulse::is_active);
+    if job_is_active {
+        if !has_web_session {
+            pane = pane.child(message(
+                "当前仅 OAuth REST 模式；运行 `qaqh github import-web <storage-state.json>` 后可实时查看运行中 CI 日志流。",
+                t,
+            ));
+            return pane;
+        }
+        if let Some(degraded) = &live_tail.degraded
+            && live_matches_job
+        {
             pane = pane.child(
                 div()
                     .px_2()
@@ -526,32 +523,352 @@ fn detail_pane(
                     .child(SharedString::from(format!("实时降级：{degraded}"))),
             );
         }
-        pane = append_log_block(
+        let label = if live_matches_job {
+            match &live_tail.step_label {
+                Some(step) => format!("实时日志 · {step} ({} 行)", live_tail.lines.len()),
+                None => "实时日志 · 正在连接实时流…".into(),
+            }
+        } else {
+            "实时日志 · 切换任务中…".into()
+        };
+        let body = if live_matches_job {
+            live_tail.joined_text()
+        } else {
+            String::new()
+        };
+        return append_log_block(
             pane,
             "gh-pulse-live-log",
             &label,
-            live_tail.joined_text(),
+            body,
+            live_matches_job && live_tail.active,
             wrap,
             t,
         );
     }
 
+    if let Some(job) = current_job {
+        if let Some(log) = job_log.filter(|l| l.job_id == job.id) {
+            if log.loading {
+                return pane.child(loading_row("gh-job-log-load", "正在拉取 Job 日志…", t));
+            }
+            if let Some(err) = &log.fault {
+                return pane.child(message(&format!("拉取日志失败：{err}"), t));
+            }
+            if let Some(text) = &log.text {
+                let title = if log.truncated {
+                    format!("Job 日志 · {} · 已截断", job.name)
+                } else {
+                    format!("Job 日志 · {}", job.name)
+                };
+                return append_log_block(pane, "gh-pulse-log", &title, text.clone(), false, wrap, t);
+            }
+        }
+        pane = pane.child(message("点击左侧或上方 Job 可查看日志", t));
+    }
+
     pane
 }
 
-fn append_log_block(pane: Div, id: &'static str, title: &str, log: String, wrap: bool, t: &Palette) -> Div {
+#[allow(clippy::too_many_arguments)]
+fn run_header(
+    check: &CheckPulse,
+    live_active: bool,
+    alive_connected: bool,
+    last_alive_note: Option<&str>,
+    has_web_session: bool,
+    is_running: bool,
+    can_rerun: bool,
+    action_busy: bool,
+    url: String,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> Div {
+    let live_badge = if live_active {
+        let tip = match (alive_connected, last_alive_note) {
+            (true, Some(note)) => format!("alive.github.com 实时推送中\n最近事件：{note}"),
+            (true, None) => "alive.github.com 实时推送已连接".into(),
+            (false, _) => "Web backscroll 实时轮询中".into(),
+        };
+        Some(
+            div()
+                .id("gh-live-badge")
+                .flex_shrink_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded_full()
+                .bg(soft(t.ok, 0.14))
+                .flex()
+                .items_center()
+                .gap_1()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(SharedString::from(tip.clone())).build(window, cx)
+                })
+                .child(spin_icon(SharedString::from("gh-live-spin"), t.ok, true))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.ok)
+                        .child("LIVE"),
+                )
+                .into_any_element(),
+        )
+    } else if is_running && !has_web_session {
+        Some(
+            div()
+                .id("gh-rest-badge")
+                .flex_shrink_0()
+                .px_1p5()
+                .rounded_full()
+                .bg(soft(t.dim, 0.14))
+                .text_xs()
+                .text_color(t.dim)
+                .tooltip(|window, cx| {
+                    Tooltip::new("仅 REST 状态模式；导入 Web 会话可启用实时流").build(window, cx)
+                })
+                .child("REST")
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+
+    div()
+        .h(px(28.))
+        .px_2()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .border_b_1()
+        .border_color(t.border_subtle)
+        .child(status_icon(
+            SharedString::from(format!("gh-run-hdr-spin-{}", check.id)),
+            check.status,
+            check.conclusion,
+            true,
+            t,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text)
+                .child(SharedString::from(check.name.clone())),
+        )
+        .children(live_badge)
+        .when(can_rerun, |row| {
+            row.child(icon_button(
+                "gh-pulse-rerun-failed",
+                IconName::RotateCcw,
+                "重跑失败的任务",
+                if action_busy { t.accent } else { t.dim },
+                t,
+                cx.listener(|store, _, _, cx| {
+                    store.rerun_selected_github_run(cx);
+                }),
+            ))
+        })
+        .when(is_running, |row| {
+            row.child(icon_button(
+                "gh-pulse-cancel-run",
+                IconName::CircleStop,
+                "取消正在运行的 workflow",
+                if action_busy { t.warn } else { t.bad },
+                t,
+                cx.listener(|store, _, _, cx| {
+                    store.cancel_selected_github_run(cx);
+                }),
+            ))
+        })
+        .child(icon_button(
+            "gh-pulse-open-run",
+            IconName::ExternalLink,
+            "在浏览器中打开",
+            t.dim,
+            t,
+            move |_, _, cx| cx.open_url(&url),
+        ))
+}
+
+fn resolve_steps(
+    live_tail: &LiveTailState,
+    live_matches_job: bool,
+    current_job: Option<&JobPulse>,
+) -> Vec<StepPulse> {
+    if live_matches_job && !live_tail.steps.is_empty() {
+        return live_tail
+            .steps
+            .iter()
+            .map(|s| StepPulse {
+                number: s.number,
+                name: s.name.clone(),
+                status: map_status(s.status),
+                conclusion: s.conclusion.map(map_conclusion),
+            })
+            .collect();
+    }
+    current_job
+        .map(|job| job.steps.clone())
+        .unwrap_or_default()
+}
+
+fn steps_panel(
+    steps: &[StepPulse],
+    collapsed: bool,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> Div {
+    let total = steps.len();
+    let completed = steps
+        .iter()
+        .filter(|s| s.status == ActionRunStatus::Completed)
+        .count();
+    let active_step = steps
+        .iter()
+        .find(|s| s.status == ActionRunStatus::InProgress);
+    let summary = match active_step {
+        Some(step) => format!("Steps {completed}/{total} · #{} {}", step.number, step.name),
+        None => format!("Steps {completed}/{total}"),
+    };
+    let chevron = if collapsed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    };
+
+    let mut box_div = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .border_b_1()
+        .border_color(t.border_subtle)
+        .child(
+            div()
+                .id("gh-steps-toggle")
+                .h(px(24.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .hover(|style| style.bg(t.hover))
+                .on_click(cx.listener(|store, _, _, cx| {
+                    store.toggle_github_steps(cx);
+                }))
+                .child(Icon::new(chevron).with_size(Size::XSmall).text_color(t.dim))
+                .when_some(active_step, |row, step| {
+                    row.child(spin_icon(
+                        SharedString::from(format!("gh-steps-hdr-spin-{}", step.number)),
+                        t.warn,
+                        true,
+                    ))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(t.dim)
+                        .child(SharedString::from(summary)),
+                ),
+        );
+
+    if !collapsed {
+        let mut list = div()
+            .id("gh-steps-list")
+            .max_h(px(136.))
+            .px_2()
+            .pb_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .overflow_y_scrollbar();
+        for step in steps {
+            let is_active = step.status == ActionRunStatus::InProgress;
+            list = list.child(
+                div()
+                    .h(px(20.))
+                    .px_1()
+                    .rounded(px(RADIUS_CHIP))
+                    .when(is_active, |row| row.bg(soft(t.warn, 0.10)))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(status_icon(
+                        SharedString::from(format!("gh-step-spin-{}", step.number)),
+                        step.status,
+                        step.conclusion,
+                        true,
+                        t,
+                    ))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                            .text_xs()
+                            .text_color(t.faint)
+                            .child(SharedString::from(format!("#{}", step.number))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(if is_active { t.text } else { t.dim })
+                            .child(SharedString::from(step.name.clone())),
+                    ),
+            );
+        }
+        box_div = box_div.child(list);
+    }
+
+    box_div
+}
+
+fn append_log_block(
+    pane: Div,
+    id: &'static str,
+    title: &str,
+    log: String,
+    spinning: bool,
+    wrap: bool,
+    t: &Palette,
+) -> Div {
     let copy = log.clone();
     pane.child(
         div()
+            .h(px(24.))
             .px_2()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
+            .gap_1p5()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(t.dim)
-                    .child(SharedString::from(title.to_owned())),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(spinning, |row| {
+                        row.child(spin_icon(SharedString::from(format!("{id}-spin")), t.ok, true))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(t.dim)
+                            .child(SharedString::from(title.to_owned())),
+                    ),
             )
             .child(icon_button(
                 SharedString::from(format!("{id}-copy")),
@@ -584,27 +901,78 @@ fn append_log_block(pane: Div, id: &'static str, title: &str, log: String, wrap:
     )
 }
 
-fn job_row(index: usize, job: &JobPulse, t: &Palette) -> AnyElement {
-    let (icon, color, _) = action_visual(job.status, job.conclusion, t);
+fn job_row(
+    job: &JobPulse,
+    selected: bool,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> AnyElement {
+    let (_, color, _) = action_visual(job.status, job.conclusion, t);
+    let job_id = job.id;
+    let active_step = job
+        .steps
+        .iter()
+        .find(|s| s.status == ActionRunStatus::InProgress)
+        .map(|s| s.name.clone());
+
     div()
-        .id(SharedString::from(format!("gh-pulse-job-{index}")))
+        .id(SharedString::from(format!("gh-pulse-job-{job_id}")))
         .h(px(26.))
         .px_2()
+        .rounded(px(RADIUS_CHIP))
         .flex()
         .items_center()
         .gap_1p5()
-        .child(Icon::new(icon).with_size(Size::XSmall).text_color(color))
+        .cursor_pointer()
+        .when(selected, |row| row.bg(t.accent_soft))
+        .when(!selected, |row| row.hover(|style| style.bg(t.hover)))
+        .on_click(cx.listener(move |store, _, _, cx| {
+            store.select_github_job(job_id, cx);
+        }))
+        .child(status_icon(
+            SharedString::from(format!("gh-job-spin-{job_id}")),
+            job.status,
+            job.conclusion,
+            true,
+            t,
+        ))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_xs()
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(t.text)
                 .child(SharedString::from(job.name.clone())),
         )
+        .when_some(active_step, |row, step| {
+            row.child(
+                div()
+                    .max_w(px(160.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child(SharedString::from(step)),
+            )
+        })
         .child(meta_chip(job.badge().to_owned(), color))
         .into_any_element()
+}
+
+fn loading_row(id: &'static str, text: &'static str, t: &Palette) -> Div {
+    div()
+        .px_3()
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(spin_icon(SharedString::from(id), t.dim, true))
+        .child(div().text_xs().text_color(t.dim).child(text))
 }
 
 fn branch_label(snapshot: &PulseSnapshot) -> String {
@@ -700,11 +1068,7 @@ fn render_auth_notice(
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .child(
-                            Icon::new(IconName::KeyRound)
-                                .with_size(Size::XSmall)
-                                .text_color(t.accent),
-                        )
+                        .child(spin_icon(SharedString::from("gh-dev-spin"), t.accent, true))
                         .child(
                             div()
                                 .min_w_0()

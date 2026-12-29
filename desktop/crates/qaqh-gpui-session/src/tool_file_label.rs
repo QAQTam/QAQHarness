@@ -1,7 +1,6 @@
 //! 文件类工具调用的折叠标题投影：权威 `ToolArtifactView` 路径优先，
 //! 未完成态用 `args` JSON / 流式目标路径兜底，仅展示文件名。
 
-use std::path::Path;
 use std::sync::Arc;
 
 use qaqh_protocol::{ToolCallStatus, ToolCallView, ToolCatalog, ToolCatalogEntry};
@@ -64,9 +63,9 @@ pub(crate) fn basename(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let name = Path::new(trimmed)
-        .file_name()
-        .and_then(|name| name.to_str())?
+    let name = trimmed
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.is_empty())?
         .trim();
     if name.is_empty() {
         return None;

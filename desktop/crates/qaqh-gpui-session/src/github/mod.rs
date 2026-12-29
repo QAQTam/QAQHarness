@@ -7,6 +7,7 @@ pub mod live_tail;
 pub mod page;
 pub mod parser;
 pub mod pulse;
+mod pulse_map;
 pub mod runner;
 pub mod tracker;
 pub mod types;

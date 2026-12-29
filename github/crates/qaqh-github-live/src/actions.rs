@@ -261,6 +261,7 @@ pub async fn get_backscroll(
     }
     #[derive(Deserialize)]
     struct BackscrollEnvelope {
+        #[serde(default)]
         lines: Vec<BackscrollLine>,
     }
     let path = format!("{steps_endpoint}/{step_id}/backscroll");
@@ -448,5 +449,46 @@ mod tests {
             !*saw_cookie.lock().expect("lock"),
             "github.com cookie must NEVER be sent to Azure Blob SAS URL"
         );
+    }
+
+    #[tokio::test]
+    async fn backscroll_accepts_empty_object_when_step_just_started() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = "{}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let session = WebSession::from_cookies(
+            vec![WebCookie {
+                name: "user_session".into(),
+                value: "cookie_ok".into(),
+                domain: "github.com".into(),
+                http_only: true,
+                expires_unix: None,
+            }],
+            None,
+            1_700_000_000,
+        )
+        .expect("session");
+        let client = WebHttpClient::with_base_url(session, format!("http://{addr}")).expect("cli");
+        let lines = get_backscroll(
+            &client,
+            "/QAQTam/QAQHarness/actions/runs/1/jobs/2/steps",
+            "step-uuid-1",
+        )
+        .await
+        .expect("empty backscroll");
+        assert!(lines.is_empty());
     }
 }

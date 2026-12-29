@@ -150,6 +150,8 @@ impl SessionStore {
                             Some(GhAuthStatus::Unauthenticated("已退出 GitHub 登录".into()));
                         store.github.pulse.snapshot = None;
                         store.github.pulse.detail = None;
+                        store.github.pulse.selected_job = None;
+                        store.github.pulse.job_log = None;
                         store.github.action_notice = None;
                     }
                     Err(err) => {

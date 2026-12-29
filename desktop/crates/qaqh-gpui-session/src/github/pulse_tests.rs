@@ -3,10 +3,10 @@ use qaqh_github::types::{
     StepSummary, WorkflowRunSummary,
 };
 
-use super::{
-    ReviewDecision, clip_log, first_failed_step, git_branch_ok, git_sha_ok, map_job, map_pull,
-    map_runs,
+use super::super::pulse_map::{
+    clip_log, first_failed_step, map_job, map_pull, map_runs, pick_default_job,
 };
+use super::{ReviewDecision, git_branch_ok, git_sha_ok};
 
 #[test]
 fn maps_pr_and_sorts_failed_checks_before_running_and_success() {
@@ -119,4 +119,37 @@ fn validates_branch_sha_and_clips_log_tail() {
         first_failed_step(&jobs).as_deref(),
         Some("test · cargo test")
     );
+}
+
+#[test]
+fn picks_running_job_before_failed_and_success_for_auto_expand() {
+    let jobs = vec![
+        map_job(JobSummary {
+            id: 10,
+            name: "build-ok".into(),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Success),
+            html_url: None,
+            steps: Vec::new(),
+        }),
+        map_job(JobSummary {
+            id: 11,
+            name: "ci-fail".into(),
+            status: RunStatus::Completed,
+            conclusion: Some(RunConclusion::Failure),
+            html_url: None,
+            steps: Vec::new(),
+        }),
+        map_job(JobSummary {
+            id: 12,
+            name: "release-win".into(),
+            status: RunStatus::InProgress,
+            conclusion: None,
+            html_url: None,
+            steps: Vec::new(),
+        }),
+    ];
+    assert_eq!(pick_default_job(&jobs).map(|j| j.id), Some(12));
+    assert_eq!(pick_default_job(&jobs[..2]).map(|j| j.id), Some(11));
+    assert_eq!(pick_default_job(&jobs[..1]).map(|j| j.id), Some(10));
 }

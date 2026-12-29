@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
 use qaqh_github::live::TailConfig;
-use qaqh_github::types::{LiveEvent, RepoSlug};
+use qaqh_github::types::{LiveEvent, RepoSlug, StepSummary};
 
 use crate::store::SessionStore;
 
@@ -17,8 +17,12 @@ const MAX_LIVE_LOG_LINES: usize = 400;
 #[derive(Default)]
 pub struct LiveTailState {
     pub run_id: Option<u64>,
+    pub job_id: Option<u64>,
+    pub steps: Vec<StepSummary>,
     pub step_label: Option<String>,
     pub lines: VecDeque<String>,
+    pub alive_connected: bool,
+    pub last_alive_note: Option<String>,
     pub degraded: Option<String>,
     pub done: bool,
     pub active: bool,
@@ -40,8 +44,12 @@ impl LiveTailState {
     pub fn reset(&mut self) {
         self.stop();
         self.run_id = None;
+        self.job_id = None;
+        self.steps.clear();
         self.step_label = None;
         self.lines.clear();
+        self.alive_connected = false;
+        self.last_alive_note = None;
         self.degraded = None;
         self.done = false;
     }
@@ -67,7 +75,7 @@ impl Drop for LiveTailState {
 }
 
 impl SessionStore {
-    /// Synchronizes the live `backscroll` tailer with the currently selected active check when web session exists.
+    /// Synchronizes the live `backscroll` + `alive` tailer with the currently selected active job.
     pub(crate) fn sync_github_live_tail(&mut self, cx: &mut Context<Self>) {
         if !self.github.drawer_open {
             self.github.live_tail.stop();
@@ -86,29 +94,60 @@ impl SessionStore {
         let target = self.github.pulse.selected.and_then(|run_id| {
             let snap = self.github.pulse.snapshot.as_ref()?;
             let check = snap.checks.iter().find(|c| c.id == run_id)?;
-            if !matches!(
+            let slug = RepoSlug::parse(&snap.repo.name_with_owner).ok()?;
+
+            if let Some(detail) = self
+                .github
+                .pulse
+                .detail
+                .as_ref()
+                .filter(|d| d.run_id == run_id)
+            {
+                let selected_job = self
+                    .github
+                    .pulse
+                    .selected_job
+                    .and_then(|jid| detail.jobs.iter().find(|j| j.id == jid));
+                match selected_job {
+                    Some(job) if job.is_active() => return Some((slug, run_id, Some(job.id))),
+                    Some(_) => return None,
+                    None => {
+                        return detail
+                            .jobs
+                            .iter()
+                            .find(|j| j.is_active())
+                            .map(|j| (slug, run_id, Some(j.id)));
+                    }
+                }
+            }
+
+            if matches!(
                 check.status,
                 ActionRunStatus::Queued | ActionRunStatus::InProgress
             ) {
-                return None;
+                Some((slug, run_id, None))
+            } else {
+                None
             }
-            let slug = RepoSlug::parse(&snap.repo.name_with_owner).ok()?;
-            Some((slug, run_id))
         });
 
-        let Some((slug, run_id)) = target else {
+        let Some((slug, run_id, job_id)) = target else {
             if self.github.live_tail.active {
                 self.github.live_tail.stop();
             }
             return;
         };
 
-        if self.github.live_tail.active && self.github.live_tail.run_id == Some(run_id) {
+        if self.github.live_tail.active
+            && self.github.live_tail.run_id == Some(run_id)
+            && self.github.live_tail.job_id == job_id
+        {
             return;
         }
 
         self.github.live_tail.reset();
         self.github.live_tail.run_id = Some(run_id);
+        self.github.live_tail.job_id = job_id;
         self.github.live_tail.active = true;
         self.github.live_tail.generation = self.github.live_tail.generation.wrapping_add(1);
         let generation = self.github.live_tail.generation;
@@ -126,7 +165,7 @@ impl SessionStore {
                 }
             });
             if let Err(err) = client
-                .tail_job_live(&slug, run_id, None, TailConfig::default(), tx)
+                .tail_job_live(&slug, run_id, job_id, TailConfig::default(), tx)
                 .await
             {
                 let _ = ui_tx.unbounded_send(LiveEvent::Degraded(
@@ -149,6 +188,13 @@ impl SessionStore {
                             return false;
                         }
                         match ev {
+                            LiveEvent::StepsUpdated(steps) => {
+                                if let Some(active) = steps.iter().find(|s| s.status.is_active()) {
+                                    store.github.live_tail.step_label =
+                                        Some(format!("#{} {}", active.number, active.name));
+                                }
+                                store.github.live_tail.steps = steps;
+                            }
                             LiveEvent::BackscrollLines {
                                 step_number,
                                 step_name,
@@ -160,6 +206,13 @@ impl SessionStore {
                                     store.github.live_tail.push_line(item.line);
                                 }
                             }
+                            LiveEvent::AliveMessage {
+                                channel, reason, ..
+                            } => {
+                                store.github.live_tail.alive_connected = true;
+                                store.github.live_tail.last_alive_note =
+                                    Some(reason.unwrap_or(channel));
+                            }
                             LiveEvent::Degraded(notice) => {
                                 store.github.live_tail.degraded = Some(notice.reason);
                             }
@@ -168,7 +221,6 @@ impl SessionStore {
                                 store.github.live_tail.active = false;
                                 store.refresh_github_pulse(cx);
                             }
-                            LiveEvent::StepsUpdated(_) | LiveEvent::AliveMessage { .. } => {}
                         }
                         cx.notify();
                         true

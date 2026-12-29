@@ -192,7 +192,7 @@ pub fn render_github_pill(
     InlineElement::new(hover_card).with_baseline(baseline)
 }
 
-fn spin_icon(id: SharedString, color: Hsla, animate: bool) -> AnyElement {
+pub(super) fn spin_icon(id: SharedString, color: Hsla, animate: bool) -> AnyElement {
     let icon = Icon::new(IconName::LoaderCircle)
         .with_size(Size::XSmall)
         .text_color(color);
@@ -205,6 +205,24 @@ fn spin_icon(id: SharedString, color: Hsla, animate: bool) -> AnyElement {
         .into_any_element()
     } else {
         icon.into_any_element()
+    }
+}
+
+pub(super) fn status_icon(
+    id: SharedString,
+    status: ActionRunStatus,
+    conclusion: Option<ActionConclusion>,
+    animate: bool,
+    t: &Palette,
+) -> AnyElement {
+    let (icon, color, spin) = action_visual(status, conclusion, t);
+    if spin {
+        spin_icon(id, color, animate)
+    } else {
+        Icon::new(icon)
+            .with_size(Size::XSmall)
+            .text_color(color)
+            .into_any_element()
     }
 }
 

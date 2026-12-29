@@ -381,6 +381,86 @@ jobs:
           pattern: release-assets-*
           merge-multiple: true
           path: dist
+      - name: Normalize v27-Canary asset names to qaqharness-canary-*
+        if: github.ref == 'refs/heads/main'
+        run: |
+          python3 - <<'PY'
+          import hashlib, re
+          from pathlib import Path
+
+          dist = Path("dist")
+          rules = [
+              (re.compile(r"^qaqh-gpui_[^/]+_x64-setup\.exe$"), "qaqharness-canary-windows-x64-setup.exe"),
+              (re.compile(r"^qaqharness-[^/]+-linux-x86_64\.tar\.gz$"), "qaqharness-canary-linux-x86_64.tar.gz"),
+              (re.compile(r"^qaqharness-[^/]+-macos-arm64\.tar\.gz$"), "qaqharness-canary-macos-arm64.tar.gz"),
+          ]
+          keep_verbatim = {"qaqh-codesign-public.cer", "qaqh-codesign-public.cer.sha256"}
+
+          for path in sorted(dist.iterdir()):
+              if not path.is_file() or path.name.endswith(".sha256") or path.name in keep_verbatim:
+                  continue
+              target_name = None
+              for pat, dest in rules:
+                  if pat.match(path.name):
+                      target_name = dest
+                      break
+              if target_name is None:
+                  raise SystemExit(f"FAIL: unmapped Canary asset filename: {path.name}")
+              old_sha = dist / f"{path.name}.sha256"
+              if old_sha.exists():
+                  old_sha.unlink()
+              target = dist / target_name
+              if target != path:
+                  if target.exists():
+                      target.unlink()
+                  path.rename(target)
+              digest = hashlib.sha256(target.read_bytes()).hexdigest()
+              (dist / f"{target_name}.sha256").write_text(f"{digest}  {target_name}\n", encoding="utf-8")
+              print(f"Canary asset ready: {target_name} ({digest[:12]}...)")
+
+          for stale_sha in sorted(dist.glob("*.sha256")):
+              base = dist / stale_sha.name[:-len(".sha256")]
+              if not base.exists():
+                  stale_sha.unlink()
+          PY
+      - name: Purge old v27-Canary release assets before publishing
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "qaqh-release-workflow",
+          }
+
+          def req(method: str, url: str):
+              r = urllib.request.Request(url, method=method, headers=headers)
+              return urllib.request.urlopen(r, timeout=30)
+
+          try:
+              with req("GET", f"https://api.github.com/repos/{repo}/releases/tags/v27-Canary") as resp:
+                  release = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as err:
+              if err.code == 404:
+                  print("v27-Canary release does not exist yet; nothing to purge.")
+                  raise SystemExit(0)
+              raise
+
+          assets = release.get("assets", [])
+          print(f"Purging {len(assets)} existing asset(s) from v27-Canary...")
+          for asset in assets:
+              aid = asset["id"]
+              name = asset["name"]
+              with req("DELETE", f"https://api.github.com/repos/{repo}/releases/assets/{aid}"):
+                  print(f"  deleted {name} (id={aid})")
+          PY
       - name: Generate release notes
         env:
           RELEASE_TAG: ${{ github.ref == 'refs/heads/main' && 'v27-Canary' || github.ref_name }}
