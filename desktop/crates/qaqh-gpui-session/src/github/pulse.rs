@@ -1,16 +1,18 @@
-//! 当前工作树在 GitHub 上的只读脉搏：仓库、这条分支的一个 PR、这条 SHA 的检查。
-//! 不扫聊天记录，不写远端。`gh` 在工作区目录里解析 origin。
+//! 当前工作树在 GitHub 上的脉搏：仓库、当前分支 PR、HEAD SHA 的检查与日志。
+//! 底层直连顶层共享库 `qaqh-github`（OAuth REST 稳定主链路 + WebSession 实时增强自动降级），零 `gh` CLI 依赖。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AsyncApp, Context};
-use serde_json::Value;
+use qaqh_github::types::{
+    JobSummary, PullState, PullSummary, ReviewDecision as SharedReview, RunConclusion, RunStatus,
+    WorkflowRunSummary, validate_git_branch, validate_git_sha,
+};
 
 use crate::store::SessionStore;
 
-use super::parser::parse_rfc3339_duration_secs;
-use super::runner::{GH_JSON_MAX_BYTES, GH_LOG_TAIL_BYTES, GhCapture, GhExecError, gh_exec};
+use super::runner::{RemoteResolveError, resolve_origin_slug, run_on_tokio, shared_client};
 use super::types::{ActionConclusion, ActionRunStatus, run_badge};
 
 const PULSE_TICK: Duration = Duration::from_secs(1);
@@ -20,8 +22,6 @@ const TTL_QUIET: Duration = Duration::from_secs(300);
 const TTL_FAULT: Duration = Duration::from_secs(15);
 pub(crate) const LOG_TAIL_LINES: usize = 80;
 const MAX_RUNS: usize = 12;
-const MAX_JOBS: usize = 40;
-const MAX_STEPS: usize = 80;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PulseKey {
@@ -35,7 +35,6 @@ pub enum PulseFault {
     NoWorkspace,
     Git(String),
     NotGitHub(String),
-    MissingTool,
     Failed(String),
 }
 
@@ -44,7 +43,6 @@ impl PulseFault {
         match self {
             Self::NoWorkspace => "没有工作区目录".into(),
             Self::Git(msg) | Self::NotGitHub(msg) | Self::Failed(msg) => msg.clone(),
-            Self::MissingTool => "未检测到 gh CLI".into(),
         }
     }
 }
@@ -119,6 +117,7 @@ pub struct StepPulse {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobPulse {
+    pub id: u64,
     pub name: String,
     pub status: ActionRunStatus,
     pub conclusion: Option<ActionConclusion>,
@@ -242,32 +241,11 @@ impl PulseState {
 }
 
 pub(crate) fn git_branch_ok(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 250
-        && !raw.starts_with('-')
-        && !raw.contains("..")
-        && !raw.contains([' ', '\t', '\\'])
-        && raw.chars().all(|ch| !ch.is_control())
+    validate_git_branch(raw)
 }
 
 pub(crate) fn git_sha_ok(raw: &str) -> bool {
-    (7..=64).contains(&raw.len()) && raw.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-pub(crate) fn classify_gh_failure(stderr: &str) -> PulseFault {
-    let lower = stderr.to_ascii_lowercase();
-    if lower.contains("not a git repository") {
-        PulseFault::Git("当前目录不是 Git 仓库".into())
-    } else if lower.contains("none of the git remotes") || lower.contains("no git remotes found") {
-        PulseFault::NotGitHub("此工作区远端不是 GitHub".into())
-    } else {
-        let line = stderr
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("gh 失败");
-        PulseFault::Failed(line.chars().take(240).collect())
-    }
+    validate_git_sha(raw)
 }
 
 pub(crate) fn clip_log(raw: &str, max_lines: usize) -> (String, bool) {
@@ -308,6 +286,7 @@ impl SessionStore {
             .refresh_status(&self.session_id, &self.requests);
         self.check_github_auth(true, cx);
         self.ensure_pulse_fetch(cx);
+        self.sync_github_live_tail(cx);
         cx.notify();
     }
 
@@ -327,15 +306,21 @@ impl SessionStore {
         self.github.pulse.detail_loading = false;
         self.github.pulse.detail_generation = self.github.pulse.detail_generation.wrapping_add(1);
         self.start_detail_fetch(cx);
+        self.sync_github_live_tail(cx);
         cx.notify();
     }
 
     pub(crate) fn sync_github_pulse(&mut self, active: bool, cx: &mut Context<Self>) {
         if !active {
             self.github.pulse_poll = None;
+            self.github.live_tail.stop();
             return;
         }
+        if self.github.auth_status.is_none() {
+            self.check_github_auth(false, cx);
+        }
         self.ensure_pulse_fetch(cx);
+        self.sync_github_live_tail(cx);
         if self.github.pulse_poll.is_some() {
             return;
         }
@@ -348,6 +333,7 @@ impl SessionStore {
                         let still = store.github.drawer_open;
                         if !still {
                             store.github.pulse_poll = None;
+                            store.github.live_tail.stop();
                             return false;
                         }
                         store.ensure_pulse_fetch(cx);
@@ -414,6 +400,7 @@ impl SessionStore {
                 branch: branch_owned.clone(),
                 sha: sha_owned.clone(),
             });
+            self.github.live_tail.reset();
             self.github.pulse.generation = self.github.pulse.generation.wrapping_add(1);
             self.github.pulse.fetching = false;
         }
@@ -421,16 +408,13 @@ impl SessionStore {
         if self.github.pulse.fetching || !self.github.pulse.is_due() {
             return;
         }
-        if !matches!(
-            self.github.auth_status,
-            Some(super::runner::GhAuthStatus::Ready)
-        ) {
-            if matches!(
-                self.github.auth_status,
-                Some(super::runner::GhAuthStatus::MissingTool)
-            ) {
-                self.github.pulse.note_blocked(PulseFault::MissingTool);
-            } else if self.github.auth_status.is_none() {
+        if !self
+            .github
+            .auth_status
+            .as_ref()
+            .is_some_and(super::runner::GhAuthStatus::is_ready)
+        {
+            if self.github.auth_status.is_none() {
                 self.check_github_auth(false, cx);
             }
             return;
@@ -454,10 +438,7 @@ impl SessionStore {
                         store.github.pulse.fetched_at = Some(Instant::now());
                         store.github.pulse.reconcile_selection();
                         store.maybe_start_detail(cx);
-                    }
-                    Err(PulseFault::MissingTool) => {
-                        store.github.auth_status = Some(super::runner::GhAuthStatus::MissingTool);
-                        store.github.pulse.note_blocked(PulseFault::MissingTool);
+                        store.sync_github_live_tail(cx);
                     }
                     Err(fault) => {
                         store.github.pulse.fault = Some(fault);
@@ -500,19 +481,13 @@ impl SessionStore {
         let Some(id) = self.github.pulse.selected else {
             return;
         };
-        let Some(cwd) = self.github.pulse.key.as_ref().map(|key| key.cwd.clone()) else {
+        let Some(snap) = self.github.pulse.snapshot.as_ref() else {
             return;
         };
-        let Some(check) = self
-            .github
-            .pulse
-            .snapshot
-            .as_ref()
-            .and_then(|snap| snap.checks.iter().find(|check| check.id == id))
-            .cloned()
-        else {
+        let Some(check) = snap.checks.iter().find(|check| check.id == id).cloned() else {
             return;
         };
+        let repo_name = snap.repo.name_with_owner.clone();
         if self.github.pulse.detail_loading {
             return;
         }
@@ -522,7 +497,7 @@ impl SessionStore {
         let fetch_log = needs_log(&check);
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
-            let result = load_detail(&cwd, id, fetch_log, &cx).await;
+            let result = load_detail(repo_name, id, fetch_log).await;
             let _ = weak.update(cx, |store, cx| {
                 if store.github.pulse.detail_generation != generation
                     || store.github.pulse.selected != Some(id)
@@ -569,256 +544,179 @@ async fn load_snapshot(
     sha: Option<String>,
     cx: &AsyncApp,
 ) -> Result<PulseSnapshot, PulseFault> {
-    let repo_bytes = gh_json(&["repo", "view", "--json", "nameWithOwner,url"], cwd, cx).await?;
-    let repo_value = parse_json(&repo_bytes)?;
-    let repo = parse_repo(&repo_value)?;
-    let pull = match &branch {
-        Some(name) => {
-            let bytes = gh_json(
-                &[
-                    "pr",
-                    "list",
-                    "--head",
-                    name,
-                    "--state",
-                    "open",
-                    "--limit",
-                    "1",
-                    "--json",
-                    "number,title,isDraft,headRefName,baseRefName,url,reviewDecision",
-                ],
-                cwd,
-                cx,
-            )
-            .await?;
-            parse_pulls(&parse_json(&bytes)?)?
-        }
-        None => None,
-    };
-    let checks = match &sha {
-        Some(commit) => {
-            let bytes = gh_json(
-                &[
-                    "run",
-                    "list",
-                    "--commit",
-                    commit,
-                    "--limit",
-                    "12",
-                    "--json",
-                    "databaseId,workflowName,status,conclusion,url,startedAt,updatedAt",
-                ],
-                cwd,
-                cx,
-            )
-            .await?;
-            parse_checks(&parse_json(&bytes)?)?
-        }
-        None => Vec::new(),
-    };
-    Ok(PulseSnapshot {
-        repo,
-        detached,
-        branch,
-        head_sha: sha,
-        pull,
-        checks,
+    let slug = resolve_origin_slug(cwd, cx).await.map_err(|err| match err {
+        RemoteResolveError::NotGitRepo => PulseFault::Git("当前目录不是 Git 仓库".into()),
+        RemoteResolveError::NotGitHub(msg) => PulseFault::NotGitHub(msg),
+        RemoteResolveError::Failed(msg) => PulseFault::Failed(msg),
+    })?;
+
+    let branch_for_task = branch.clone();
+    let sha_for_task = sha.clone();
+    let client = shared_client();
+
+    run_on_tokio(async move {
+        let api = client
+            .api_client()
+            .map_err(|err| PulseFault::Failed(err.to_string()))?;
+        let repo_summary = api
+            .get_repo(&slug)
+            .await
+            .map_err(|err| PulseFault::Failed(err.to_string()))?;
+        let pull = match &branch_for_task {
+            Some(name) => api
+                .find_open_pr_for_branch(&slug, name)
+                .await
+                .map_err(|err| PulseFault::Failed(err.to_string()))?
+                .map(map_pull),
+            None => None,
+        };
+        let checks = match &sha_for_task {
+            Some(commit) => {
+                let runs = api
+                    .list_workflow_runs(&slug, Some(commit), MAX_RUNS as u8)
+                    .await
+                    .map_err(|err| PulseFault::Failed(err.to_string()))?;
+                map_runs(runs)
+            }
+            None => Vec::new(),
+        };
+        Ok(PulseSnapshot {
+            repo: RepoPulse {
+                name_with_owner: repo_summary.slug.name_with_owner(),
+                url: repo_summary.html_url,
+            },
+            detached,
+            branch: branch_for_task,
+            head_sha: sha_for_task,
+            pull,
+            checks,
+        })
     })
+    .await
+    .map_err(PulseFault::Failed)?
 }
 
 async fn load_detail(
-    cwd: &Path,
+    repo_name: String,
     run_id: u64,
     fetch_log: bool,
-    cx: &AsyncApp,
 ) -> Result<DetailBody, PulseFault> {
-    let id = run_id.to_string();
-    let bytes = gh_json(&["run", "view", &id, "--json", "jobs"], cwd, cx).await?;
-    let mut jobs = parse_jobs(&parse_json(&bytes)?)?;
-    sort_jobs(&mut jobs);
-    let failed_step = first_failed_step(&jobs);
-    let (log_tail, log_truncated) = if fetch_log {
-        let output = gh_exec(
-            &["run", "view", &id, "--log-failed"],
-            cwd,
-            GhCapture::Tail {
-                max_bytes: GH_LOG_TAIL_BYTES,
-            },
-            cx,
-        )
-        .await
-        .map_err(exec_fault)?;
-        let text = std::str::from_utf8(&output.bytes)
-            .map_err(|_| PulseFault::Failed("日志不是 UTF-8".into()))?;
-        let (clipped, line_truncated) = clip_log(text, LOG_TAIL_LINES);
-        (Some(clipped), output.truncated || line_truncated)
-    } else {
-        (None, false)
-    };
-    Ok(DetailBody {
-        jobs,
-        failed_step,
-        log_tail,
-        log_truncated,
-    })
-}
+    let slug = qaqh_github::types::RepoSlug::parse(&repo_name)
+        .map_err(|err| PulseFault::Failed(err.to_string()))?;
+    let client = shared_client();
 
-async fn gh_json(args: &[&str], cwd: &Path, cx: &AsyncApp) -> Result<Vec<u8>, PulseFault> {
-    let output = gh_exec(
-        args,
-        cwd,
-        GhCapture::Exact {
-            max_bytes: GH_JSON_MAX_BYTES,
-        },
-        cx,
-    )
+    run_on_tokio(async move {
+        let api = client
+            .api_client()
+            .map_err(|err| PulseFault::Failed(err.to_string()))?;
+        let raw_jobs = api
+            .list_run_jobs(&slug, run_id)
+            .await
+            .map_err(|err| PulseFault::Failed(err.to_string()))?;
+        let mut jobs: Vec<JobPulse> = raw_jobs.into_iter().map(map_job).collect();
+        sort_jobs(&mut jobs);
+        let failed_step = first_failed_step(&jobs);
+
+        let (log_tail, log_truncated) = if fetch_log {
+            if let Some(failed_job) = jobs.iter().find(|job| is_bad(job.conclusion)) {
+                match api.get_job_logs(&slug, failed_job.id).await {
+                    Ok(raw) => {
+                        let (clipped, trunc) = clip_log(&raw, LOG_TAIL_LINES);
+                        (Some(clipped), trunc)
+                    }
+                    Err(_) => (None, false),
+                }
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
+
+        Ok(DetailBody {
+            jobs,
+            failed_step,
+            log_tail,
+            log_truncated,
+        })
+    })
     .await
-    .map_err(exec_fault)?;
-    Ok(output.bytes)
+    .map_err(PulseFault::Failed)?
 }
 
-fn exec_fault(err: GhExecError) -> PulseFault {
-    match err {
-        GhExecError::MissingTool => PulseFault::MissingTool,
-        GhExecError::Failed(text) => classify_gh_failure(&text),
+pub(crate) fn map_pull(pull: PullSummary) -> PullPulse {
+    PullPulse {
+        number: pull.number,
+        title: pull.title,
+        is_draft: pull.state == PullState::Draft,
+        head: pull.head_ref,
+        base: pull.base_ref,
+        url: pull.html_url,
+        review: pull.review.map(|r| match r {
+            SharedReview::Approved => ReviewDecision::Approved,
+            SharedReview::ChangesRequested => ReviewDecision::ChangesRequested,
+            SharedReview::ReviewRequired => ReviewDecision::ReviewRequired,
+            SharedReview::Other(raw) => ReviewDecision::Other(raw),
+        }),
     }
 }
 
-fn parse_json(bytes: &[u8]) -> Result<Value, PulseFault> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| PulseFault::Failed("gh 输出不是 UTF-8".into()))?;
-    serde_json::from_str(text).map_err(|_| PulseFault::Failed("gh 输出不是 JSON".into()))
-}
-
-fn parse_repo(value: &Value) -> Result<RepoPulse, PulseFault> {
-    let name = required_text(value, "nameWithOwner", 200)?;
-    if !name_with_owner_ok(&name) {
-        return Err(PulseFault::Failed("nameWithOwner".into()));
-    }
-    let url = github_https(&required_text(value, "url", 500)?)?;
-    Ok(RepoPulse {
-        name_with_owner: name,
-        url,
-    })
-}
-
-fn parse_pulls(value: &Value) -> Result<Option<PullPulse>, PulseFault> {
-    let items = value
-        .as_array()
-        .ok_or_else(|| PulseFault::Failed("PR 列表不是数组".into()))?;
-    if items.len() > 1 {
-        return Err(PulseFault::Failed("PR 列表超过 1 条".into()));
-    }
-    let Some(item) = items.first() else {
-        return Ok(None);
-    };
-    let number = item
-        .get("number")
-        .and_then(Value::as_u64)
-        .filter(|n| *n > 0)
-        .ok_or_else(|| PulseFault::Failed("number".into()))?;
-    let title = required_text(item, "title", 500)?;
-    let is_draft = item
-        .get("isDraft")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| PulseFault::Failed("isDraft".into()))?;
-    let head = required_text(item, "headRefName", 250)?;
-    let base = required_text(item, "baseRefName", 250)?;
-    if !git_branch_ok(&head) || !git_branch_ok(&base) {
-        return Err(PulseFault::Failed("PR 分支名无法显示".into()));
-    }
-    let url = github_https(&required_text(item, "url", 500)?)?;
-    let review = match item.get("reviewDecision") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(raw)) if raw.is_empty() => None,
-        Some(Value::String(raw)) => Some(parse_review(raw)?),
-        Some(_) => return Err(PulseFault::Failed("reviewDecision".into())),
-    };
-    Ok(Some(PullPulse {
-        number,
-        title,
-        is_draft,
-        head,
-        base,
-        url,
-        review,
-    }))
-}
-
-fn parse_checks(value: &Value) -> Result<Vec<CheckPulse>, PulseFault> {
-    let items = value
-        .as_array()
-        .ok_or_else(|| PulseFault::Failed("检查列表不是数组".into()))?;
-    if items.len() > MAX_RUNS {
-        return Err(PulseFault::Failed("检查列表超过上限".into()));
-    }
-    let mut checks = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item
-            .get("databaseId")
-            .and_then(Value::as_u64)
-            .filter(|n| *n > 0)
-            .ok_or_else(|| PulseFault::Failed("databaseId".into()))?;
-        let name = required_text(item, "workflowName", 200)?;
-        let status = parse_status(required_text(item, "status", 40)?.as_str())?;
-        let conclusion = optional_conclusion(item)?;
-        let url = github_https(&required_text(item, "url", 500)?)?;
-        let duration_secs = match (
-            item.get("startedAt").and_then(Value::as_str),
-            item.get("updatedAt").and_then(Value::as_str),
-        ) {
-            (Some(start), Some(end)) => parse_rfc3339_duration_secs(start, end),
-            _ => None,
-        };
-        checks.push(CheckPulse {
-            id,
-            name,
-            status,
-            conclusion,
-            url,
-            duration_secs,
-        });
-    }
+pub(crate) fn map_runs(runs: Vec<WorkflowRunSummary>) -> Vec<CheckPulse> {
+    let mut checks: Vec<CheckPulse> = runs
+        .into_iter()
+        .take(MAX_RUNS)
+        .map(|r| CheckPulse {
+            id: r.id,
+            name: r.workflow_name,
+            status: map_status(r.status),
+            conclusion: r.conclusion.map(map_conclusion),
+            url: r.html_url,
+            duration_secs: None,
+        })
+        .collect();
     sort_checks(&mut checks);
-    Ok(checks)
+    checks
 }
 
-fn parse_jobs(value: &Value) -> Result<Vec<JobPulse>, PulseFault> {
-    let items = value
-        .get("jobs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| PulseFault::Failed("jobs".into()))?;
-    if items.len() > MAX_JOBS {
-        return Err(PulseFault::Failed("job 列表超过上限".into()));
+pub(crate) fn map_job(job: JobSummary) -> JobPulse {
+    JobPulse {
+        id: job.id,
+        name: job.name,
+        status: map_status(job.status),
+        conclusion: job.conclusion.map(map_conclusion),
+        steps: job
+            .steps
+            .into_iter()
+            .map(|s| StepPulse {
+                name: s.name,
+                conclusion: s.conclusion.map(map_conclusion),
+            })
+            .collect(),
     }
-    let mut jobs = Vec::with_capacity(items.len());
-    for item in items {
-        let name = required_text(item, "name", 200)?;
-        let status = parse_status(required_text(item, "status", 40)?.as_str())?;
-        let conclusion = optional_conclusion(item)?;
-        let steps_value = match item.get("steps") {
-            None | Some(Value::Null) => &[][..],
-            Some(Value::Array(steps)) => steps.as_slice(),
-            Some(_) => return Err(PulseFault::Failed("steps".into())),
-        };
-        if steps_value.len() > MAX_STEPS {
-            return Err(PulseFault::Failed("步骤列表超过上限".into()));
+}
+
+fn map_status(status: RunStatus) -> ActionRunStatus {
+    match status {
+        RunStatus::Queued | RunStatus::Waiting | RunStatus::Pending | RunStatus::Requested => {
+            ActionRunStatus::Queued
         }
-        let mut steps = Vec::with_capacity(steps_value.len());
-        for step in steps_value {
-            steps.push(StepPulse {
-                name: required_text(step, "name", 200)?,
-                conclusion: optional_conclusion(step)?,
-            });
-        }
-        jobs.push(JobPulse {
-            name,
-            status,
-            conclusion,
-            steps,
-        });
+        RunStatus::InProgress => ActionRunStatus::InProgress,
+        RunStatus::Completed => ActionRunStatus::Completed,
+        RunStatus::Unknown => ActionRunStatus::Other,
     }
-    Ok(jobs)
+}
+
+fn map_conclusion(conclusion: RunConclusion) -> ActionConclusion {
+    match conclusion {
+        RunConclusion::Success => ActionConclusion::Success,
+        RunConclusion::Failure | RunConclusion::StartupFailure => ActionConclusion::Failure,
+        RunConclusion::Cancelled => ActionConclusion::Cancelled,
+        RunConclusion::Skipped => ActionConclusion::Skipped,
+        RunConclusion::TimedOut => ActionConclusion::TimedOut,
+        RunConclusion::ActionRequired => ActionConclusion::ActionRequired,
+        RunConclusion::Neutral => ActionConclusion::Neutral,
+        RunConclusion::Stale | RunConclusion::Unknown => ActionConclusion::Other,
+    }
 }
 
 fn sort_checks(checks: &mut [CheckPulse]) {
@@ -858,7 +756,7 @@ fn conclusion_rank(conclusion: Option<ActionConclusion>) -> u8 {
     }
 }
 
-fn first_failed_step(jobs: &[JobPulse]) -> Option<String> {
+pub(crate) fn first_failed_step(jobs: &[JobPulse]) -> Option<String> {
     for job in jobs {
         if let Some(step) = job.steps.iter().find(|step| is_bad(step.conclusion)) {
             return Some(format!("{} · {}", job.name, step.name));
@@ -878,103 +776,6 @@ fn is_bad(conclusion: Option<ActionConclusion>) -> bool {
                 | ActionConclusion::ActionRequired
         )
     )
-}
-
-fn parse_review(raw: &str) -> Result<ReviewDecision, PulseFault> {
-    match raw {
-        "APPROVED" => Ok(ReviewDecision::Approved),
-        "CHANGES_REQUESTED" => Ok(ReviewDecision::ChangesRequested),
-        "REVIEW_REQUIRED" => Ok(ReviewDecision::ReviewRequired),
-        other if review_token_ok(other) => Ok(ReviewDecision::Other(other.to_owned())),
-        _ => Err(PulseFault::Failed("reviewDecision".into())),
-    }
-}
-
-fn review_token_ok(raw: &str) -> bool {
-    (1..=32).contains(&raw.len())
-        && raw
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
-}
-
-fn parse_status(raw: &str) -> Result<ActionRunStatus, PulseFault> {
-    Ok(match raw {
-        "queued" | "waiting" | "pending" | "requested" => ActionRunStatus::Queued,
-        "in_progress" => ActionRunStatus::InProgress,
-        "completed" => ActionRunStatus::Completed,
-        other if token_ok(other) => ActionRunStatus::Other,
-        _ => return Err(PulseFault::Failed("status".into())),
-    })
-}
-
-fn optional_conclusion(value: &Value) -> Result<Option<ActionConclusion>, PulseFault> {
-    match value.get("conclusion") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(raw)) if raw.is_empty() => Ok(None),
-        Some(Value::String(raw)) => Ok(Some(parse_conclusion(raw)?)),
-        Some(_) => Err(PulseFault::Failed("conclusion".into())),
-    }
-}
-
-fn parse_conclusion(raw: &str) -> Result<ActionConclusion, PulseFault> {
-    Ok(match raw {
-        "success" => ActionConclusion::Success,
-        "failure" | "startup_failure" => ActionConclusion::Failure,
-        "cancelled" => ActionConclusion::Cancelled,
-        "skipped" => ActionConclusion::Skipped,
-        "timed_out" => ActionConclusion::TimedOut,
-        "action_required" => ActionConclusion::ActionRequired,
-        "neutral" => ActionConclusion::Neutral,
-        "stale" => ActionConclusion::Other,
-        other if token_ok(other) => ActionConclusion::Other,
-        _ => return Err(PulseFault::Failed("conclusion".into())),
-    })
-}
-
-fn token_ok(raw: &str) -> bool {
-    (1..=40).contains(&raw.len())
-        && raw
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-}
-
-fn required_text(value: &Value, key: &str, max_chars: usize) -> Result<String, PulseFault> {
-    let text = value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| PulseFault::Failed(key.into()))?;
-    if text.is_empty() || text.chars().count() > max_chars || text.chars().any(|ch| ch.is_control())
-    {
-        return Err(PulseFault::Failed(key.into()));
-    }
-    Ok(text.to_owned())
-}
-
-fn name_with_owner_ok(raw: &str) -> bool {
-    let mut parts = raw.split('/');
-    let owner = parts.next().unwrap_or("");
-    let repo = parts.next().unwrap_or("");
-    parts.next().is_none()
-        && !owner.is_empty()
-        && !repo.is_empty()
-        && !owner.contains("..")
-        && !repo.contains("..")
-        && !owner.contains([' ', '.'])
-        && owner
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-        && repo
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-}
-
-fn github_https(raw: &str) -> Result<String, PulseFault> {
-    let host_ok =
-        raw.starts_with("https://github.com/") || raw.starts_with("https://www.github.com/");
-    if !host_ok || raw.len() > 500 || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
-        return Err(PulseFault::Failed("url".into()));
-    }
-    Ok(raw.to_owned())
 }
 
 #[cfg(test)]

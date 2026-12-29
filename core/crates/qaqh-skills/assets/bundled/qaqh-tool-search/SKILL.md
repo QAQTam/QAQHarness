@@ -12,9 +12,9 @@ Extra capabilities are kept deferred so initial context stays small:
 - Subagents & tasks/goals: `spawn_subagent`, `send_message`, `wait_agent`, `list_agents`, `interrupt_agent`, `create_goal`, `update_goal`, `get_goal`, `task_*`
 - User prompt: `ask` (load `qaqh-ask` first)
 - MCP & Web: `mcp_list`, `mcp_call` (see `qaqh-mcp`), `web_fetch`, `search`
-- Extra file ops: `read_image`, `copy_range`, `delete`
+- Extra file ops: `copy_range`, `delete`
 
 ## Workflow
 
-1. Call `tool_search` with a keyword (`"git"`, `"subagent"`, `"ask"`, `"mcp"`, `"web"`, `"image"`, `"chart"`) or `"*"` to inspect names, descriptions, and JSON parameter schemas.
+1. Call `tool_search` with a keyword (`"git"`, `"subagent"`, `"ask"`, `"mcp"`, `"web"`, `"copy"`, `"chart"`) or `"*"` to inspect names, descriptions, and JSON parameter schemas.
 2. Call the discovered tool directly by its exact name, using the exact schema returned by `tool_search`.

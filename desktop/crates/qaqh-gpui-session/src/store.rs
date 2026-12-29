@@ -230,12 +230,8 @@ pub struct SessionStore {
     pub expanded_tools: HashSet<ToolCallId>,
     /// 展开的思考链路块(默认折叠,同 expanded_tools 口径)。
     pub expanded_thinking: HashSet<BlockId>,
-    /// 展开的连续工具轨迹组(以组内首条 entry 索引为 key)。
-    pub expanded_groups: HashSet<usize>,
-    /// 折叠模式下用户手动展开的已收口过程视窗(以稳定 trace_key 为 key)。
+    /// 用户展开的已收口工作段(以 trace_key 为 key)。
     pub expanded_traces: HashSet<String>,
-    /// 折叠模式下用户手动收起的活跃过程视窗(以稳定 trace_key 为 key)。
-    pub collapsed_traces: HashSet<String>,
     /// 过程视窗的内部滚动句柄(按 trace_key 保持滚动位置与自动粘底)。
     pub trace_scroll_handles: HashMap<String, ScrollHandle>,
     /// 过程视窗实时计时锚点(仅活跃期记录,收口时冻结进 `trace_elapsed_ms`)。
@@ -449,9 +445,7 @@ impl SessionStore {
             tools: Vec::new(),
             expanded_tools: HashSet::new(),
             expanded_thinking: HashSet::new(),
-            expanded_groups: HashSet::new(),
             expanded_traces: HashSet::new(),
-            collapsed_traces: HashSet::new(),
             trace_scroll_handles: HashMap::new(),
             trace_started_at: HashMap::new(),
             trace_elapsed_ms: HashMap::new(),

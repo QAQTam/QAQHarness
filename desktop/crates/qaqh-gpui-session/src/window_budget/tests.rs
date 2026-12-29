@@ -128,7 +128,6 @@ fn long_running_session_enforces_o1_sliding_window() {
     let mut trace_started_at = HashMap::new();
     let mut trace_elapsed_ms = HashMap::new();
     let mut expanded_traces: HashSet<String> = HashSet::new();
-    let mut collapsed_traces: HashSet<String> = HashSet::new();
     let mut output_tail: Vec<(ToolCallId, String)> = Vec::new();
     let mut streaming = Vec::new();
     let mut arg_stream = Vec::new();
@@ -147,7 +146,6 @@ fn long_running_session_enforces_o1_sliding_window() {
         trace_started_at: &mut trace_started_at,
         trace_elapsed_ms: &mut trace_elapsed_ms,
         expanded_traces: &mut expanded_traces,
-        collapsed_traces: &mut collapsed_traces,
         exec_sessions: &mut exec_sessions,
         output_tail: &mut output_tail,
         streaming: &mut streaming,
@@ -271,7 +269,6 @@ fn budget_view_leaves_small_session_untouched() {
         trace_started_at: &mut empty_started,
         trace_elapsed_ms: &mut empty_trace_ms,
         expanded_traces: &mut HashSet::new(),
-        collapsed_traces: &mut HashSet::new(),
         exec_sessions: &mut empty_exec,
         output_tail: &mut empty_tail,
         streaming: &mut empty_streaming,

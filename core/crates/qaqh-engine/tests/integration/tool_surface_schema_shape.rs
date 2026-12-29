@@ -380,7 +380,7 @@ async fn tool_search_returns_schema_without_promoting_surface() {
         manager: Arc::downgrade(&manager),
     });
     let artifact = tool
-        .run(ctx, &serde_json::json!({ "query": "image" }))
+        .run(ctx, &serde_json::json!({ "query": "copy" }))
         .expect("decode ok")
         .await
         .expect("run ok");
@@ -388,16 +388,19 @@ async fn tool_search_returns_schema_without_promoting_surface() {
         panic!("tool_search must produce ControlAck");
     };
     assert_eq!(name, "tool_search");
-    assert!(message.contains("read_image"));
+    assert!(message.contains("copy_range"));
     assert!(message.contains("parameters"));
     assert!(message.contains("Call any listed tool directly by its exact name"));
+    let defs = manager
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .filtered_defs();
     assert!(
-        !manager
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .filtered_defs()
-            .iter()
-            .any(|d| d.function.name == "read_image"),
+        defs.iter().any(|d| d.function.name == "read_image"),
+        "read_image must be directly exposed in standard mode"
+    );
+    assert!(
+        !defs.iter().any(|d| d.function.name == "copy_range"),
         "Route B keeps deferred tools out of direct defs"
     );
 }

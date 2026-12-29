@@ -92,6 +92,18 @@ impl ReadTool {
 
 }
 
+fn is_image_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff"
+            )
+        })
+}
+
 #[allow(clippy::result_large_err)]
 fn read_one(
     ctx: &ToolCallContext,
@@ -168,10 +180,15 @@ fn read_one(
     let raw = match crate::sandbox_fs::read_to_string_in(ctx, &path) {
         Ok(raw) => raw,
         Err(error) if is_binary_read_error(&error.to_string()) => {
+            let hint = if is_image_path(&path) {
+                "Use read_image to inspect image files."
+            } else {
+                "Use exec for a binary-aware inspection."
+            };
             return Err(read_error(
                 "binary_file",
                 format!("'{path}' is binary and cannot be read as text"),
-                Some("Use exec for a binary-aware inspection."),
+                Some(hint),
                 json!({"path": path}),
             ));
         }
@@ -813,4 +830,30 @@ fn read_clamps_oversized_explicit_range_with_continuation_notice() {
     let end_line = r.output["files"][0]["end_line"].as_u64().unwrap();
     assert!(end_line < 580 && end_line >= 100);
     assert!(text.contains(&format!("start_line={}", end_line + 1)), "{text}");
+}
+
+#[test]
+fn read_binary_image_points_to_read_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("shot.PNG");
+    std::fs::write(&img, [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff]).unwrap();
+    let r = exec_read(&serde_json::json!({ "path": img.to_string_lossy() }));
+    assert!(!r.is_success());
+    let err = r.payload.error.as_ref().expect("error payload");
+    assert_eq!(err.code, "binary_file");
+    assert_eq!(
+        err.hint.as_deref(),
+        Some("Use read_image to inspect image files.")
+    );
+
+    let bin = dir.path().join("data.bin");
+    std::fs::write(&bin, [0x00u8, 0xff, 0xfe, 0x80]).unwrap();
+    let r_bin = exec_read(&serde_json::json!({ "path": bin.to_string_lossy() }));
+    assert!(!r_bin.is_success());
+    let err_bin = r_bin.payload.error.as_ref().expect("error payload");
+    assert_eq!(err_bin.code, "binary_file");
+    assert_eq!(
+        err_bin.hint.as_deref(),
+        Some("Use exec for a binary-aware inspection.")
+    );
 }

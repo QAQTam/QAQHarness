@@ -1,0 +1,22 @@
+[package]
+name = "qaqh-github"
+description = "Unified thin facade over qaqh-github-{types,auth,api,live} for core/ and desktop/ consumers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qaqh-github-types = { workspace = true }
+qaqh-github-auth = { workspace = true }
+qaqh-github-api = { workspace = true }
+qaqh-github-live = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+chrono = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -3,13 +3,11 @@
 //! 原则：
 //! - 绝不使用「正在生成…」「正在执行中」「正在做答」等机械占位词；
 //! - 用 2~6 字动词短语 + GPU Shimmer 扫光向用户传达引擎正在积极工作；
-//! - 统一 `WorkTrace` 与 `ToolBurst` 的工具归类桶，完整覆盖 PTC (`run_code`) 与各类内置工具。
 
-use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use qaqh_protocol::{BlockKind, ToolCallId, ToolCallStatus, ToolCallView};
+use qaqh_protocol::{BlockKind, ToolCallStatus, ToolCallView};
 
 use crate::store::SessionStore;
 use crate::tool_file_label;
@@ -67,170 +65,6 @@ pub(crate) fn extract_streaming_description(raw: &str) -> Option<String> {
         i += 1;
     }
     None
-}
-
-/// 统一工具归类桶：`WorkTrace` 与 `ToolBurst` 共用单一真相源，消除 `工具 ×4` 黑盒统计。
-pub(crate) fn classify_tool_bucket(store: &SessionStore, tool: &ToolCallView) -> &'static str {
-    let name = tool.tool_name.as_str();
-    let is_exec = name == "exec_command"
-        || store
-            .exec_sessions
-            .iter()
-            .any(|e| e.origin_call_id.as_ref() == Some(&tool.tool_call_id));
-    if is_exec {
-        "cmd"
-    } else if name == "run_code" {
-        "ptc"
-    } else if matches!(
-        name,
-        "edit" | "apply_patch" | "write" | "delete" | "copy_range" | "file"
-    ) {
-        "file"
-    } else if matches!(
-        name,
-        "read" | "read_image" | "glob" | "grep" | "search" | "web_fetch" | "tool_search"
-    ) {
-        "search"
-    } else if matches!(
-        name,
-        "todo" | "todo_write" | "todo_create" | "todo_update" | "todo_list"
-    ) {
-        "todo"
-    } else if name.starts_with("spawn_")
-        || name.ends_with("_agent")
-        || name.ends_with("_teammate")
-        || name.starts_with("task_")
-        || name.starts_with("board_")
-        || matches!(name, "send_message" | "handoff")
-    {
-        "agent"
-    } else if name.starts_with("mcp_") || name.starts_with("a2ui_") || name == "visualize" {
-        "mcp"
-    } else {
-        "other"
-    }
-}
-
-/// 连续成功工具簇摘要（非折叠模式 `ToolBurst`）。
-pub(crate) fn summarize_burst(store: &SessionStore, indices: &[usize]) -> String {
-    let mut counts = BucketCounts::default();
-    let mut latest_description: Option<String> = None;
-    for &idx in indices {
-        let Some(call_id) = store
-            .entries
-            .get(idx)
-            .filter(|block| block.kind == BlockKind::ToolCall)
-            .and_then(|block| block.tool_call_id.as_ref())
-        else {
-            continue;
-        };
-        match store.tools.iter().find(|t| &t.tool_call_id == call_id) {
-            Some(tool) => {
-                if let Some(desc) = tool_description(tool) {
-                    latest_description = Some(desc.to_string());
-                }
-                counts.bump_tool(classify_tool_bucket(store, tool));
-            }
-            None => counts.others += 1,
-        }
-    }
-    let parts = counts.format_parts(0);
-    match (latest_description, parts.is_empty()) {
-        (Some(desc), false) => format!("{desc} · {}", parts.join(" · ")),
-        (Some(desc), true) => desc,
-        (None, false) => format!("已完成 {} 项操作 · {}", indices.len(), parts.join(" · ")),
-        (None, true) => format!("已完成 {} 项操作", indices.len()),
-    }
-}
-
-/// 折叠工作轨迹单行摘要（`WorkTrace`）。
-pub(crate) fn summarize_work_trace(
-    store: &SessionStore,
-    indices: &[usize],
-    attach_live: bool,
-    is_foldable_tool: impl Fn(&SessionStore, &ToolCallView) -> bool,
-) -> String {
-    let mut counts = BucketCounts::default();
-    let mut reasonings = 0usize;
-    let mut latest_description: Option<String> = None;
-
-    for &idx in indices {
-        match store.entries.get(idx).map(|block| block.kind) {
-            Some(BlockKind::ToolCall) => {
-                let tool = store
-                    .entries
-                    .get(idx)
-                    .and_then(|block| block.tool_call_id.as_ref())
-                    .and_then(|call_id| store.tools.iter().find(|t| &t.tool_call_id == call_id));
-                match tool {
-                    Some(tool) => {
-                        if let Some(desc) = tool_description(tool) {
-                            latest_description = Some(desc.to_string());
-                        }
-                        counts.bump_tool(classify_tool_bucket(store, tool));
-                    }
-                    None => counts.others += 1,
-                }
-            }
-            Some(BlockKind::Reasoning) => reasonings += 1,
-            _ => {}
-        }
-    }
-
-    if attach_live {
-        let referenced: HashSet<&ToolCallId> = store
-            .entries
-            .iter()
-            .filter_map(|block| block.tool_call_id.as_ref())
-            .collect();
-        for (_, kind, text) in &store.streaming {
-            if *kind == BlockKind::Reasoning && !text.trim().is_empty() {
-                reasonings += 1;
-            }
-        }
-        for tool in &store.tools {
-            if !referenced.contains(&tool.tool_call_id)
-                && is_live_tool_status(tool.status)
-                && is_foldable_tool(store, tool)
-            {
-                if let Some(desc) = tool_description(tool) {
-                    latest_description = Some(desc.to_string());
-                }
-                counts.bump_tool(classify_tool_bucket(store, tool));
-            }
-        }
-        for stream in &store.arg_stream {
-            if let Some(desc) = extract_streaming_description(&stream.text) {
-                latest_description = Some(desc);
-            }
-            counts.bump_tool(classify_tool_name(&stream.tool_name));
-        }
-    }
-
-    let parts = counts.format_parts(reasonings);
-    format_work_trace_summary(latest_description, &parts, indices.len(), attach_live)
-}
-
-pub(crate) fn format_work_trace_summary(
-    latest_description: Option<String>,
-    parts: &[String],
-    indices_len: usize,
-    attach_live: bool,
-) -> String {
-    if attach_live {
-        match (latest_description, parts.is_empty()) {
-            (Some(desc), true) => desc,
-            (Some(desc), false) => format!("{desc} · {}", parts.join(" · ")),
-            (None, true) => String::new(),
-            (None, false) => parts.join(" · "),
-        }
-    } else if parts.is_empty() {
-        latest_description.unwrap_or_else(|| format!("已完成 {indices_len} 步工作"))
-    } else if let Some(desc) = latest_description {
-        format!("{desc} · {}", parts.join(" · "))
-    } else {
-        parts.join(" · ")
-    }
 }
 
 /// 当前工作轨迹的活体短词（2~8 字动词短语，用于 Shimmer 扫光，绝不出现「正在执行中」）。
@@ -357,34 +191,6 @@ fn live_tool_name_phrase(name: &str, args_json: Option<&str>) -> String {
     }
 }
 
-fn classify_tool_name(name: &str) -> &'static str {
-    match name {
-        "exec_command" => "cmd",
-        "run_code" => "ptc",
-        "edit" | "apply_patch" | "write" | "delete" | "copy_range" | "file" => "file",
-        "read" | "read_image" | "glob" | "grep" | "search" | "web_fetch" | "tool_search" => {
-            "search"
-        }
-        "todo" | "todo_write" | "todo_create" | "todo_update" | "todo_list" => "todo",
-        other
-            if other.starts_with("spawn_")
-                || other.ends_with("_agent")
-                || other.ends_with("_teammate")
-                || other.starts_with("task_")
-                || other.starts_with("board_")
-                || matches!(other, "send_message" | "handoff") =>
-        {
-            "agent"
-        }
-        other
-            if other.starts_with("mcp_") || other.starts_with("a2ui_") || other == "visualize" =>
-        {
-            "mcp"
-        }
-        _ => "other",
-    }
-}
-
 fn is_live_tool_status(status: ToolCallStatus) -> bool {
     matches!(
         status,
@@ -459,80 +265,9 @@ fn tail_looks_like_table(text: &str) -> bool {
         .is_some_and(|line| line.trim_start().starts_with('|'))
 }
 
-#[derive(Default)]
-struct BucketCounts {
-    cmds: usize,
-    ptc: usize,
-    files: usize,
-    searches: usize,
-    todos: usize,
-    agents: usize,
-    mcp: usize,
-    others: usize,
-}
-
-impl BucketCounts {
-    fn bump_tool(&mut self, bucket: &str) {
-        match bucket {
-            "cmd" => self.cmds += 1,
-            "ptc" => self.ptc += 1,
-            "file" => self.files += 1,
-            "search" => self.searches += 1,
-            "todo" => self.todos += 1,
-            "agent" => self.agents += 1,
-            "mcp" => self.mcp += 1,
-            _ => self.others += 1,
-        }
-    }
-
-    fn format_parts(&self, reasonings: usize) -> Vec<String> {
-        let mut parts = Vec::new();
-        if self.searches > 0 {
-            parts.push(format!("查阅 ×{}", self.searches));
-        }
-        if self.files > 0 {
-            parts.push(format!("改写 ×{}", self.files));
-        }
-        if self.ptc > 0 {
-            parts.push(format!("脚本 ×{}", self.ptc));
-        }
-        if self.cmds > 0 {
-            parts.push(format!("命令 ×{}", self.cmds));
-        }
-        if self.todos > 0 {
-            parts.push(format!("待办 ×{}", self.todos));
-        }
-        if self.agents > 0 {
-            parts.push(format!("协作 ×{}", self.agents));
-        }
-        if self.mcp > 0 {
-            parts.push(format!("扩展 ×{}", self.mcp));
-        }
-        if self.others > 0 {
-            parts.push(format!("步骤 ×{}", self.others));
-        }
-        if reasonings > 0 {
-            parts.push(format!("思考 ×{reasonings}"));
-        }
-        parts
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn classifies_ptc_and_core_tools_without_generic_other_bucket() {
-        assert_eq!(classify_tool_name("run_code"), "ptc");
-        assert_eq!(classify_tool_name("exec_command"), "cmd");
-        assert_eq!(classify_tool_name("apply_patch"), "file");
-        assert_eq!(classify_tool_name("copy_range"), "file");
-        assert_eq!(classify_tool_name("tool_search"), "search");
-        assert_eq!(classify_tool_name("todo_write"), "todo");
-        assert_eq!(classify_tool_name("spawn_teammate"), "agent");
-        assert_eq!(classify_tool_name("mcp_call"), "mcp");
-    }
 
     #[test]
     fn live_answer_phrase_reflects_content_and_never_says_generating() {

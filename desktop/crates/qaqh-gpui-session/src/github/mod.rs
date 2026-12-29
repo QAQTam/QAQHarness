@@ -1,9 +1,9 @@
-//! GitHub 行内胶囊与悬停富卡片（纯前端只读增强，不入 `core/`）。
-//! 覆盖 PR / Issue / Actions Run & Job / Commit / Release，遵守严格路径校验与输出上限。
+//! GitHub 行内胶囊、悬停富卡片与工作区实时脉搏抽屉（消费顶层共享库 `qaqh-github`，统一凭据根 `~/.qaqh/github/credentials.enc`）。
 
 pub mod cache;
 pub mod card;
 pub mod drawer;
+pub mod live_tail;
 pub mod page;
 pub mod parser;
 pub mod pulse;

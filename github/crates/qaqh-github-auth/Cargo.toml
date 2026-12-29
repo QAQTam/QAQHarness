@@ -1,0 +1,23 @@
+[package]
+name = "qaqh-github-auth"
+description = "GitHub OAuth App Device Flow, web cookie session model, and DPAPI-encrypted credential store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qaqh-github-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+base64 = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[lints]
+workspace = true

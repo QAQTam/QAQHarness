@@ -1,199 +1,188 @@
-//! 受限本地 `gh api` 执行器：
-//! - 清洗敏感环境变量，防止宿主 API Key/Token 泄露到子进程；
-//! - 强制超时与 stdout 字节上限（Fail-Closed，防 OOM/挂死）。
+//! 原生 `qaqh-github` 执行桥：替代 `gh` CLI 子进程，统一读写 `~/.qaqh/github/credentials.enc`。
+//! 仅在解析本地仓库 `origin` URL 时调用一次只读 `git remote get-url origin`（清洗敏感环境变量 + 强制超时）。
 
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use gpui_kit::AsyncApp;
-use serde_json::Value;
+use qaqh_github::auth::{DeviceCodeResponse, FileCredentialStore, OAuthAppConfig};
+use qaqh_github::types::{AuthSnapshot, RepoSlug};
+use qaqh_github::{GitHubClient, GitHubClientConfig};
 
 use super::parser::{merge_job_payload, parse_payload};
 use super::types::{GitHubCardData, GitHubRef};
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
-const POLL_INTERVAL: Duration = Duration::from_millis(45);
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GhAuthStatus {
-    Ready,
+    Ready {
+        login: Option<String>,
+        has_web_session: bool,
+    },
     Unauthenticated(String),
-    MissingTool,
     Unavailable(String),
 }
 
-pub async fn check_auth_status(cx: &AsyncApp) -> GhAuthStatus {
-    let mut cmd = Command::new("gh");
-    cmd.args(["auth", "status", "--hostname", "github.com"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    scrub_env(&mut cmd);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+impl GhAuthStatus {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
     }
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return GhAuthStatus::MissingTool;
-        }
-        Err(err) => return GhAuthStatus::Unavailable(err.to_string()),
-    };
-
-    let stderr = child.stderr.take();
-    let stdout = child.stdout.take();
-    let err_task = cx.background_executor().spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(s) = stderr {
-            let _ = s.take(16 * 1024).read_to_end(&mut buf);
-        }
-        if buf.is_empty()
-            && let Some(s) = stdout
-        {
-            let _ = s.take(16 * 1024).read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + FETCH_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err("gh auth status 超时".to_owned());
-                }
-                cx.background_executor().timer(POLL_INTERVAL).await;
+    pub fn has_web_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Ready {
+                has_web_session: true,
+                ..
             }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(err.to_string());
-            }
-        }
-    };
-
-    match status {
-        Ok(s) if s.success() => GhAuthStatus::Ready,
-        Ok(_) => {
-            let bytes = err_task.await;
-            let text = String::from_utf8_lossy(&bytes);
-            let first = text
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-                .unwrap_or("未登录 GitHub CLI")
-                .to_owned();
-            GhAuthStatus::Unauthenticated(first)
-        }
-        Err(msg) => GhAuthStatus::Unavailable(msg),
+        )
     }
 }
 
-pub async fn fetch_card(reference: &GitHubRef, cx: &AsyncApp) -> Result<GitHubCardData, ()> {
+pub fn shared_client() -> GitHubClient {
+    let store = Arc::new(FileCredentialStore::default_location());
+    GitHubClient::new(
+        store,
+        GitHubClientConfig {
+            oauth_app: Some(OAuthAppConfig::qaqh_default()),
+            ..GitHubClientConfig::default()
+        },
+    )
+}
+
+/// Runs a `tokio`-backed future on `qaqh-client`'s shared Tokio runtime and awaits completion on GPUI's executor.
+pub async fn run_on_tokio<F, T>(future: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = futures::channel::oneshot::channel();
+    qaqh_gpui_wire::runtime_handle().spawn(async move {
+        let out = future.await;
+        let _ = tx.send(out);
+    });
+    rx.await.map_err(|_| "GitHub 后台任务已取消".to_owned())
+}
+
+pub async fn check_auth_status(cx: &AsyncApp) -> GhAuthStatus {
+    cx.background_executor()
+        .spawn(async move {
+            let client = shared_client();
+            match client.auth_snapshot() {
+                Ok(snap) if snap.capabilities.has_oauth_token => GhAuthStatus::Ready {
+                    login: snap.login,
+                    has_web_session: snap.capabilities.has_web_session,
+                },
+                Ok(_) => GhAuthStatus::Unauthenticated("尚未登录 GitHub OAuth".into()),
+                Err(err) => GhAuthStatus::Unavailable(err.to_string()),
+            }
+        })
+        .await
+}
+
+pub async fn start_device_login() -> Result<DeviceCodeResponse, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        client
+            .start_oauth_device_flow()
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn finish_device_login(
+    device: DeviceCodeResponse,
+    cancel: Arc<AtomicBool>,
+) -> Result<AuthSnapshot, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        client
+            .finish_oauth_device_flow(&device, &cancel)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn clear_credentials(cx: &AsyncApp) -> Result<(), String> {
+    cx.background_executor()
+        .spawn(async move {
+            shared_client()
+                .clear_all_credentials()
+                .map_err(|err| err.to_string())
+        })
+        .await
+}
+
+pub async fn rerun_failed_jobs(slug: RepoSlug, run_id: u64) -> Result<(), String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client().map_err(|err| err.to_string())?;
+        api.rerun_failed_jobs(&slug, run_id)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn cancel_workflow_run(slug: RepoSlug, run_id: u64) -> Result<(), String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client().map_err(|err| err.to_string())?;
+        api.cancel_workflow_run(&slug, run_id)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn fetch_card(reference: &GitHubRef, _cx: &AsyncApp) -> Result<GitHubCardData, ()> {
     let endpoint = reference.api_endpoint();
-    let payload = gh_api_json(&endpoint, cx).await?;
+    let job_endpoint = reference.job_api_endpoint();
+    let client = shared_client();
+
+    let (payload, job_payload) = run_on_tokio(async move {
+        let api = client.api_client().ok()?;
+        let main = api.get_repo_endpoint_json(&endpoint).await.ok()?;
+        let job = match job_endpoint {
+            Some(ep) => api.get_repo_endpoint_json(&ep).await.ok(),
+            None => None,
+        };
+        Some((main, job))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(())?;
+
     let mut data = parse_payload(reference, &payload)?;
-
-    if let (GitHubCardData::ActionRun(meta), Some(job_endpoint)) =
-        (&mut data, reference.job_api_endpoint())
-        && let Ok(job_payload) = gh_api_json(&job_endpoint, cx).await
-    {
-        merge_job_payload(meta, &job_payload);
+    if let (GitHubCardData::ActionRun(meta), Some(job_json)) = (&mut data, job_payload) {
+        merge_job_payload(meta, &job_json);
     }
-
     Ok(data)
 }
 
-async fn gh_api_json(endpoint: &str, cx: &AsyncApp) -> Result<Value, ()> {
-    let mut cmd = Command::new("gh");
-    cmd.args(["api", "--hostname", "github.com", endpoint])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    scrub_env(&mut cmd);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-
-    let mut child = cmd.spawn().map_err(|_| ())?;
-    let stdout = child.stdout.take().ok_or(())?;
-    let read_task = cx.background_executor().spawn(async move {
-        let mut buf = Vec::new();
-        let mut limited = stdout.take((MAX_OUTPUT_BYTES + 1) as u64);
-        let _ = limited.read_to_end(&mut buf);
-        buf
-    });
-
-    let deadline = Instant::now() + FETCH_TIMEOUT;
-    let exited_ok = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(());
-                }
-                cx.background_executor().timer(POLL_INTERVAL).await;
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(());
-            }
-        }
-    };
-    if !exited_ok {
-        return Err(());
-    }
-    let bytes = read_task.await;
-    if bytes.len() > MAX_OUTPUT_BYTES {
-        return Err(());
-    }
-    serde_json::from_slice(&bytes).map_err(|_| ())
-}
-
-pub(crate) const GH_JSON_MAX_BYTES: usize = 1024 * 1024;
-pub(crate) const GH_LOG_TAIL_BYTES: usize = 48 * 1024;
-
-pub(crate) enum GhCapture {
-    /// 超过上限则失败，并继续排空管道，避免子进程堵死。
-    Exact { max_bytes: usize },
-    /// 只保留末尾字节（失败日志的有用部分在尾部）。
-    Tail { max_bytes: usize },
-}
-
-pub(crate) struct GhOutput {
-    pub bytes: Vec<u8>,
-    pub truncated: bool,
-}
-
-pub(crate) enum GhExecError {
-    MissingTool,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RemoteResolveError {
+    NotGitRepo,
+    NotGitHub(String),
     Failed(String),
 }
 
-pub(crate) async fn gh_exec(
-    args: &[&str],
+/// Resolves the GitHub `owner/repo` slug from `git remote get-url origin` in `cwd`.
+pub(crate) async fn resolve_origin_slug(
     cwd: &Path,
-    mode: GhCapture,
     cx: &AsyncApp,
-) -> Result<GhOutput, GhExecError> {
-    let mut cmd = Command::new("gh");
-    cmd.args(args)
+) -> Result<RepoSlug, RemoteResolveError> {
+    let mut cmd = Command::new("git");
+    cmd.args(["remote", "get-url", "origin"])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -206,36 +195,30 @@ pub(crate) async fn gh_exec(
         cmd.creation_flags(0x0800_0000);
     }
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(GhExecError::MissingTool);
-        }
-        Err(err) => return Err(GhExecError::Failed(err.to_string())),
-    };
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| RemoteResolveError::Failed(format!("无法启动 git: {err}")))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| GhExecError::Failed("gh 没有 stdout".into()))?;
+        .ok_or_else(|| RemoteResolveError::Failed("git 没有 stdout".into()))?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| GhExecError::Failed("gh 没有 stderr".into()))?;
-    let keep_tail = matches!(mode, GhCapture::Tail { .. });
-    let max_bytes = match mode {
-        GhCapture::Exact { max_bytes } | GhCapture::Tail { max_bytes } => max_bytes,
-    };
-    let out_task = cx
-        .background_executor()
-        .spawn(async move { read_capped(stdout, max_bytes, keep_tail) });
+        .ok_or_else(|| RemoteResolveError::Failed("git 没有 stderr".into()))?;
+
+    let out_task = cx.background_executor().spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stdout.take(4 * 1024).read_to_end(&mut buf);
+        buf
+    });
     let err_task = cx.background_executor().spawn(async move {
         let mut buf = Vec::new();
-        let mut limited = stderr.take(8 * 1024);
-        let _ = limited.read_to_end(&mut buf);
+        let _ = stderr.take(4 * 1024).read_to_end(&mut buf);
         buf
     });
 
-    let deadline = Instant::now() + FETCH_TIMEOUT;
+    let deadline = Instant::now() + GIT_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -243,90 +226,39 @@ pub(crate) async fn gh_exec(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(GhExecError::Failed("gh 超时".into()));
+                    return Err(RemoteResolveError::Failed("git remote 超时".into()));
                 }
                 cx.background_executor().timer(POLL_INTERVAL).await;
             }
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(GhExecError::Failed(err.to_string()));
+                return Err(RemoteResolveError::Failed(err.to_string()));
             }
         }
     };
-    let stdout = out_task.await.map_err(GhExecError::Failed)?;
+
     if !status.success() {
         let err_bytes = err_task.await;
-        let text = String::from_utf8_lossy(&err_bytes);
-        let line = first_stderr_line(&text);
-        return Err(GhExecError::Failed(if line.is_empty() {
-            format!("gh 退出码 {}", status.code().unwrap_or(-1))
-        } else {
-            // 分类需要看到 "not a git repository" 这类子串，保留截断后的全文。
-            let mut full = text.trim().to_owned();
-            if full.chars().count() > 800 {
-                full = full.chars().take(800).collect();
-            }
-            full
-        }));
-    }
-    if stdout.truncated && !keep_tail {
-        return Err(GhExecError::Failed("gh 输出超过上限".into()));
-    }
-    Ok(GhOutput {
-        bytes: stdout.bytes,
-        truncated: stdout.truncated,
-    })
-}
-
-struct CappedRead {
-    bytes: Vec<u8>,
-    truncated: bool,
-}
-
-fn read_capped(
-    mut reader: impl Read,
-    max_bytes: usize,
-    keep_tail: bool,
-) -> Result<CappedRead, String> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 8192];
-    let mut truncated = false;
-    loop {
-        let n = reader.read(&mut tmp).map_err(|err| err.to_string())?;
-        if n == 0 {
-            break;
+        let text = String::from_utf8_lossy(&err_bytes).to_ascii_lowercase();
+        if text.contains("not a git repository") {
+            return Err(RemoteResolveError::NotGitRepo);
         }
-        if keep_tail {
-            buf.extend_from_slice(&tmp[..n]);
-            if buf.len() > max_bytes {
-                truncated = true;
-                let drop_n = buf.len() - max_bytes;
-                buf.drain(..drop_n);
-            }
-        } else if truncated {
-            // 继续排空，避免子进程因管道写满阻塞到超时。
-        } else if buf.len() + n > max_bytes {
-            truncated = true;
-            buf.clear();
-        } else {
-            buf.extend_from_slice(&tmp[..n]);
+        if text.contains("no such remote") {
+            return Err(RemoteResolveError::NotGitHub(
+                "此工作区未配置 origin 远端".into(),
+            ));
         }
+        return Err(RemoteResolveError::Failed(
+            String::from_utf8_lossy(&err_bytes).trim().to_owned(),
+        ));
     }
-    Ok(CappedRead {
-        bytes: buf,
-        truncated,
-    })
-}
 
-fn first_stderr_line(text: &str) -> String {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
-        .chars()
-        .take(240)
-        .collect()
+    let out_bytes = out_task.await;
+    let raw_url = String::from_utf8_lossy(&out_bytes).trim().to_owned();
+    RepoSlug::from_remote_url(&raw_url).ok_or_else(|| {
+        RemoteResolveError::NotGitHub(format!("此工作区远端不是 GitHub：{raw_url}"))
+    })
 }
 
 fn should_strip_env_key(key: &str) -> bool {
@@ -347,11 +279,7 @@ fn scrub_env(cmd: &mut Command) {
             cmd.env(key, value);
         }
     }
-    cmd.env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GH_PAGER", "")
-        .env("NO_COLOR", "1")
-        .env("CLICOLOR", "0");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
 }
 
 #[cfg(test)]
@@ -367,6 +295,5 @@ mod tests {
         assert!(should_strip_env_key("DB_PASSWORD"));
         assert!(!should_strip_env_key("PATH"));
         assert!(!should_strip_env_key("HOME"));
-        assert!(!should_strip_env_key("GH_CONFIG_DIR"));
     }
 }

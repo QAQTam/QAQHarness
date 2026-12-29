@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/qaqh-github-types",
+    "crates/qaqh-github-auth",
+    "crates/qaqh-github-api",
+    "crates/qaqh-github-live",
+    "crates/qaqh-github",
+]
+
+[workspace.package]
+version = "27.13.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+qaqh-github-types = { path = "crates/qaqh-github-types" }
+qaqh-github-auth = { path = "crates/qaqh-github-auth" }
+qaqh-github-api = { path = "crates/qaqh-github-api" }
+qaqh-github-live = { path = "crates/qaqh-github-live" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "gzip"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "tls12", "std"] }
+futures-util = "0.3"
+url = "2"
+base64 = "0.23"
+sha2 = "0.11"
+hex = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tempfile = "3"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[profile.dev]
+incremental = true
+codegen-units = 16
+split-debuginfo = "unpacked"
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 16
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+string_slice = "deny"
+undocumented_unsafe_blocks = "deny"

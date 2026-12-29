@@ -1,0 +1,13 @@
+[package]
+name = "qaqh-github-types"
+description = "Pure domain DTOs, strict slug/URL validation, and status vocabulary for QAQHarness GitHub integration (zero network/async/serde_json)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -114,14 +114,8 @@ pub fn search(
             .border_t_1()
             .border_color(t.border_subtle)
             .children(matches.into_iter().map(|(entry_index, preview)| {
-                let collapse_work_trace = qaqh_gpui_kit::settings::get(cx)
-                    .behavior
-                    .collapse_work_trace;
-                let (target_index, trace_key) = crate::timeline::display_index_for_entry(
-                    store,
-                    collapse_work_trace,
-                    entry_index,
-                );
+                let (target_index, trace_key) =
+                    crate::timeline::display_index_for_entry(store, entry_index);
                 div()
                     .id(("search-hit", entry_index))
                     .flex_shrink_0()

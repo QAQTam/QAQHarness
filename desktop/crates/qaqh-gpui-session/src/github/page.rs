@@ -1,4 +1,4 @@
-//! 当前工作树的 GitHub 单页：PR 与这条 SHA 的检查。入口在 TitleBar 右侧 GitHub 标，画在独立抽屉里。点行选中，不打开浏览器。
+//! 当前工作树的 GitHub 单页：内置 OAuth App Device Flow 登录、PR 与 SHA 检查、重跑/取消操作与运行中 CI 实时 `backscroll` 流。
 
 use std::time::Instant;
 
@@ -15,11 +15,12 @@ use qaqh_gpui_kit::theme::Palette;
 use crate::store::SessionStore;
 
 use super::card::action_visual;
+use super::live_tail::LiveTailState;
 use super::parser::format_duration;
 use super::pulse::{CheckPulse, JobPulse, PulseSnapshot, ReviewDecision, RunDetail};
 use super::runner::GhAuthStatus;
-
-const LOGIN_CMD: &str = "gh auth login --hostname github.com";
+use super::tracker::DeviceLoginState;
+use super::types::{ActionConclusion, ActionRunStatus};
 
 pub fn render(
     store: &mut SessionStore,
@@ -36,13 +37,25 @@ pub fn render(
         .flex_col()
         .overflow_hidden();
 
-    if let Some(notice) = render_auth_notice(store.github.auth_status.as_ref(), t) {
+    if let Some(notice) = render_auth_notice(
+        store.github.auth_status.as_ref(),
+        store.github.device_login.as_ref(),
+        store.github.device_login_starting,
+        store.github.device_login_error.as_deref(),
+        t,
+        cx,
+    ) {
         column = column.child(div().px_2().pt_2().child(notice));
     }
 
-    if !matches!(store.github.auth_status, Some(GhAuthStatus::Ready)) {
+    if !store
+        .github
+        .auth_status
+        .as_ref()
+        .is_some_and(GhAuthStatus::is_ready)
+    {
         if store.github.auth_status.is_none() {
-            column = column.child(message("正在确认 gh 登录…", t));
+            column = column.child(message("正在读取 ~/.qaqh GitHub 凭据…", t));
         }
         return column;
     }
@@ -73,8 +86,25 @@ pub fn render(
     let detail = store.github.pulse.detail.clone();
     let detail_loading = store.github.pulse.detail_loading;
     let detail_fault = store.github.pulse.detail_fault.clone();
+    let action_busy = store.github.action_busy;
+    let action_notice = store.github.action_notice.clone();
+    let auth_meta = match store.github.auth_status.as_ref() {
+        Some(GhAuthStatus::Ready {
+            login,
+            has_web_session,
+        }) => (login.clone(), *has_web_session),
+        _ => (None, false),
+    };
 
-    column = column.child(identity_bar(&snapshot, age.as_deref(), refreshing, t, cx));
+    column = column.child(identity_bar(
+        &snapshot,
+        age.as_deref(),
+        refreshing,
+        auth_meta.0.as_deref(),
+        auth_meta.1,
+        t,
+        cx,
+    ));
     if let Some(fault) = fault {
         column = column.child(
             div()
@@ -83,6 +113,16 @@ pub fn render(
                 .text_xs()
                 .text_color(t.bad)
                 .child(SharedString::from(format!("刷新失败：{}", fault.message()))),
+        );
+    }
+    if let Some(notice) = action_notice {
+        column = column.child(
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(t.dim)
+                .child(SharedString::from(notice)),
         );
     }
 
@@ -94,9 +134,12 @@ pub fn render(
         detail.as_ref(),
         detail_loading,
         detail_fault.as_deref(),
+        &store.github.live_tail,
+        action_busy,
         wrap,
         split,
         t,
+        cx,
     );
     let body = if split {
         div()
@@ -124,11 +167,13 @@ fn identity_bar(
     snapshot: &PulseSnapshot,
     age: Option<&str>,
     refreshing: bool,
+    login: Option<&str>,
+    has_web_session: bool,
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> Div {
     let repo_url = snapshot.repo.url.clone();
-    let tip = identity_tip(snapshot);
+    let tip = identity_tip(snapshot, login, has_web_session);
     let sha = snapshot
         .head_sha
         .as_deref()
@@ -155,7 +200,7 @@ fn identity_bar(
         .child(
             Icon::new(IconName::Github)
                 .with_size(Size::XSmall)
-                .text_color(t.text),
+                .text_color(if has_web_session { t.ok } else { t.text }),
         )
         .child(
             div()
@@ -217,6 +262,16 @@ fn identity_bar(
             t.dim,
             t,
             move |_, _, cx| cx.open_url(&repo_url),
+        ))
+        .child(icon_button(
+            "gh-pulse-logout",
+            IconName::KeyRound,
+            "退出 GitHub 登录（清理 ~/.qaqh 凭据）",
+            t.faint,
+            t,
+            cx.listener(|store, _, _, cx| {
+                store.logout_github(cx);
+            }),
         ))
 }
 
@@ -308,15 +363,19 @@ fn check_row(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn detail_pane(
     snapshot: &PulseSnapshot,
     selected: Option<u64>,
     detail: Option<&RunDetail>,
     loading: bool,
     fault: Option<&str>,
+    live_tail: &LiveTailState,
+    action_busy: bool,
     wrap: bool,
     split: bool,
     t: &Palette,
+    cx: &mut Context<SessionStore>,
 ) -> Div {
     let mut pane = div()
         .flex_1()
@@ -339,6 +398,20 @@ fn detail_pane(
         return pane.child(message("选择一条检查", t));
     };
     let url = check.url.clone();
+    let is_running = matches!(
+        check.status,
+        ActionRunStatus::Queued | ActionRunStatus::InProgress
+    );
+    let can_rerun = matches!(
+        check.conclusion,
+        Some(
+            ActionConclusion::Failure
+                | ActionConclusion::TimedOut
+                | ActionConclusion::Cancelled
+                | ActionConclusion::ActionRequired
+        )
+    );
+
     pane = pane.child(
         div()
             .h(px(28.))
@@ -359,6 +432,30 @@ fn detail_pane(
                     .text_color(t.text)
                     .child(SharedString::from(check.name.clone())),
             )
+            .when(can_rerun, |row| {
+                row.child(icon_button(
+                    "gh-pulse-rerun-failed",
+                    IconName::RotateCcw,
+                    "重跑失败的任务",
+                    if action_busy { t.accent } else { t.dim },
+                    t,
+                    cx.listener(|store, _, _, cx| {
+                        store.rerun_selected_github_run(cx);
+                    }),
+                ))
+            })
+            .when(is_running, |row| {
+                row.child(icon_button(
+                    "gh-pulse-cancel-run",
+                    IconName::CircleStop,
+                    "取消正在运行的 workflow",
+                    if action_busy { t.warn } else { t.bad },
+                    t,
+                    cx.listener(|store, _, _, cx| {
+                        store.cancel_selected_github_run(cx);
+                    }),
+                ))
+            })
             .child(icon_button(
                 "gh-pulse-open-run",
                 IconName::ExternalLink,
@@ -368,6 +465,7 @@ fn detail_pane(
                 move |_, _, cx| cx.open_url(&url),
             )),
     );
+
     if loading && detail.is_none() {
         return pane.child(message("正在读取 job…", t));
     }
@@ -376,83 +474,114 @@ fn detail_pane(
     {
         return pane.child(message(fault, t));
     }
-    let Some(detail) = detail else {
-        return pane.child(message("正在读取 job…", t));
-    };
-    if let Some(step) = &detail.failed_step {
-        pane = pane.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(step.clone())),
+    if let Some(detail) = detail {
+        if let Some(step) = &detail.failed_step {
+            pane = pane.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(t.bad)
+                    .child(SharedString::from(step.clone())),
+            );
+        }
+        let mut jobs = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_1()
+            .py_1();
+        if detail.jobs.is_empty() {
+            jobs = jobs.child(message("没有 job", t));
+        }
+        for (index, job) in detail.jobs.iter().enumerate() {
+            jobs = jobs.child(job_row(index, job, t));
+        }
+        pane = pane.child(jobs);
+
+        if let Some(log) = detail.log_tail.clone() {
+            let title = if detail.log_truncated {
+                "失败日志 · 已截断"
+            } else {
+                "失败日志"
+            };
+            pane = append_log_block(pane, "gh-pulse-log", title, log, wrap, t);
+            return pane;
+        }
+    }
+
+    if live_tail.run_id == Some(id) && (live_tail.active || !live_tail.lines.is_empty()) {
+        let label = match &live_tail.step_label {
+            Some(step) => format!("实时日志 · {step}"),
+            None => "实时日志 · 等待进度行…".into(),
+        };
+        if let Some(degraded) = &live_tail.degraded {
+            pane = pane.child(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .text_xs()
+                    .text_color(t.warn)
+                    .child(SharedString::from(format!("实时降级：{degraded}"))),
+            );
+        }
+        pane = append_log_block(
+            pane,
+            "gh-pulse-live-log",
+            &label,
+            live_tail.joined_text(),
+            wrap,
+            t,
         );
     }
-    let mut jobs = div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .px_1()
-        .py_1();
-    if detail.jobs.is_empty() {
-        jobs = jobs.child(message("没有 job", t));
-    }
-    for (index, job) in detail.jobs.iter().enumerate() {
-        jobs = jobs.child(job_row(index, job, t));
-    }
-    pane = pane.child(jobs);
-    let log = detail.log_tail.clone();
-    if let Some(log) = log {
-        let copy = log.clone();
-        pane = pane.child(
-            div()
-                .px_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child(if detail.log_truncated {
-                            "失败日志 · 已截断"
-                        } else {
-                            "失败日志"
-                        }),
-                )
-                .child(icon_button(
-                    "gh-pulse-copy-log",
-                    IconName::Copy,
-                    "复制日志",
-                    t.dim,
-                    t,
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    },
-                )),
-        );
-        pane = pane.child(
-            div()
-                .id("gh-pulse-log")
-                .flex_1()
-                .min_h_0()
-                .px_2()
-                .pb_2()
-                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                .text_xs()
-                .text_color(t.text)
-                .when(!wrap, |block| block.whitespace_nowrap())
-                .overflow_y_scrollbar()
-                .child(if log.is_empty() {
-                    SharedString::from("没有失败日志")
-                } else {
-                    SharedString::from(log)
-                }),
-        );
-    }
+
     pane
+}
+
+fn append_log_block(pane: Div, id: &'static str, title: &str, log: String, wrap: bool, t: &Palette) -> Div {
+    let copy = log.clone();
+    pane.child(
+        div()
+            .px_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child(SharedString::from(title.to_owned())),
+            )
+            .child(icon_button(
+                SharedString::from(format!("{id}-copy")),
+                IconName::Copy,
+                "复制日志",
+                t.dim,
+                t,
+                move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                },
+            )),
+    )
+    .child(
+        div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .pb_2()
+            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+            .text_xs()
+            .text_color(t.text)
+            .when(!wrap, |block| block.whitespace_nowrap())
+            .overflow_y_scrollbar()
+            .child(if log.is_empty() {
+                SharedString::from("暂无日志输出")
+            } else {
+                SharedString::from(log)
+            }),
+    )
 }
 
 fn job_row(index: usize, job: &JobPulse, t: &Palette) -> AnyElement {
@@ -489,14 +618,23 @@ fn branch_label(snapshot: &PulseSnapshot) -> String {
     }
 }
 
-fn identity_tip(snapshot: &PulseSnapshot) -> String {
-    match &snapshot.pull {
+fn identity_tip(snapshot: &PulseSnapshot, login: Option<&str>, has_web_session: bool) -> String {
+    let head = match &snapshot.pull {
         Some(pull) => format!("{} → {}\n{}", pull.head, pull.base, pull.title),
         None if snapshot.detached => "游离 HEAD".into(),
         None => snapshot
             .branch
             .clone()
             .unwrap_or_else(|| "无关联 PR".into()),
+    };
+    let mode = if has_web_session {
+        "OAuth + 实时 Web"
+    } else {
+        "OAuth REST"
+    };
+    match login {
+        Some(user) => format!("{head}\n@{user} · {mode}"),
+        None => format!("{head}\n{mode}"),
     }
 }
 
@@ -533,16 +671,101 @@ fn meta_chip(label: String, color: Hsla) -> Div {
         .child(SharedString::from(label))
 }
 
-fn render_auth_notice(status: Option<&GhAuthStatus>, t: &Palette) -> Option<Div> {
-    let (icon, message, copy_cmd) = match status? {
-        GhAuthStatus::Ready => return None,
-        GhAuthStatus::MissingTool => (IconName::TriangleAlert, "未检测到 gh CLI".to_owned(), None),
+fn render_auth_notice(
+    status: Option<&GhAuthStatus>,
+    device: Option<&DeviceLoginState>,
+    starting: bool,
+    login_error: Option<&str>,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> Option<Div> {
+    if let Some(dev) = device {
+        let code = dev.user_code.clone();
+        let uri = dev.verification_uri.clone();
+        return Some(
+            div()
+                .px_2()
+                .py_1()
+                .rounded(px(RADIUS_CONTROL))
+                .bg(soft(t.accent, 0.10))
+                .border_1()
+                .border_color(soft(t.accent, 0.28))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(
+                            Icon::new(IconName::KeyRound)
+                                .with_size(Size::XSmall)
+                                .text_color(t.accent),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                                .text_xs()
+                                .text_color(t.text)
+                                .child(SharedString::from(format!("验证码：{}", dev.user_code))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(icon_button(
+                            "gh-copy-device-code",
+                            IconName::Copy,
+                            "复制验证码",
+                            t.accent,
+                            t,
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                            },
+                        ))
+                        .child(icon_button(
+                            "gh-open-device-uri",
+                            IconName::ExternalLink,
+                            "打开 GitHub 授权页",
+                            t.accent,
+                            t,
+                            move |_, _, cx| cx.open_url(&uri),
+                        ))
+                        .child(icon_button(
+                            "gh-cancel-device-login",
+                            IconName::X,
+                            "取消登录",
+                            t.dim,
+                            t,
+                            cx.listener(|store, _, _, cx| {
+                                store.cancel_github_device_login(cx);
+                            }),
+                        )),
+                ),
+        );
+    }
+
+    let (icon, message, show_login) = match status? {
+        GhAuthStatus::Ready { .. } => return None,
         GhAuthStatus::Unauthenticated(_) => (
             IconName::KeyRound,
-            format!("未登录：{LOGIN_CMD}"),
-            Some(LOGIN_CMD),
+            if starting {
+                "正在申请 GitHub 设备码…".to_owned()
+            } else if let Some(err) = login_error {
+                format!("登录失败：{err}")
+            } else {
+                "未登录 GitHub（OAuth 凭据存 ~/.qaqh）".to_owned()
+            },
+            true,
         ),
-        GhAuthStatus::Unavailable(reason) => (IconName::CircleAlert, reason.clone(), None),
+        GhAuthStatus::Unavailable(reason) => (IconName::CircleAlert, reason.clone(), true),
     };
 
     Some(
@@ -568,33 +791,37 @@ fn render_auth_notice(status: Option<&GhAuthStatus>, t: &Palette) -> Option<Div>
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
                             .text_xs()
                             .text_color(t.warn)
                             .child(SharedString::from(message)),
                     ),
             )
-            .when_some(copy_cmd, |el, cmd| {
+            .when(show_login, |el| {
                 el.child(
                     div()
-                        .id("gh-copy-login-cmd")
-                        .size(px(20.))
-                        .flex_shrink_0()
-                        .rounded(px(RADIUS_CHIP))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(soft(t.warn, 0.20)))
-                        .tooltip(|window, cx| Tooltip::new("复制登录命令").build(window, cx))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_owned()));
-                        })
-                        .child(
-                            Icon::new(IconName::Copy)
-                                .with_size(Size::XSmall)
-                                .text_color(t.warn),
-                        ),
+                        .gap_1()
+                        .child(icon_button(
+                            "gh-recheck-auth",
+                            IconName::RefreshCw,
+                            "重新读取 ~/.qaqh 凭据",
+                            t.dim,
+                            t,
+                            cx.listener(|store, _, _, cx| {
+                                store.check_github_auth(true, cx);
+                            }),
+                        ))
+                        .child(icon_button(
+                            "gh-start-device-login",
+                            IconName::KeyRound,
+                            "通过 GitHub OAuth 登录",
+                            t.warn,
+                            t,
+                            cx.listener(|store, _, _, cx| {
+                                store.start_github_device_login(cx);
+                            }),
+                        )),
                 )
             }),
     )

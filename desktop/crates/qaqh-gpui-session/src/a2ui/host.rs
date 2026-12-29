@@ -359,9 +359,7 @@ fn segment_containing(
 fn item_index_for_entry(items: &[TimelineItem], entry_idx: usize) -> Option<usize> {
     items.iter().position(|item| match item {
         TimelineItem::Single(idx) => *idx == entry_idx,
-        TimelineItem::ToolBurst { indices, .. } | TimelineItem::WorkTrace { indices, .. } => {
-            indices.contains(&entry_idx)
-        }
+        TimelineItem::WorkTrace { indices, .. } => indices.contains(&entry_idx),
         TimelineItem::TurnOutcome(_) | TimelineItem::Surface(_) | TimelineItem::Optimistic(_) => {
             false
         }
@@ -478,7 +476,7 @@ mod tests {
                 trace_key: "trace-2".into(),
                 turn_id: Some(TurnId::new("turn-1").unwrap()),
                 indices: vec![2, 3],
-                attach_live_tail: false,
+                settled: true,
             },
             TimelineItem::Single(4),
         ];
@@ -544,7 +542,7 @@ mod tests {
                 trace_key: "trace-1".into(),
                 turn_id: Some(tid.clone()),
                 indices: vec![1],
-                attach_live_tail: false,
+                settled: false,
             },
             TimelineItem::TurnOutcome(tid),
         ];

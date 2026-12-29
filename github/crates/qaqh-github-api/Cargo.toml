@@ -1,0 +1,19 @@
+[package]
+name = "qaqh-github-api"
+description = "Official GitHub REST API client backed by OAuth App Bearer tokens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qaqh-github-types = { workspace = true }
+qaqh-github-auth = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

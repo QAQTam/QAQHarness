@@ -651,7 +651,7 @@ impl AsyncTool for ReadImageTool {
     fn mode_membership(&self) -> ToolModeMembership {
         ToolModeMembership {
             ptc_wrapped: true,
-            standard_direct: false,
+            standard_direct: true,
             minimal: false,
             minimal_b: false,
             minimal_c: false,

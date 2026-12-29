@@ -228,16 +228,14 @@ mod tests {
                 Some(DeliveryState::Sending),
                 "发送即进入 Sending 投递态"
             );
-            for collapse in [false, true] {
-                let projection = build_timeline_items(store, collapse);
-                assert!(
-                    matches!(
-                        projection.items.last(),
-                        Some(TimelineItem::Optimistic(text)) if text == "检查一下"
-                    ),
-                    "collapse={collapse} 投影末尾必须是乐观用户气泡"
-                );
-            }
+            let projection = build_timeline_items(store);
+            assert!(
+                matches!(
+                    projection.items.last(),
+                    Some(TimelineItem::Optimistic(text)) if text == "检查一下"
+                ),
+                "投影末尾必须是乐观用户气泡"
+            );
         });
     }
 
@@ -272,16 +270,14 @@ mod tests {
                 store.outbox.as_ref().map(|outbox| outbox.state),
                 Some(DeliveryState::Succeeded)
             );
-            for collapse in [false, true] {
-                let projection = build_timeline_items(store, collapse);
-                assert!(
-                    !projection
-                        .items
-                        .iter()
-                        .any(|item| matches!(item, TimelineItem::Optimistic(_))),
-                    "权威用户块到达后不得残留乐观气泡"
-                );
-            }
+            let projection = build_timeline_items(store);
+            assert!(
+                !projection
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, TimelineItem::Optimistic(_))),
+                "权威用户块到达后不得残留乐观气泡"
+            );
         });
     }
 
@@ -313,7 +309,7 @@ mod tests {
                 "被拒后必须恢复草稿文本"
             );
             assert_eq!(store.attachments.len(), 1, "被拒后必须恢复附件");
-            let projection = build_timeline_items(store, false);
+            let projection = build_timeline_items(store);
             assert!(
                 !projection
                     .items

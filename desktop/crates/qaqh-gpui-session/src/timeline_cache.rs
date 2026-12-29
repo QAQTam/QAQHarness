@@ -27,13 +27,12 @@ pub(crate) struct TimelineProjectionKey {
     arg_stream_len: usize,
     wanted_blobs_len: usize,
     settings_rev: Option<u64>,
-    collapse_work_trace: bool,
     optimistic: Option<(InputId, DeliveryState)>,
 }
 
 impl TimelineProjectionKey {
     #[inline]
-    pub(crate) fn of(store: &SessionStore, collapse_work_trace: bool) -> Self {
+    pub(crate) fn of(store: &SessionStore) -> Self {
         Self {
             seq: store.seq,
             timeline_epoch: store.timeline_epoch,
@@ -51,7 +50,6 @@ impl TimelineProjectionKey {
             arg_stream_len: store.arg_stream.len(),
             wanted_blobs_len: store.wanted_blobs.len(),
             settings_rev: store.settings.as_ref().map(|s| s.settings_revision),
-            collapse_work_trace,
             optimistic: crate::optimistic::key_fingerprint(store),
         }
     }
@@ -69,9 +67,8 @@ pub(crate) struct TimelineProjectionCache {
 /// 获取当前帧的时间线投影；返回 `(items, live_tail_attached, live_tail_key, live_tail_turn_id, rebuilt)`。
 pub(crate) fn resolve(
     store: &mut SessionStore,
-    collapse_work_trace: bool,
 ) -> (Arc<Vec<TimelineItem>>, bool, String, Option<TurnId>, bool) {
-    let key = TimelineProjectionKey::of(store, collapse_work_trace);
+    let key = TimelineProjectionKey::of(store);
     if let Some(cache) = store.timeline_cache.as_ref()
         && cache.key == key
     {
@@ -84,7 +81,7 @@ pub(crate) fn resolve(
         );
     }
 
-    let projection = build_timeline_items(store, collapse_work_trace);
+    let projection = build_timeline_items(store);
     let items = Arc::new(projection.items);
     let live_tail_attached = projection.live_tail_attached;
     let live_tail_key = projection.live_tail_key;

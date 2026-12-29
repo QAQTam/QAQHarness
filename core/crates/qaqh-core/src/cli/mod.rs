@@ -3,6 +3,7 @@
 use crate::init_file_logging;
 
 mod desktop;
+mod github;
 mod marketplace;
 mod mcp;
 mod ops;
@@ -35,6 +36,7 @@ pub fn run() {
         Some("todo") => std::process::exit(ops::todo_cli(&args[1..])),
         Some("tool") => std::process::exit(tool::run(&args[1..])),
         Some("mcp") => std::process::exit(mcp::mcp_cli(&args[1..])),
+        Some("github") => std::process::exit(github::github_cli(&args[1..])),
         Some("marketplace") => std::process::exit(marketplace::marketplace_cli(&args[1..])),
         Some("resume" | "doctor") => std::process::exit(tui::run(&args)),
         Some("--desktop") => std::process::exit(desktop::run(&args[1..])),
@@ -43,7 +45,7 @@ pub fn run() {
         Some(flag) if flag.starts_with('-') => std::process::exit(tui::run(&args)),
         Some(command) => {
             eprintln!("unknown command: {command}");
-            eprintln!("expected serve, run, tool, acp, status, stop, todo, mcp, marketplace, resume, doctor, --desktop, --version, --help");
+            eprintln!("expected serve, run, tool, acp, status, stop, todo, mcp, github, marketplace, resume, doctor, --desktop, --version, --help");
             std::process::exit(2);
         }
         None => std::process::exit(tui::run(&args)),

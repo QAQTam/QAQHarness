@@ -259,7 +259,7 @@ fn desktop_system_prompt(
     if present("tool_search") {
         prompt.push_str(
             "\n[Tools]\n\
-             Extra capabilities (git worktree, subagents, `ask`, `mcp`, `web_fetch`, `read_image`, `delete`) are deferred.\n\
+             Extra capabilities (git worktree, subagents, `ask`, `mcp`, `web_fetch`, `delete`) are deferred.\n\
              Call `tool_search` (keyword or `*`) for parameter schemas, then call the discovered tool directly by its exact name.\n\
              Load detailed manuals via `skill_list` before complex tools (`qaqh-apply-patch`, `qaqh-ask`, `qaqh-a2ui`, `qaqh-tool-search`).\n\
              For structured dashboards, comparisons, or interactive native panels, load `qaqh-a2ui` and invoke `a2ui` directly instead of dumping UI JSON or repeating card data in prose.\n",

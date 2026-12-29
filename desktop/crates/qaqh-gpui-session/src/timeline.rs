@@ -1,6 +1,6 @@
 //! 时间线渲染(DESIGN LAW v3.0 · v5.0.0):
 //! - 纯净悬浮主舞台:去掉冗余会话头,专注叙事阅读与交互;
-//! - Antigravity 无框轨迹脊柱(ToolBurst / Thinking):左侧 1px 脊柱 + 物理弹簧 MotionReveal;
+//! - 工作段:没有助手正文时限高视窗,正文发出后收成一行「已工作」;
 //! - 中性扫光思考态 + 底部 20px 渐隐过渡 + 无空白常驻 footer。
 
 use std::collections::HashSet;
@@ -37,8 +37,7 @@ use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 
 use crate::activity_phrase::{
-    extract_streaming_description, live_answer_phrase, live_work_phrase, summarize_burst,
-    summarize_work_trace, tool_description,
+    extract_streaming_description, live_answer_phrase, live_work_phrase, tool_description,
 };
 use crate::store::{ArgStream, SessionStore};
 use crate::tool_file_label;
@@ -51,18 +50,16 @@ pub(crate) fn content_text(store: &SessionStore, content: &ContentRef) -> String
     store.content_text(content)
 }
 
-/// 视图投影条目:单条、连续成功工具归组(展开模式)、或限高过程轨迹视窗(折叠模式)。
+/// 视图投影条目:用户/助手正文单条,或一段工作(限高视窗 / 收成一行)。
 pub(crate) enum TimelineItem {
     Single(usize),
-    ToolBurst {
-        group_id: usize,
-        indices: Vec<usize>,
-    },
+    /// 一段连续的思考与工具。`settled` 时助手正文已发出,收成一行「已工作」;
+    /// 否则还没有助手正文,渲染为限高视窗。
     WorkTrace {
         trace_key: String,
         turn_id: Option<TurnId>,
         indices: Vec<usize>,
-        attach_live_tail: bool,
+        settled: bool,
     },
     TurnOutcome(TurnId),
     Surface(String),
@@ -95,22 +92,6 @@ fn is_trace_foldable_tool_view(store: &SessionStore, tool: &ToolCallView) -> boo
     tool.status != ToolCallStatus::AwaitingInteraction
 }
 
-fn is_groupable_tool(store: &SessionStore, block: &BlockView) -> bool {
-    if block.kind != BlockKind::ToolCall {
-        return false;
-    }
-    let Some(call_id) = block.tool_call_id.as_ref() else {
-        return false;
-    };
-    let Some(tool) = find_tool(store, call_id) else {
-        return false;
-    };
-    if crate::handoff_facts::handoff_facts(tool, |content| store.content_text(content)).is_some() {
-        return false;
-    }
-    tool.status == ToolCallStatus::Succeeded
-}
-
 fn has_live_answer_stream(store: &SessionStore) -> bool {
     store
         .streaming
@@ -134,12 +115,10 @@ fn is_live_unreferenced_tool(referenced: &HashSet<&ToolCallId>, tool: &ToolCallV
 }
 
 fn has_live_foldable_tail(store: &SessionStore) -> bool {
-    let unfold_live = store.uncollapsed_reasoning_active();
-    let has_live_reasoning = store.streaming.iter().any(|(_, kind, text)| {
-        *kind != BlockKind::Answer
-            && !(*kind == BlockKind::Reasoning && unfold_live)
-            && has_assistant_text(*kind, text)
-    });
+    let has_live_reasoning = store
+        .streaming
+        .iter()
+        .any(|(_, kind, text)| *kind == BlockKind::Reasoning && has_assistant_text(*kind, text));
     if has_live_reasoning || !store.arg_stream.is_empty() {
         return true;
     }
@@ -188,71 +167,9 @@ fn append_orphan_turn_outcomes(
     }
 }
 
-pub(crate) fn build_timeline_items(
-    store: &SessionStore,
-    collapse_work_trace: bool,
-) -> TimelineProjection {
+pub(crate) fn build_timeline_items(store: &SessionStore) -> TimelineProjection {
     let mut emitted_turns: HashSet<TurnId> = HashSet::new();
     let has_live_answer = has_live_answer_stream(store);
-    if !collapse_work_trace {
-        let mut items = Vec::new();
-        let mut burst: Vec<usize> = Vec::new();
-        let mut current_turn: Option<TurnId> = None;
-        let flush = |burst: &mut Vec<usize>, items: &mut Vec<TimelineItem>| {
-            if burst.len() >= 2 {
-                let group_id = burst[0];
-                items.push(TimelineItem::ToolBurst {
-                    group_id,
-                    indices: std::mem::take(burst),
-                });
-            } else if let Some(single) = burst.pop() {
-                items.push(TimelineItem::Single(single));
-            }
-        };
-        let flush_turn = |current_turn: &mut Option<TurnId>,
-                          items: &mut Vec<TimelineItem>,
-                          emitted_turns: &mut HashSet<TurnId>| {
-            if let Some(tid) = current_turn.take()
-                && visible_terminal_for_turn(&store.turns, &tid).is_some()
-                && emitted_turns.insert(tid.clone())
-            {
-                items.push(TimelineItem::TurnOutcome(tid));
-            }
-        };
-
-        for (index, entry) in store.entries.iter().enumerate() {
-            if hidden_timeline_entry(store, entry) {
-                continue;
-            }
-            if let Some(tid) = entry.turn_id.as_ref()
-                && current_turn.as_ref() != Some(tid)
-            {
-                flush(&mut burst, &mut items);
-                flush_turn(&mut current_turn, &mut items, &mut emitted_turns);
-                current_turn = Some(tid.clone());
-            }
-            if is_groupable_tool(store, entry) {
-                burst.push(index);
-            } else {
-                flush(&mut burst, &mut items);
-                items.push(TimelineItem::Single(index));
-            }
-        }
-        flush(&mut burst, &mut items);
-        flush_turn(&mut current_turn, &mut items, &mut emitted_turns);
-        append_orphan_turn_outcomes(&mut items, &store.turns, &emitted_turns);
-        crate::a2ui::host::inject_surface_items(store, &mut items);
-        crate::optimistic::push_item(store, &mut items);
-        return TimelineProjection {
-            items,
-            live_tail_attached: false,
-            live_tail_key: format!("trace-{}", store.entries.len()),
-            live_tail_turn_id: store.current_turn_id.clone(),
-        };
-    }
-
-    // 按用户轮次分段:助手每次发言(Answer)一律按原始时间序直接展现,绝不撤回或误折最终回复;
-    // 发言之间连续的思考与工具调用按顺序归入 WorkTrace 折叠块。
     let mut turn_bounds: Vec<usize> = store
         .entries
         .iter()
@@ -275,20 +192,21 @@ pub(crate) fn build_timeline_items(
             .iter()
             .find_map(entry_turn_id);
 
-        let mut trace_indices: Vec<usize> = Vec::new();
-        let mut trace_anchor = last_non_foldable_anchor;
-        let flush_trace = |trace_indices: &mut Vec<usize>,
-                           items: &mut Vec<TimelineItem>,
-                           anchor: usize,
-                           turn_id: &Option<TurnId>| {
-            if trace_indices.is_empty() {
+        let mut segment: Vec<usize> = Vec::new();
+        let mut segment_anchor = last_non_foldable_anchor;
+        let flush = |segment: &mut Vec<usize>,
+                     items: &mut Vec<TimelineItem>,
+                     anchor: usize,
+                     settled: bool,
+                     turn_id: &Option<TurnId>| {
+            if segment.is_empty() {
                 return;
             }
             items.push(TimelineItem::WorkTrace {
                 trace_key: format!("trace-{anchor}"),
                 turn_id: turn_id.clone(),
-                indices: std::mem::take(trace_indices),
-                attach_live_tail: false,
+                indices: std::mem::take(segment),
+                settled,
             });
         };
 
@@ -305,22 +223,24 @@ pub(crate) fn build_timeline_items(
                     .as_ref()
                     .and_then(|call_id| find_tool(store, call_id))
                     .is_some_and(|tool| is_trace_foldable_tool_view(store, tool)),
-                BlockKind::Reasoning => !qwen4_reasoning_unfolded(store, entry.model.as_deref()),
+                BlockKind::Reasoning => true,
                 BlockKind::Answer | BlockKind::User | BlockKind::System => false,
             };
-
             if foldable {
-                if trace_indices.is_empty() {
-                    trace_anchor = last_non_foldable_anchor;
+                if segment.is_empty() {
+                    segment_anchor = last_non_foldable_anchor;
                 }
-                trace_indices.push(index);
+                segment.push(index);
             } else {
-                flush_trace(&mut trace_indices, &mut items, trace_anchor, &turn_id);
+                let settled = entry.kind == BlockKind::Answer;
+                if settled || !segment.is_empty() {
+                    flush(&mut segment, &mut items, segment_anchor, settled, &turn_id);
+                }
                 items.push(TimelineItem::Single(index));
                 last_non_foldable_anchor = index + 1;
             }
         }
-        flush_trace(&mut trace_indices, &mut items, trace_anchor, &turn_id);
+        flush(&mut segment, &mut items, segment_anchor, false, &turn_id);
         if let Some(tid) = turn_id.as_ref()
             && visible_terminal_for_turn(&store.turns, tid).is_some()
             && emitted_turns.insert(tid.clone())
@@ -330,17 +250,21 @@ pub(crate) fn build_timeline_items(
     }
     append_orphan_turn_outcomes(&mut items, &store.turns, &emitted_turns);
 
-    let live_foldable = has_live_foldable_tail(store);
-    let can_attach = (live_foldable || (store.is_running() && !has_live_answer))
-        && matches!(items.last(), Some(TimelineItem::WorkTrace { .. }));
+    let can_attach = has_live_foldable_tail(store) || (store.is_running() && !has_live_answer);
     let mut live_tail_attached = false;
+    let mut live_tail_key = format!("trace-{last_non_foldable_anchor}");
     if can_attach
-        && let Some(TimelineItem::WorkTrace {
-            attach_live_tail, ..
-        }) = items.last_mut()
+        && let Some(pos) = items
+            .iter()
+            .rposition(|item| !matches!(item, TimelineItem::TurnOutcome(_)))
+        && let TimelineItem::WorkTrace {
+            trace_key,
+            settled: false,
+            ..
+        } = &items[pos]
     {
-        *attach_live_tail = true;
         live_tail_attached = true;
+        live_tail_key = trace_key.clone();
     }
     crate::a2ui::host::inject_surface_items(store, &mut items);
     crate::optimistic::push_item(store, &mut items);
@@ -348,28 +272,27 @@ pub(crate) fn build_timeline_items(
     TimelineProjection {
         items,
         live_tail_attached,
-        live_tail_key: format!("trace-{last_non_foldable_anchor}"),
+        live_tail_key,
         live_tail_turn_id: store.current_turn_id.clone(),
     }
 }
 
-/// 搜索跳转索引映射:原始 entry 下标 → (投影列表项下标, 若位于折叠 WorkTrace 内则返回 trace_key)。
+/// 搜索跳转:原始 entry 下标 → (投影下标, 若在已收口工作段内则返回 key 以便展开)。
 pub(crate) fn display_index_for_entry(
     store: &SessionStore,
-    collapse_work_trace: bool,
     entry_index: usize,
 ) -> (usize, Option<String>) {
-    let projection = build_timeline_items(store, collapse_work_trace);
+    let projection = build_timeline_items(store);
     for (idx, item) in projection.items.iter().enumerate() {
         match item {
             TimelineItem::Single(index) if *index == entry_index => return (idx, None),
-            TimelineItem::ToolBurst { indices, .. } if indices.contains(&entry_index) => {
-                return (idx, None);
-            }
             TimelineItem::WorkTrace {
-                trace_key, indices, ..
+                trace_key,
+                indices,
+                settled,
+                ..
             } if indices.contains(&entry_index) => {
-                return (idx, Some(trace_key.clone()));
+                return (idx, settled.then(|| trace_key.clone()));
             }
             _ => {}
         }
@@ -618,10 +541,13 @@ fn tool_status_line(name: &str, title: String, status: ToolCallStatus, t: &Palet
         .child(div().min_w_0().truncate().child(SharedString::from(title)))
 }
 
-/// 折叠行状态 icon:loader(运行时旋转)/圈对/圈叹号。
-fn tool_status_icon(call_id: &ToolCallId, status: ToolCallStatus, t: &Palette) -> AnyElement {
+fn tool_status_icon(
+    call_id: &ToolCallId,
+    status: ToolCallStatus,
+    t: &Palette,
+) -> Option<AnyElement> {
     let (name, spin) = match status {
-        ToolCallStatus::Succeeded => (IconName::CircleCheck, false),
+        ToolCallStatus::Succeeded => return None,
         ToolCallStatus::Failed | ToolCallStatus::Cancelled => (IconName::CircleAlert, false),
         ToolCallStatus::Pending => (IconName::LoaderCircle, false),
         _ => (IconName::LoaderCircle, true),
@@ -629,7 +555,7 @@ fn tool_status_icon(call_id: &ToolCallId, status: ToolCallStatus, t: &Palette) -
     let icon = Icon::new(name)
         .with_size(Size::XSmall)
         .text_color(state_color(status, t));
-    if spin {
+    Some(if spin {
         icon.with_animation(
             SharedString::from(format!("tool-spin-{}", call_id.as_str())),
             Animation::new(std::time::Duration::from_millis(900)).repeat(),
@@ -638,7 +564,7 @@ fn tool_status_icon(call_id: &ToolCallId, status: ToolCallStatus, t: &Palette) -
         .into_any_element()
     } else {
         icon.into_any_element()
-    }
+    })
 }
 
 fn tool_exec_icon(
@@ -659,7 +585,7 @@ fn tool_toggle(
     entity: &Entity<SessionStore>,
     call_id: &ToolCallId,
     expanded: bool,
-    status: AnyElement,
+    status: Option<AnyElement>,
     category: AppIcon,
     title: String,
     delta: Option<(usize, usize)>,
@@ -676,9 +602,9 @@ fn tool_toggle(
         )))
         .flex()
         .items_center()
-        .gap_2()
-        .px_2p5()
-        .py_1p5()
+        .gap_1p5()
+        .px_2()
+        .py_0p5()
         .rounded(px(RADIUS_CONTROL))
         .text_xs()
         .text_color(t.dim)
@@ -690,8 +616,8 @@ fn tool_toggle(
         });
     }
     row.hover(|style| style.bg(t.hover).text_color(t.text))
-        .child(div().flex_shrink_0().child(status))
-        .child(render_app_icon(category, 14.0, t.dim))
+        .children(status.map(|status| div().flex_shrink_0().child(status)))
+        .child(render_app_icon(category, 12.0, t.dim))
         .child(
             div()
                 .flex_1()
@@ -1458,140 +1384,6 @@ fn tool_card(
     card
 }
 
-/// 连续成功工具调用「无框轨迹脊柱」:Antigravity 极简紧凑行 + 1px 左侧脊柱 + MotionReveal 弹簧展开。
-fn tool_burst_card(
-    window: &mut Window,
-    cx: &mut gpui_kit::App,
-    entity: &Entity<SessionStore>,
-    group_id: usize,
-    indices: &[usize],
-    t: &Palette,
-    tail_max: usize,
-) -> Div {
-    let animate_motion = effective_motion(cx) != MotionLevel::Off;
-    let (expanded, summary) = {
-        let store = entity.read(cx);
-        (
-            store.expanded_groups.contains(&group_id),
-            summarize_burst(store, indices),
-        )
-    };
-    let weak = entity.downgrade();
-    let header = div()
-        .id(SharedString::from(format!("tool-burst-{group_id}")))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_2()
-        .py_1()
-        .rounded(px(RADIUS_CHIP))
-        .cursor_pointer()
-        .hover(|style| style.bg(t.hover))
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, |store, cx| {
-                if !store.expanded_groups.remove(&group_id) {
-                    store.expanded_groups.insert(group_id);
-                }
-                cx.notify();
-            });
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .flex_1()
-                .child(
-                    Icon::new(IconName::CircleCheck)
-                        .with_size(Size::XSmall)
-                        .text_color(t.ok),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.dim)
-                        .truncate()
-                        .child(SharedString::from(summary)),
-                ),
-        )
-        .child(spring_chevron(
-            SharedString::from(format!("burst-chev-{group_id}")),
-            expanded,
-            t.faint,
-            animate_motion,
-        ));
-
-    let entity_for_spine = entity.clone();
-    let indices_owned = indices.to_vec();
-    let t_copy = *t;
-    let revealed = accordion_reveal(
-        SharedString::from(format!("burst-reveal-{group_id}")),
-        expanded,
-        window,
-        cx,
-        move |cx| {
-            let store = entity_for_spine.read(cx);
-            let mut spine = div()
-                .mt_1()
-                .ml_2p5()
-                .pl_3()
-                .border_l_1()
-                .border_color(t_copy.border_subtle)
-                .flex()
-                .flex_col()
-                .gap_1();
-            for &idx in &indices_owned {
-                if let Some(call_id) = store
-                    .entries
-                    .get(idx)
-                    .filter(|block| block.kind == BlockKind::ToolCall)
-                    .and_then(|block| block.tool_call_id.as_ref())
-                    && let Some(tool) = store
-                        .tools
-                        .iter()
-                        .find(|tool| &tool.tool_call_id == call_id)
-                {
-                    spine = spine.child(tool_card(
-                        cx,
-                        store,
-                        &entity_for_spine,
-                        tool,
-                        &t_copy,
-                        tail_max,
-                    ));
-                }
-            }
-            spine.into_any_element()
-        },
-    );
-
-    div().flex().flex_col().child(header).children(revealed)
-}
-
-fn format_elapsed_cn(ms: u64, live: bool) -> Option<String> {
-    if ms == 0 && !live {
-        return None;
-    }
-    if ms < 1_000 {
-        return Some(if live {
-            "0秒".to_owned()
-        } else {
-            format!("{ms}ms")
-        });
-    }
-    let secs = ms / 1_000;
-    if secs < 60 {
-        Some(format!("{secs}秒"))
-    } else if secs < 3_600 {
-        Some(format!("{}分{}秒", secs / 60, secs % 60))
-    } else {
-        Some(format!("{}小时{}分", secs / 3_600, (secs % 3_600) / 60))
-    }
-}
-
 fn work_trace_elapsed_ms(
     store: &SessionStore,
     trace_key: &str,
@@ -1725,9 +1517,68 @@ fn render_arg_stream_item(
         .into_any_element()
 }
 
-/// 折叠模式下的「工作过程有限视窗」:
-/// - 进行中默认展开为固定上限高度(224px)内部可滚动视窗 + 上下渐隐遮罩 + 实时计时;
-/// - 收口后默认折叠为单行摘要 + 耗时,随时可手风琴展开回看历史步骤。
+fn worked_line(ms: Option<u64>) -> String {
+    let Some(ms) = ms else {
+        return "已工作".to_owned();
+    };
+    let secs = ms / 1_000;
+    if secs < 60 {
+        format!("已工作 {secs}秒")
+    } else if secs < 3_600 {
+        format!("已工作 {}分钟{}秒", secs / 60, secs % 60)
+    } else {
+        format!("已工作 {}小时{}分钟", secs / 3_600, (secs % 3_600) / 60)
+    }
+}
+
+fn viewport_title(store: &SessionStore, indices: &[usize], live: bool) -> String {
+    let mut latest: Option<String> = None;
+    for &idx in indices {
+        let Some(call_id) = store
+            .entries
+            .get(idx)
+            .filter(|block| block.kind == BlockKind::ToolCall)
+            .and_then(|block| block.tool_call_id.as_ref())
+        else {
+            continue;
+        };
+        if let Some(tool) = find_tool(store, call_id)
+            && let Some(desc) = tool_description(tool)
+        {
+            latest = Some(desc.to_string());
+        }
+    }
+    if live {
+        let referenced: HashSet<&ToolCallId> = store
+            .entries
+            .iter()
+            .filter_map(|block| block.tool_call_id.as_ref())
+            .collect();
+        for tool in &store.tools {
+            if is_live_unreferenced_tool(&referenced, tool)
+                && is_trace_foldable_tool_view(store, tool)
+                && let Some(desc) = tool_description(tool)
+            {
+                latest = Some(desc.to_string());
+            }
+        }
+        if let Some(stream) = store.arg_stream.last()
+            && let Some(desc) = extract_streaming_description(&stream.text)
+        {
+            latest = Some(desc);
+        }
+    }
+    latest.unwrap_or_else(|| {
+        if live {
+            live_work_phrase(store)
+        } else {
+            "工作记录".to_owned()
+        }
+    })
+}
+
+/// 没有助手正文时是限高视窗(思考展开、工具只显示摘要);
+/// 助手正文发出后收成一行「已工作」,点击再打开同一视窗。
 #[allow(clippy::too_many_arguments)]
 fn work_trace_card(
     window: &mut Window,
@@ -1735,128 +1586,70 @@ fn work_trace_card(
     entity: &Entity<SessionStore>,
     trace_key: String,
     indices: &[usize],
-    attach_live_tail: bool,
+    settled: bool,
+    live: bool,
     completed_todos: Option<Vec<crate::store::TodoRow>>,
     t: &Palette,
     ty: &settings::Typography,
     tail_max: usize,
 ) -> Div {
     let animate_motion = effective_motion(cx) != MotionLevel::Off;
-    let (expanded, summary, live_phrase, elapsed_label, scroll_handle) = {
+    let (expanded, title, scroll_handle) = {
         let store = entity.read(cx);
-        let expanded = if attach_live_tail {
-            !store.collapsed_traces.contains(&trace_key)
+        let expanded = !settled || store.expanded_traces.contains(&trace_key);
+        let title = if settled && !expanded {
+            worked_line(work_trace_elapsed_ms(store, &trace_key, indices, live))
         } else {
-            store.expanded_traces.contains(&trace_key)
+            viewport_title(store, indices, live)
         };
-        let summary = summarize_work_trace(
-            store,
-            indices,
-            attach_live_tail,
-            is_trace_foldable_tool_view,
-        );
-        let live_phrase = attach_live_tail.then(|| live_work_phrase(store));
-        let elapsed_label = work_trace_elapsed_ms(store, &trace_key, indices, attach_live_tail)
-            .and_then(|ms| format_elapsed_cn(ms, attach_live_tail));
         let scroll_handle = store
             .trace_scroll_handles
             .get(&trace_key)
             .cloned()
             .unwrap_or_else(ScrollHandle::new);
-        (expanded, summary, live_phrase, elapsed_label, scroll_handle)
+        (expanded, title, scroll_handle)
     };
 
     let weak = entity.downgrade();
     let toggle_key = trace_key.clone();
-    let header_title: AnyElement = if attach_live_tail {
-        let phrase = live_phrase.unwrap_or_else(|| "推进步骤".to_owned());
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .min_w_0()
-            .flex_1()
-            .child(shimmer_label(
+    let header_title = div()
+        .min_w_0()
+        .flex_1()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.dim)
+        .truncate()
+        .child(if live && !settled {
+            shimmer_label(
                 SharedString::from(format!("trace-shimmer-{trace_key}")),
-                phrase.clone(),
+                title,
                 t,
-            ));
-        if let Some(dur) = &elapsed_label {
-            row = row
-                .child(div().text_xs().text_color(t.faint).child("·"))
-                .child(
-                    div()
-                        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child(SharedString::from(dur.clone())),
-                );
-        }
-        let show_summary =
-            !summary.is_empty() && summary != phrase && !summary.starts_with(&phrase);
-        if show_summary {
-            row = row
-                .child(div().text_xs().text_color(t.faint).child("·"))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .truncate()
-                        .child(SharedString::from(summary)),
-                );
-        }
-        row.into_any_element()
-    } else {
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .min_w_0()
-            .flex_1()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.dim)
-                    .truncate()
-                    .child(SharedString::from(summary)),
-            );
-        if let Some(dur) = &elapsed_label {
-            row = row
-                .child(div().text_xs().text_color(t.faint).child("·"))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                        .text_xs()
-                        .text_color(t.faint)
-                        .child(SharedString::from(dur.clone())),
-                );
-        }
-        row.into_any_element()
-    };
+            )
+            .into_any_element()
+        } else {
+            SharedString::from(title).into_any_element()
+        });
 
-    let header = div()
+    let mut header = div()
         .id(SharedString::from(format!("work-trace-{trace_key}")))
         .flex()
         .items_center()
         .gap_1p5()
-        .py_1()
+        .py_0p5()
         .px_1()
         .rounded(px(RADIUS_CHIP))
-        .cursor_pointer()
-        .hover(|style| style.bg(t.hover))
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, |store, cx| {
-                if attach_live_tail {
-                    if !store.collapsed_traces.remove(&toggle_key) {
-                        store.collapsed_traces.insert(toggle_key.clone());
+        .when(settled, |row| {
+            row.cursor_pointer().hover(|style| style.bg(t.hover))
+        })
+        .when(settled, |row| {
+            row.on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |store, cx| {
+                    if !store.expanded_traces.remove(&toggle_key) {
+                        store.expanded_traces.insert(toggle_key.clone());
                     }
-                } else if !store.expanded_traces.remove(&toggle_key) {
-                    store.expanded_traces.insert(toggle_key.clone());
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
+            })
         })
         .child(
             div()
@@ -1864,14 +1657,8 @@ fn work_trace_card(
                 .items_center()
                 .gap_1p5()
                 .min_w_0()
-                .child(if attach_live_tail {
-                    live_dot(t.accent, true)
-                } else {
-                    Icon::new(IconName::CircleCheck)
-                        .with_size(Size::XSmall)
-                        .text_color(t.ok)
-                        .into_any_element()
-                })
+                .flex_1()
+                .when(live, |row| row.child(live_dot(t.accent, true)))
                 .child(header_title),
         )
         .children(completed_todos.map(|todos| {
@@ -1881,13 +1668,15 @@ fn work_trace_card(
                 t,
                 cx,
             )
-        }))
-        .child(spring_chevron(
+        }));
+    if settled {
+        header = header.child(spring_chevron(
             SharedString::from(format!("trace-chev-{trace_key}")),
             expanded,
             t.faint,
             animate_motion,
         ));
+    }
 
     let entity_for_body = entity.clone();
     let indices_owned = indices.to_vec();
@@ -1934,7 +1723,7 @@ fn work_trace_card(
                     _ => {}
                 }
             }
-            if attach_live_tail {
+            if live {
                 for (i, (block_id, kind, text)) in store.streaming.iter().enumerate() {
                     if *kind != BlockKind::Answer && has_assistant_text(*kind, text) {
                         slots.push(TraceSlot::Assistant {
@@ -1989,6 +1778,7 @@ fn work_trace_card(
                         &kind,
                         source,
                         live,
+                        true,
                         section,
                         &block_id,
                         &entity_for_body,
@@ -2363,6 +2153,7 @@ fn assistant_section(
     kind: &BlockKind,
     source: AssistantSource,
     live: bool,
+    unfold_reasoning: bool,
     section: usize,
     block_id: &BlockId,
     entity: &Entity<SessionStore>,
@@ -2392,7 +2183,8 @@ fn assistant_section(
             AssistantSource::Entry(idx) => store.entries.get(idx).and_then(|b| b.model.as_deref()),
             AssistantSource::Streaming(_) => None,
         };
-        let always_unfolded = reasoning && qwen4_reasoning_unfolded(store, block_model);
+        let always_unfolded =
+            reasoning && (unfold_reasoning || qwen4_reasoning_unfolded(store, block_model));
         let expanded = reasoning && (always_unfolded || store.expanded_thinking.contains(block_id));
         let collapsed = reasoning && !expanded;
         let header: Option<AnyElement> = if always_unfolded {
@@ -2665,6 +2457,7 @@ fn timeline_entry(
                 cx,
                 &block_kind,
                 AssistantSource::Entry(index),
+                false,
                 false,
                 index * 2,
                 &block_id,
@@ -3162,25 +2955,27 @@ impl Render for SessionStore {
         let settings = settings::get(cx).clone();
         let ty = settings.typography();
         let tail_max = settings.behavior.output_tail_max;
-        let collapse_work_trace = settings.behavior.collapse_work_trace;
         self.output_budget = tail_max;
 
         let (display_items, live_tail_attached, live_tail_key, live_tail_turn_id, rebuilt) =
-            crate::timeline_cache::resolve(self, collapse_work_trace);
-        if collapse_work_trace && rebuilt {
-            let mut active_live: Vec<(String, Option<TurnId>)> = display_items
-                .iter()
-                .filter_map(|item| match item {
+            crate::timeline_cache::resolve(self);
+        if rebuilt {
+            let mut active_live: Vec<(String, Option<TurnId>)> = Vec::new();
+            if live_tail_attached {
+                if let Some(turn_id) = display_items.iter().find_map(|item| match item {
                     TimelineItem::WorkTrace {
                         trace_key,
                         turn_id,
-                        attach_live_tail: true,
+                        settled: false,
                         ..
-                    } => Some((trace_key.clone(), turn_id.clone())),
+                    } if trace_key == &live_tail_key => Some(turn_id.clone()),
                     _ => None,
-                })
-                .collect();
-            if !live_tail_attached && has_live_foldable_tail(self) {
+                }) {
+                    active_live.push((live_tail_key.clone(), turn_id));
+                } else {
+                    active_live.push((live_tail_key.clone(), live_tail_turn_id.clone()));
+                }
+            } else if has_live_foldable_tail(self) {
                 active_live.push((live_tail_key.clone(), live_tail_turn_id));
             }
             let finished_keys: Vec<String> = self
@@ -3207,12 +3002,10 @@ impl Render for SessionStore {
                     .trace_scroll_handles
                     .entry(key.clone())
                     .or_insert_with(ScrollHandle::new);
-                if !self.collapsed_traces.contains(key) {
-                    let max_y = handle.max_offset().y;
-                    let off_y = handle.offset().y;
-                    if max_y <= px(0.0) || off_y <= -max_y + px(28.0) {
-                        handle.scroll_to_bottom();
-                    }
+                let max_y = handle.max_offset().y;
+                let off_y = handle.offset().y;
+                if max_y <= px(0.0) || off_y <= -max_y + px(28.0) {
+                    handle.scroll_to_bottom();
                 }
             }
             for item in display_items.iter() {
@@ -3256,8 +3049,7 @@ impl Render for SessionStore {
             _ => false,
         });
         let todos_all_done = crate::inline_todo::all_completed(&self.todos);
-        let unattached_live_trace =
-            collapse_work_trace && !live_tail_attached && has_live_foldable_tail(self);
+        let unattached_live_trace = !live_tail_attached && has_live_foldable_tail(self);
         let completed_todo_trace_key: Option<String> = todos_all_done
             .then(|| {
                 if unattached_live_trace {
@@ -3340,18 +3132,13 @@ impl Render for SessionStore {
                             None => row.into_any_element(),
                         }
                     }
-                    TimelineItem::ToolBurst { group_id, indices } => row
-                        .pb(gap)
-                        .child(prose_rail(&ty).child(tool_burst_card(
-                            window, cx, &entity, *group_id, indices, &t, tail_max,
-                        )))
-                        .into_any_element(),
                     TimelineItem::WorkTrace {
                         trace_key,
                         indices,
-                        attach_live_tail,
+                        settled,
                         ..
                     } => {
+                        let live = !*settled && live_tail_attached && trace_key == &live_tail_key;
                         let done_todos = (completed_key_for_list.as_deref()
                             == Some(trace_key.as_str()))
                         .then(|| entity.read(cx).todos.clone());
@@ -3362,7 +3149,8 @@ impl Render for SessionStore {
                                 &entity,
                                 trace_key.clone(),
                                 indices,
-                                *attach_live_tail,
+                                *settled,
+                                live,
                                 done_todos,
                                 &t,
                                 &ty,
@@ -3409,21 +3197,16 @@ impl Render for SessionStore {
 
             let (streaming_meta, show_unattached_live_trace) = {
                 let store = entity.read(cx);
-                let unfold_live = store.uncollapsed_reasoning_active();
                 let streaming_meta: Vec<(usize, BlockId, BlockKind)> = store
                     .streaming
                     .iter()
                     .enumerate()
                     .filter(|(_, (_, kind, text))| {
-                        has_assistant_text(*kind, text)
-                            && (!collapse_work_trace
-                                || *kind == BlockKind::Answer
-                                || (*kind == BlockKind::Reasoning && unfold_live))
+                        *kind == BlockKind::Answer && has_assistant_text(*kind, text)
                     })
                     .map(|(i, (block_id, kind, _))| (i, block_id.clone(), *kind))
                     .collect();
-                let show_live_trace =
-                    collapse_work_trace && !live_tail_attached && has_live_foldable_tail(store);
+                let show_live_trace = !live_tail_attached && has_live_foldable_tail(store);
                 (streaming_meta, show_live_trace)
             };
 
@@ -3438,6 +3221,7 @@ impl Render for SessionStore {
                         &entity,
                         live_tail_key.clone(),
                         &[],
+                        false,
                         true,
                         done_todos,
                         &t,
@@ -3487,6 +3271,7 @@ impl Render for SessionStore {
                         &kind,
                         AssistantSource::Streaming(i),
                         true,
+                        false,
                         i * 2 + 1,
                         &block_id,
                         &entity,
@@ -3497,7 +3282,6 @@ impl Render for SessionStore {
                 })
                 .collect();
 
-            let animate_motion = effective_motion(cx) != MotionLevel::Off;
             let store = entity.read(cx);
             let referenced_tools: HashSet<_> = store
                 .entries
@@ -3505,25 +3289,7 @@ impl Render for SessionStore {
                 .filter_map(|block| block.tool_call_id.as_ref())
                 .collect();
 
-            let arg_stream_els: Vec<AnyElement> = if collapse_work_trace {
-                Vec::new()
-            } else {
-                store
-                    .arg_stream
-                    .iter()
-                    .map(|stream| {
-                        prose_rail(&ty)
-                            .child(render_arg_stream_item(
-                                store,
-                                &entity,
-                                stream,
-                                animate_motion,
-                                &t,
-                            ))
-                            .into_any_element()
-                    })
-                    .collect()
-            };
+            let arg_stream_els: Vec<AnyElement> = Vec::new();
 
             let unref_tool_els: Vec<AnyElement> = store
                 .tools
@@ -3532,7 +3298,7 @@ impl Render for SessionStore {
                     if !is_live_unreferenced_tool(&referenced_tools, tool) {
                         return None;
                     }
-                    if collapse_work_trace && is_trace_foldable_tool_view(store, tool) {
+                    if is_trace_foldable_tool_view(store, tool) {
                         return None;
                     }
                     Some(
@@ -3950,26 +3716,17 @@ mod unref_tool_tests {
     }
 
     #[test]
-    fn summarize_work_trace_surfaces_tool_description_when_collapsed() {
+    fn tool_description_trims_and_streaming_description_is_readable() {
         let mut call = sample_tool("call-with-desc", ToolCallStatus::Succeeded);
         assert_eq!(tool_description(&call), None);
         call.description = Some("  检查工作区配置  ".to_string());
         assert_eq!(tool_description(&call), Some("检查工作区配置"));
-
-        let parts = vec!["查阅 ×1".to_string()];
-        let settled = crate::activity_phrase::format_work_trace_summary(
-            tool_description(&call).map(str::to_string),
-            &parts,
-            1,
-            false,
+        assert_eq!(
+            extract_streaming_description(
+                "{\"description\":\"批量扫描模块\",\"code\":\"await tools."
+            ),
+            Some("批量扫描模块".to_string())
         );
-        assert_eq!(settled, "检查工作区配置 · 查阅 ×1");
-
-        let live_desc = extract_streaming_description(
-            "{\"description\":\"批量扫描模块\",\"code\":\"await tools.",
-        );
-        let live = crate::activity_phrase::format_work_trace_summary(live_desc, &parts, 1, true);
-        assert_eq!(live, "批量扫描模块 · 查阅 ×1");
     }
 
     // gpui_platform_macos::headless() requires the main thread and CFRunLoopRun does not exit on cx.quit().
@@ -4038,13 +3795,13 @@ mod unref_tool_tests {
                         mk_block("b4", 4, BlockKind::Answer, "已全部完成。", None),
                     ];
 
-                    let proj = build_timeline_items(&store, true);
-                    assert_eq!(proj.items.len(), 4, "应为 User + 中途 Answer + WorkTrace(todo+ptc) + 最终 Answer");
+                    let proj = build_timeline_items(&store);
+                    assert_eq!(proj.items.len(), 4, "应为 User + 中途 Answer + 已工作(todo+ptc) + 最终 Answer");
                     assert!(matches!(proj.items[0], TimelineItem::Single(0)));
-                    assert!(matches!(proj.items[1], TimelineItem::Single(1)), "中途 Answer 不得被撤回进 WorkTrace");
+                    assert!(matches!(proj.items[1], TimelineItem::Single(1)), "中途 Answer 不得被收回纳箱");
                     assert!(
-                        matches!(&proj.items[2], TimelineItem::WorkTrace { indices, .. } if indices == &[2, 3]),
-                        "todo_write 与 run_code 应顺序归入同一 WorkTrace 而不拆出内联大白卡"
+                        matches!(&proj.items[2], TimelineItem::WorkTrace { indices, settled: true, .. } if indices == &[2, 3]),
+                        "助手正文发出后,先前工具应收成一行"
                     );
                     assert!(matches!(proj.items[3], TimelineItem::Single(4)), "最终 Answer 必须直接可见");
                     flag.store(true, std::sync::atomic::Ordering::SeqCst);

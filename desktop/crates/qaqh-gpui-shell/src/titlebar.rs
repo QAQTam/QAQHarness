@@ -1,6 +1,6 @@
 //! 融合自定义 TitleBar(42px,透出 Win11 Mica):
 //! 左侧 = 侧栏弹簧切换钮 + 当前会话面包屑(工作区 / 清洗标题 / Goal / 封箱);
-//! 右侧 = 过程轨迹 + 概览 + GitHub 独立抽屉 + 任务板 + 终端 + 主题(紧接系统三键)。
+//! 右侧 = 概览 + GitHub 独立抽屉 + 任务板 + 终端 + 主题(紧接系统三键)。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
@@ -256,38 +256,12 @@ pub(crate) fn render(
         }),
     );
 
-    let collapse_work_trace = settings::get(cx).behavior.collapse_work_trace;
-    let trace_btn = in_session.then(|| {
-        titlebar_pill(
-            "tb-work-trace",
-            if collapse_work_trace {
-                IconName::ListChevronsDownUp
-            } else {
-                IconName::ListChevronsUpDown
-            },
-            None,
-            None,
-            collapse_work_trace,
-            if collapse_work_trace {
-                "过程轨迹：已折叠（点击展开全部思考、工具与中间回复）"
-            } else {
-                "过程轨迹：已展开（点击折叠过程视窗，仅保留最新正文）"
-            },
-            t,
-            cx.listener(|_, _, _, cx| {
-                let next = !settings::get(cx).behavior.collapse_work_trace;
-                settings::update(cx, |content| content.behavior.collapse_work_trace = next);
-            }),
-        )
-    });
-
     let right = div()
         .flex()
         .items_center()
         .gap_1p5()
         .pr_2()
         .flex_shrink_0()
-        .children(trace_btn)
         .children(overview_btn)
         .children(github_btn)
         .children(team_btn)

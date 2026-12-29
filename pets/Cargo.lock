@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-client"
-version = "27.12.0"
+version = "27.13.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-pet"
-version = "27.12.0"
+version = "27.13.0"
 dependencies = [
  "calloop",
  "calloop-wayland-source",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.12.0"
+version = "27.13.0"
 dependencies = [
  "bytes",
  "hex",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.12.0"
+version = "27.13.0"
 dependencies = [
  "log",
  "qaqh-protocol",

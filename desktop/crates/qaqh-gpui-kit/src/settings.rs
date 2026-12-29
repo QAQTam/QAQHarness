@@ -189,8 +189,6 @@ impl Default for TypographyContent {
 pub struct BehaviorContent {
     /// 流式时自动跟随底部(滚轮上滚暂停/下滚恢复)。
     pub stream_follow: bool,
-    /// 折叠过程轨迹：把思考链、工具调用与已被新正文替代的中间回复收进限高视窗。
-    pub collapse_work_trace: bool,
     /// 工具/执行输出尾窗上限(字节,UTF-8 安全截断)。
     pub output_tail_max: usize,
     /// 实验性特性：`apply_patch` 开始流式输出时自动右侧展开目标文件并锁定行号预演改动。
@@ -201,7 +199,6 @@ impl Default for BehaviorContent {
     fn default() -> Self {
         Self {
             stream_follow: true,
-            collapse_work_trace: true,
             output_tail_max: 16 * 1024,
             exp_live_patch_preview: false,
         }
@@ -269,13 +266,15 @@ pub fn init(cx: &mut App) {
     let path = config_path();
     let content = std::fs::read_to_string(&path)
         .ok()
-        .and_then(|text| match serde_json::from_str::<SettingsContent>(&text) {
-            Ok(content) => Some(content),
-            Err(err) => {
-                eprintln!("qaqh-gpui: 设置解析失败,使用默认值({err}):{path:?}");
-                None
-            }
-        })
+        .and_then(
+            |text| match serde_json::from_str::<SettingsContent>(&text) {
+                Ok(content) => Some(content),
+                Err(err) => {
+                    eprintln!("qaqh-gpui: 设置解析失败,使用默认值({err}):{path:?}");
+                    None
+                }
+            },
+        )
         .unwrap_or_default();
     cx.set_global(SettingsState { content, path });
 }
@@ -314,8 +313,7 @@ fn save(path: &PathBuf, content: &SettingsContent) {
     let tmp = path.with_extension("json.tmp");
     match serde_json::to_string_pretty(content) {
         Ok(text) => {
-            if let Err(err) = std::fs::write(&tmp, text)
-                .and_then(|()| std::fs::rename(&tmp, path))
+            if let Err(err) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path))
             {
                 eprintln!("qaqh-gpui: 设置写入失败:{err}");
             }
@@ -350,7 +348,10 @@ mod tests {
         let partial = r#"{"typography": {"ui_font_size": 18.0}}"#;
         let parsed: SettingsContent = serde_json::from_str(partial).expect("partial parse");
         assert_eq!(parsed.typography.ui_font_size, 18.0);
-        assert_eq!(parsed.typography.prose_line_height, 1.55, "未提字段应落默认");
+        assert_eq!(
+            parsed.typography.prose_line_height, 1.55,
+            "未提字段应落默认"
+        );
 
         // 旧版本只存 theme_preset = PureStudio 时应无损映射到 pure-studio。
         let legacy_pure = r#"{"appearance": {"theme_preset": "PureStudio"}}"#;

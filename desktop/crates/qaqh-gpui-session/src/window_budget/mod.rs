@@ -41,7 +41,6 @@ pub(crate) struct BudgetView<'a> {
     pub trace_started_at: &'a mut HashMap<String, Instant>,
     pub trace_elapsed_ms: &'a mut HashMap<String, u64>,
     pub expanded_traces: &'a mut HashSet<String>,
-    pub collapsed_traces: &'a mut HashSet<String>,
     pub exec_sessions: &'a mut Vec<ExecSessionSnapshot>,
     pub output_tail: &'a mut Vec<(ToolCallId, String)>,
     pub streaming: &'a mut Vec<(BlockId, qaqh_protocol::BlockKind, String)>,
@@ -64,7 +63,6 @@ impl<'a> BudgetView<'a> {
             trace_started_at: &mut store.trace_started_at,
             trace_elapsed_ms: &mut store.trace_elapsed_ms,
             expanded_traces: &mut store.expanded_traces,
-            collapsed_traces: &mut store.collapsed_traces,
             exec_sessions: &mut store.exec_sessions,
             output_tail: &mut store.output_tail,
             streaming: &mut store.streaming,
@@ -158,7 +156,6 @@ impl<'a> BudgetView<'a> {
         self.trace_started_at.retain(|key, _| live_trace(key));
         self.trace_elapsed_ms.retain(|key, _| live_trace(key));
         self.expanded_traces.retain(|key| live_trace(key));
-        self.collapsed_traces.retain(|key| live_trace(key));
 
         // 未被任何保留工具引用的输出尾窗一律释放。
         self.output_tail

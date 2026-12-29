@@ -955,15 +955,6 @@ pub(crate) fn settings_page(
             })
             .into_any_element();
 
-        let work_trace_switch = Switch::new("local-collapse-work-trace")
-            .checked(behavior.collapse_work_trace)
-            .small()
-            .on_change(|checked, _, cx| {
-                let val = *checked;
-                settings::update(cx, |content| content.behavior.collapse_work_trace = val);
-            })
-            .into_any_element();
-
         let live_patch_switch = Switch::new("exp-live-patch-preview")
             .checked(behavior.exp_live_patch_preview)
             .small()
@@ -1137,12 +1128,6 @@ pub(crate) fn settings_page(
                 "交互与输出",
                 vec![
                     setting_row("自动跟随底部", "", follow_switch, &t),
-                    setting_row(
-                        "折叠过程轨迹视窗",
-                        "把思考链、工具调用与已被新正文替代的中间回复收进限高滚动视窗",
-                        work_trace_switch,
-                        &t,
-                    ),
                     setting_row(
                         "工具输出尾窗上限",
                         "",

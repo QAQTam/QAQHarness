@@ -11,6 +11,7 @@ core_target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/c
 desktop_target := env_var_or_default("QAQH_GPUI_TARGET_DIR", justfile_directory() + "/desktop/target")
 tui_target := env_var_or_default("QAQH_TUI_TARGET_DIR", justfile_directory() + "/tui/target")
 pet_target := env_var_or_default("QAQH_PET_TARGET_DIR", justfile_directory() + "/pets/target")
+github_target := env_var_or_default("QAQH_GITHUB_TARGET_DIR", justfile_directory() + "/github/target")
 # 本机自签证书（ADR-0082）；CI 通过设为空串显式关闭签名，runner 上没有这张证书。
 sign_thumb := env_var_or_default("QAQH_SIGN_THUMBPRINT", "5A0FD60EE4EF04C7344B4CD133A005E0535B4762")
 
@@ -94,6 +95,24 @@ test-pet:
 [windows]
 test-pet:
     pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{pet_target}}"; cargo test --manifest-path pets/Cargo.toml --locked {{test_jobs_flag}}
+
+# GitHub 共享库工作区零告警检查（ADR-0095）
+[unix]
+check-github:
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{github_target}}" CARGO_BUILD_WARNINGS=deny cargo check --manifest-path github/Cargo.toml --workspace --all-targets --locked {{test_jobs_flag}}
+
+[windows]
+check-github:
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{github_target}}"; $env:CARGO_BUILD_WARNINGS = "deny"; cargo check --manifest-path github/Cargo.toml --workspace --all-targets --locked {{test_jobs_flag}}
+
+# GitHub 共享库工作区单测（ADR-0095）
+[unix]
+test-github:
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{github_target}}" cargo test --manifest-path github/Cargo.toml --workspace --locked {{test_jobs_flag}}
+
+[windows]
+test-github:
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{github_target}}"; cargo test --manifest-path github/Cargo.toml --workspace --locked {{test_jobs_flag}}
 
 # 桌宠无头渲染冒烟（CI 用：出图 + 打印命中矩形数量，不开窗）
 [unix]

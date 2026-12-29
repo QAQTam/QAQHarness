@@ -19,9 +19,11 @@ qaqh-gpui-render = { workspace = true }
 gpui-kit = { workspace = true }
 qaqh-protocol = { workspace = true }
 qaqh-config-schema = { workspace = true }
+qaqh-github = { workspace = true }
 percent-encoding = { workspace = true }
 alacritty_terminal = { workspace = true }
 futures = { workspace = true }
+tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

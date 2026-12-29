@@ -35,9 +35,7 @@ pub fn apply_snapshot(store: &mut SessionStore, snapshot: SessionSnapshot) {
     store.acp_options = snapshot.acp_options.clone();
     store.handoff_from_session_id = snapshot.handoff_from.clone();
     store.session_created_at_ms = snapshot.created_at_ms;
-    store.expanded_groups.clear();
     store.expanded_traces.clear();
-    store.collapsed_traces.clear();
     store.trace_scroll_handles.clear();
     store.trace_started_at.clear();
     store.trace_elapsed_ms.clear();
@@ -453,9 +451,7 @@ fn apply_event(
                     .as_ref()
                     .is_none_or(|turn_id| !removed.contains(turn_id))
             });
-            store.expanded_groups.clear();
             store.expanded_traces.clear();
-            store.collapsed_traces.clear();
             store
                 .telemetry_state
                 .reset_from_snapshot(&store.entries, &store.turns);
