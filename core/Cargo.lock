@@ -4267,7 +4267,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qaqh-auth"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -4287,7 +4287,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-client"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-config-schema"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -4340,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-core"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-engine"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "cap-std",
  "chrono",
@@ -4427,7 +4427,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-ffi"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "android_logger",
  "log",
@@ -4447,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "qaqh-github-api",
  "qaqh-github-auth",
@@ -4459,7 +4459,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-api"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "qaqh-github-auth",
  "qaqh-github-types",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-auth"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4491,7 +4491,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-live"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-tools"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "chrono",
  "qaqh-github",
@@ -4525,7 +4525,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-types"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -4533,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-gitx"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "log",
  "qaqh-config-schema",
@@ -4550,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-llm"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4576,7 +4576,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-mcp"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "axum",
  "libc",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-protocol"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "bytes",
  "hex",
@@ -4609,7 +4609,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-sandbox"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "landlock",
  "libc",
@@ -4629,7 +4629,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-session"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "flate2",
  "hex",
@@ -4649,7 +4649,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-skills"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "cap-std",
  "include_dir",
@@ -4660,7 +4660,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-subagent"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "log",
  "qaqh-config-schema",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-core"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-exec"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "base64 0.23.1",
  "libc",
@@ -4713,7 +4713,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-explore"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "ignore",
  "qaqh-config-schema",
@@ -4735,7 +4735,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-fs"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "base64 0.23.1",
  "globset",
@@ -4758,7 +4758,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-ptc"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "log",
  "oxc_allocator",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-pty"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tool-web"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "html2text",
  "qaqh-config-schema",
@@ -4806,7 +4806,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-tools"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "chrono",
  "hex",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-transport"
-version = "27.13.0"
+version = "27.14.0"
 dependencies = [
  "log",
  "qaqh-protocol",

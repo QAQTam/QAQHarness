@@ -533,13 +533,13 @@ impl Render for TerminalView {
                 MouseButton::Right,
                 cx.listener(|this, _, window, cx| {
                     this.focus_handle.focus(window, cx);
-                    if this.copy_selection(cx) {
-                        this.emulator.clear_selection();
-                        cx.notify();
-                    } else if this.interactive {
-                        this.paste_clipboard(cx);
+                    if this.emulator.has_selection() {
+                        return;
                     }
-                    cx.stop_propagation();
+                    if this.interactive {
+                        this.paste_clipboard(cx);
+                        cx.stop_propagation();
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {

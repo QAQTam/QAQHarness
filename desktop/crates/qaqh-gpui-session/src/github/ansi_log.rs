@@ -4,36 +4,30 @@
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{ElementExt as _, SelectableText, TextSelection};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, Hsla, ScrollHandle, SharedString,
-    StyledText, UnderlineStyle, div, px, rgba,
+    ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle, Hsla, ScrollHandle,
+    SharedString, UnderlineStyle, Window, div, px, rgba,
 };
 use qaqh_gpui_kit::kit::RADIUS_CONTROL;
 use qaqh_gpui_kit::settings::TerminalScheme;
 use qaqh_gpui_kit::theme::{Palette, terminal_palette};
 
+use crate::selection_quote::{QuoteSource, floating_selection_bar, populate_selection_menu};
+use crate::store::SessionStore;
+
 use super::card::spin_icon;
+
+const LOG_SELECTION_SCOPE: &str = "gh-log-selection";
 
 pub(super) struct ParsedAnsiLog {
     pub plain: String,
     pub highlights: Vec<(Range<usize>, HighlightStyle)>,
-}
-
-impl ParsedAnsiLog {
-    pub(super) fn into_styled_text(self) -> StyledText {
-        if self.plain.is_empty() {
-            return StyledText::new("暂无日志输出");
-        }
-        if self.highlights.is_empty() {
-            StyledText::new(self.plain)
-        } else {
-            StyledText::new(self.plain).with_highlights(self.highlights)
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -121,21 +115,50 @@ pub(super) fn parse_ansi_log(raw: &str, t: &Palette) -> ParsedAnsiLog {
     ParsedAnsiLog { plain, highlights }
 }
 
-/// 渲染 GitHub Actions 日志块（支持 ANSI SGR 着色、纯文本复制与可选 `ScrollHandle` 智能贴底）。
+/// 渲染 GitHub Actions 日志块（ANSI SGR 彩色 `SelectableText`、选中浮出「引用 / 问 AI / 复制」、右键菜单与可选 `ScrollHandle` 智能贴底）。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn append_log_block(
     pane: Div,
     id: &'static str,
     title: &str,
+    quote_context: String,
     log: String,
     spinning: bool,
     wrap: bool,
     scroll_handle: Option<&ScrollHandle>,
     t: &Palette,
+    window: &mut Window,
+    cx: &mut Context<SessionStore>,
 ) -> Div {
     let parsed = parse_ansi_log(&log, t);
-    let copy = parsed.plain.clone();
-    let styled = parsed.into_styled_text();
+    let copy_all = parsed.plain.clone();
+    let plain_for_match = parsed.plain.clone();
 
+    let raw_selected = TextSelection::selected_text(window, cx);
+    let active_selection = {
+        let trimmed = raw_selected.trim();
+        (!trimmed.is_empty() && plain_for_match.contains(trimmed)).then(|| trimmed.to_owned())
+    };
+
+    let selectable = if parsed.plain.is_empty() {
+        div()
+            .text_xs()
+            .text_color(t.dim)
+            .child("暂无日志输出")
+            .into_any_element()
+    } else {
+        let mut sel = SelectableText::new(
+            SharedString::from(format!("{id}-sel")),
+            parsed.plain,
+        )
+        .selection_color(t.selection_wash);
+        if !parsed.highlights.is_empty() {
+            sel = sel.highlights(parsed.highlights);
+        }
+        sel.into_any_element()
+    };
+
+    let copy_for_btn = copy_all.clone();
     let copy_btn = div()
         .id(SharedString::from(format!("{id}-copy")))
         .size(px(22.))
@@ -146,11 +169,15 @@ pub(super) fn append_log_block(
         .justify_center()
         .cursor_pointer()
         .hover(|style| style.bg(t.hover))
-        .tooltip(|window, cx| Tooltip::new("复制日志").build(window, cx))
+        .tooltip(|window, cx| Tooltip::new("复制全部日志").build(window, cx))
         .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(copy_for_btn.clone()));
         })
-        .child(Icon::new(IconName::Copy).with_size(Size::XSmall).text_color(t.dim));
+        .child(
+            Icon::new(IconName::Copy)
+                .with_size(Size::XSmall)
+                .text_color(t.dim),
+        );
 
     let header = div()
         .h(px(24.))
@@ -168,7 +195,11 @@ pub(super) fn append_log_block(
                 .items_center()
                 .gap_1()
                 .when(spinning, |row| {
-                    row.child(spin_icon(SharedString::from(format!("{id}-spin")), t.ok, true))
+                    row.child(spin_icon(
+                        SharedString::from(format!("{id}-spin")),
+                        t.ok,
+                        true,
+                    ))
                 })
                 .child(
                     div()
@@ -181,7 +212,19 @@ pub(super) fn append_log_block(
         )
         .child(copy_btn);
 
-    let body = if let Some(handle) = scroll_handle {
+    let weak = cx.weak_entity();
+    let floating_bar = active_selection.map(|snippet| {
+        floating_selection_bar(
+            id,
+            QuoteSource::GitHubLog,
+            quote_context.clone(),
+            snippet,
+            Some(weak.clone()),
+            t,
+        )
+    });
+
+    let scroll_region = if let Some(handle) = scroll_handle {
         div()
             .relative()
             .flex_1()
@@ -199,7 +242,8 @@ pub(super) fn append_log_block(
                     .text_xs()
                     .text_color(t.text)
                     .when(!wrap, |block| block.whitespace_nowrap())
-                    .child(styled),
+                    .child(selectable)
+                    .contain_text_selection(LOG_SELECTION_SCOPE),
             )
             .into_any_element()
     } else {
@@ -213,10 +257,33 @@ pub(super) fn append_log_block(
             .text_xs()
             .text_color(t.text)
             .when(!wrap, |block| block.whitespace_nowrap())
+            .child(selectable)
             .overflow_y_scrollbar()
-            .child(styled)
+            .id(SharedString::from(format!("{id}-scroll")))
+            .contain_text_selection(LOG_SELECTION_SCOPE)
             .into_any_element()
     };
+
+    let ctx_menu_label = quote_context;
+    let body = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(scroll_region)
+        .children(floating_bar)
+        .context_menu(move |menu, window, cx| {
+            let selected = TextSelection::selected_text(window, cx);
+            populate_selection_menu(
+                menu,
+                QuoteSource::GitHubLog,
+                ctx_menu_label.clone(),
+                selected,
+                Some(("复制全部日志", copy_all.clone())),
+                Some(weak.clone()),
+            )
+        });
 
     pane.child(header).child(body)
 }

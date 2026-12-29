@@ -9,6 +9,7 @@ pub mod page;
 pub mod parser;
 pub mod pulse;
 pub mod pulse_cache;
+mod pulse_detail;
 mod pulse_map;
 pub mod runner;
 pub mod tracker;

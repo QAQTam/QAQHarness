@@ -10,6 +10,7 @@ use super::types::{ActionConclusion, ActionRunStatus};
 
 pub const BURST_WINDOW: Duration = Duration::from_secs(45);
 pub const TTL_BURST: Duration = Duration::from_secs(4);
+pub const TTL_DETAIL_ACTIVE: Duration = Duration::from_secs(4);
 pub const TTL_ACTIVE_ALIVE: Duration = Duration::from_secs(12);
 pub const TTL_ACTIVE_REST: Duration = Duration::from_secs(5);
 pub const TTL_ACTIVE_BG: Duration = Duration::from_secs(15);
@@ -134,6 +135,37 @@ pub fn compute_ttl(
             }
         }
     }
+}
+
+/// 决定当前选中 Run 的 Jobs 详情是否需要静默刷新：
+/// - 未加载或切换 Run：立即拉取；
+/// - Run 状态/结论跳变：立即拉取；
+/// - 运行中 Run 且抽屉展开：按 `TTL_DETAIL_ACTIVE`（4s）或 `alive` 触发静默增量刷新（带 ETag 304）；
+/// - 抽屉关闭已预热过，或 Run 已终态且状态一致：跳过网络请求。
+pub fn should_refresh_detail(
+    drawer_open: bool,
+    check: &CheckPulse,
+    detail: Option<&RunDetail>,
+    detail_fetched_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    let Some(detail) = detail else {
+        return true;
+    };
+    if detail.run_id != check.id
+        || detail.status != check.status
+        || detail.conclusion != check.conclusion
+    {
+        return true;
+    }
+    if is_active_check(check) {
+        if !drawer_open {
+            return false;
+        }
+        return detail_fetched_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= TTL_DETAIL_ACTIVE);
+    }
+    false
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,5 +411,72 @@ mod tests {
         assert!(cache.get_job_log(2).is_some());
         assert!(cache.get_job_log(3).is_some());
         assert!(cache.job_log_bytes <= MAX_JOB_LOG_BYTES);
+    }
+
+    #[test]
+    fn active_run_detail_refreshes_on_4s_cadence_and_completed_stays_cached() {
+        let now = Instant::now();
+        let active = CheckPulse {
+            id: 42,
+            name: "CI".into(),
+            status: ActionRunStatus::InProgress,
+            conclusion: None,
+            url: "https://github.com/QAQTam/QAQHarness/actions/runs/42".into(),
+            duration_secs: None,
+        };
+        let detail = RunDetail {
+            run_id: 42,
+            status: ActionRunStatus::InProgress,
+            conclusion: None,
+            jobs: Vec::new(),
+            failed_step: None,
+        };
+
+        assert!(!should_refresh_detail(
+            true,
+            &active,
+            Some(&detail),
+            Some(now - Duration::from_secs(2)),
+            now,
+        ));
+        assert!(should_refresh_detail(
+            true,
+            &active,
+            Some(&detail),
+            Some(now - Duration::from_secs(5)),
+            now,
+        ));
+        assert!(!should_refresh_detail(
+            false,
+            &active,
+            Some(&detail),
+            Some(now - Duration::from_secs(30)),
+            now,
+        ));
+
+        let completed = CheckPulse {
+            status: ActionRunStatus::Completed,
+            conclusion: Some(ActionConclusion::Success),
+            ..active
+        };
+        assert!(should_refresh_detail(
+            true,
+            &completed,
+            Some(&detail),
+            Some(now),
+            now,
+        ));
+        let done_detail = RunDetail {
+            status: ActionRunStatus::Completed,
+            conclusion: Some(ActionConclusion::Success),
+            ..detail
+        };
+        assert!(!should_refresh_detail(
+            true,
+            &completed,
+            Some(&done_detail),
+            None,
+            now,
+        ));
     }
 }

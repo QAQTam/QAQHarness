@@ -11,7 +11,7 @@ use crate::store::SessionStore;
 
 use super::pulse_cache::{
     BURST_WINDOW, CachedJobLog, GitHubStatusIndicator, PulseCache, PulseMode, TTL_BURST,
-    compute_mode, compute_ttl, is_active_check, summarize_indicator,
+    compute_mode, compute_ttl, is_active_check, should_refresh_detail, summarize_indicator,
 };
 use super::pulse_map::{
     clip_log, first_failed_step, is_bad, map_job, map_pull, map_runs, pick_default_job, sort_jobs,
@@ -172,6 +172,7 @@ pub struct PulseState {
     pub selected_job: Option<u64>,
     pub steps_collapsed: bool,
     pub detail: Option<RunDetail>,
+    pub detail_fetched_at: Option<Instant>,
     pub detail_fault: Option<String>,
     pub detail_loading: bool,
     pub job_log: Option<JobLogState>,
@@ -193,6 +194,7 @@ impl PulseState {
         self.selected_job = None;
         self.steps_collapsed = false;
         self.detail = None;
+        self.detail_fetched_at = None;
         self.detail_fault = None;
         self.detail_loading = false;
         self.job_log = None;
@@ -222,6 +224,7 @@ impl PulseState {
         self.user_selected_run = false;
         self.selected_job = None;
         self.detail = None;
+        self.detail_fetched_at = None;
         self.detail_fault = None;
         self.detail_loading = false;
         self.job_log = None;
@@ -386,25 +389,31 @@ impl SessionStore {
         }
         self.github.pulse.last_alive_refresh = Some(Instant::now());
         self.github.pulse.fetched_at = None;
+        self.github.pulse.detail_fetched_at = None;
         if let Some(run_id) = self.github.pulse.selected {
             self.github.pulse.cache.invalidate_detail(run_id);
         }
         self.ensure_pulse_fetch(cx);
     }
 
+    /// 无感刷新：保留屏幕现有 Runs / Jobs / Steps / 实时日志，仅在后台静默重拉并就地差异更新。
     pub fn refresh_github_pulse(&mut self, cx: &mut Context<Self>) {
         self.github.pulse.fetched_at = None;
-        self.github.pulse.generation = self.github.pulse.generation.wrapping_add(1);
-        self.github.pulse.fetching = false;
+        self.github.pulse.detail_fetched_at = None;
         self.github.pulse.detail_fault = None;
         if let Some(run_id) = self.github.pulse.selected {
             self.github.pulse.cache.invalidate_detail(run_id);
         }
-        self.github.pulse.detail = None;
-        self.github.pulse.job_log = None;
         self.git_state
             .refresh_status(&self.session_id, &self.requests);
-        self.check_github_auth(true, cx);
+        if !self
+            .github
+            .auth_status
+            .as_ref()
+            .is_some_and(super::runner::GhAuthStatus::is_ready)
+        {
+            self.check_github_auth(true, cx);
+        }
         self.ensure_pulse_fetch(cx);
         self.sync_github_live_tail(cx);
         cx.notify();
@@ -427,6 +436,7 @@ impl SessionStore {
         self.github.pulse.steps_collapsed = false;
         self.github.pulse.detail_fault = None;
         self.github.pulse.detail_loading = false;
+        self.github.pulse.detail_fetched_at = None;
         self.github.pulse.job_log = None;
         self.github.pulse.detail_generation = self.github.pulse.detail_generation.wrapping_add(1);
         self.github.pulse.job_log_generation = self.github.pulse.job_log_generation.wrapping_add(1);
@@ -628,19 +638,26 @@ impl SessionStore {
                 store.github.pulse.fetching = false;
                 match result {
                     Ok(snap) => {
-                        store.github.pulse.snapshot = Some(snap);
+                        let had_fault = store.github.pulse.fault.is_some();
+                        let changed = store.github.pulse.snapshot.as_ref() != Some(&snap);
                         store.github.pulse.fault = None;
                         store.github.pulse.fetched_at = Some(Instant::now());
-                        store.github.pulse.reconcile_selection();
+                        if changed {
+                            store.github.pulse.snapshot = Some(snap);
+                            store.github.pulse.reconcile_selection();
+                        }
                         store.maybe_start_detail(cx);
                         store.sync_github_live_tail(cx);
+                        if changed || had_fault {
+                            cx.notify();
+                        }
                     }
                     Err(fault) => {
                         store.github.pulse.fault = Some(fault);
                         store.github.pulse.fetched_at = Some(Instant::now());
+                        cx.notify();
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -653,29 +670,30 @@ impl SessionStore {
         if self.github.pulse.detail_loading || self.github.pulse.detail_fault.is_some() {
             return;
         }
-        let matches = self.github.pulse.detail.as_ref().is_some_and(|detail| {
-            self.github
-                .pulse
-                .snapshot
-                .as_ref()
-                .and_then(|snap| snap.checks.iter().find(|check| check.id == id))
-                .is_some_and(|check| {
-                    detail.run_id == id
-                        && detail.status == check.status
-                        && detail.conclusion == check.conclusion
-                        && !is_active_check(check)
-                })
-        });
-        if matches {
+        let Some(check) = self
+            .github
+            .pulse
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.checks.iter().find(|check| check.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        if !should_refresh_detail(
+            self.github.drawer_open,
+            &check,
+            self.github.pulse.detail.as_ref(),
+            self.github.pulse.detail_fetched_at,
+            Instant::now(),
+        ) {
             return;
         }
-        if self.github.pulse.detail.as_ref().is_none_or(|d| d.run_id != id) {
-            if let Some(cached) = self.github.pulse.cache.get_detail(id).cloned() {
-                self.github.pulse.detail = Some(cached);
-                let _ = self.github.pulse.reconcile_job_selection();
-            } else {
-                self.github.pulse.detail = None;
-            }
+        if self.github.pulse.detail.as_ref().is_none_or(|d| d.run_id != id)
+            && let Some(cached) = self.github.pulse.cache.get_detail(id).cloned()
+        {
+            self.github.pulse.detail = Some(cached);
+            let _ = self.github.pulse.reconcile_job_selection();
         }
         self.start_detail_fetch(cx);
     }
@@ -717,43 +735,67 @@ impl SessionStore {
                             jobs: body.jobs,
                             failed_step: body.failed_step,
                         };
+                        let had_fault = store.github.pulse.detail_fault.is_some();
+                        let changed = store.github.pulse.detail.as_ref() != Some(&detail);
+                        store.github.pulse.detail_fetched_at = Some(Instant::now());
                         store.github.pulse.cache.insert_detail(detail.clone());
-                        store.github.pulse.detail = Some(detail);
                         store.github.pulse.detail_fault = None;
-                        let picked = store.github.pulse.reconcile_job_selection();
-                        if let Some(log_job_id) = body.log_job_id {
-                            if let Some(text) = body.log_tail.clone() {
-                                store.github.pulse.cache.insert_job_log(
-                                    log_job_id,
-                                    CachedJobLog {
-                                        text,
+                        if changed {
+                            store.github.pulse.detail = Some(detail);
+                            let picked = store.github.pulse.reconcile_job_selection();
+                            if let Some(log_job_id) = body.log_job_id {
+                                if let Some(text) = body.log_tail.clone() {
+                                    store.github.pulse.cache.insert_job_log(
+                                        log_job_id,
+                                        CachedJobLog {
+                                            text,
+                                            truncated: body.log_truncated,
+                                        },
+                                    );
+                                }
+                                if store.github.pulse.selected_job == Some(log_job_id) {
+                                    store.github.pulse.job_log = Some(JobLogState {
+                                        job_id: log_job_id,
+                                        text: body.log_tail,
                                         truncated: body.log_truncated,
-                                    },
-                                );
+                                        loading: false,
+                                        fault: None,
+                                    });
+                                }
+                            } else if let Some(job) = picked
+                                && !job.is_active()
+                            {
+                                // 正在实时尾随的 Job 刚结束时，先用已有实时日志无缝托底，后台拉完整静态日志后就地替换。
+                                if store.github.live_tail.job_id == Some(job.id)
+                                    && !store.github.live_tail.lines.is_empty()
+                                    && store.github.pulse.job_log.as_ref().is_none_or(|l| {
+                                        l.job_id != job.id || l.text.is_none()
+                                    })
+                                {
+                                    store.github.pulse.job_log = Some(JobLogState {
+                                        job_id: job.id,
+                                        text: Some(store.github.live_tail.joined_text()),
+                                        truncated: false,
+                                        loading: false,
+                                        fault: None,
+                                    });
+                                }
+                                store.start_job_log_fetch(job.id, cx);
                             }
-                            if store.github.pulse.selected_job == Some(log_job_id) {
-                                store.github.pulse.job_log = Some(JobLogState {
-                                    job_id: log_job_id,
-                                    text: body.log_tail,
-                                    truncated: body.log_truncated,
-                                    loading: false,
-                                    fault: None,
-                                });
-                            }
-                        } else if let Some(job) = picked
-                            && !job.is_active()
-                        {
-                            store.start_job_log_fetch(job.id, cx);
+                            store.sync_github_live_tail(cx);
                         }
-                        store.sync_github_live_tail(cx);
+                        if changed || had_fault {
+                            cx.notify();
+                        }
                     }
                     Err(fault) => {
+                        store.github.pulse.detail_fetched_at = Some(Instant::now());
                         if store.github.pulse.detail.is_none() {
                             store.github.pulse.detail_fault = Some(fault.message());
                         }
+                        cx.notify();
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -765,7 +807,7 @@ impl SessionStore {
             .pulse
             .job_log
             .as_ref()
-            .is_some_and(|log| log.job_id == job_id && (log.loading || log.text.is_some()))
+            .is_some_and(|log| log.job_id == job_id && log.loading)
         {
             return;
         }
@@ -791,13 +833,22 @@ impl SessionStore {
         };
         self.github.pulse.job_log_generation = self.github.pulse.job_log_generation.wrapping_add(1);
         let generation = self.github.pulse.job_log_generation;
-        self.github.pulse.job_log = Some(JobLogState {
-            job_id,
-            text: None,
-            truncated: false,
-            loading: true,
-            fault: None,
-        });
+        // 如果已有托底日志（例如刚从实时流切换过来），保留旧文本不闪白屏，后台拉回完整日志后就地替换。
+        let keep_existing = self
+            .github
+            .pulse
+            .job_log
+            .as_ref()
+            .is_some_and(|log| log.job_id == job_id && log.text.is_some());
+        if !keep_existing {
+            self.github.pulse.job_log = Some(JobLogState {
+                job_id,
+                text: None,
+                truncated: false,
+                loading: true,
+                fault: None,
+            });
+        }
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             let result = load_job_log(repo_name, job_id).await;

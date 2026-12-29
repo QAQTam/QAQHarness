@@ -22,7 +22,7 @@ use gpui_kit::{
     MouseButton, SharedString, Window, div, px, relative,
 };
 use qaqh_gpui_kit::kit::{
-    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, shadow_card, shadow_popover,
+    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, shadow_popover,
     shadow_stage, soft,
 };
 use qaqh_gpui_kit::motion::{
@@ -757,7 +757,14 @@ fn render_info_bar(
         )
 }
 
-fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) -> AnyElement {
+fn render_canvas_box(
+    store: &SessionStore,
+    entity: &Entity<SessionStore>,
+    session_label: String,
+    prefix: &str,
+    t: &Palette,
+    cx: &App,
+) -> AnyElement {
     let panel = &store.terminal_panel;
     let Some(view) = panel.existing_view() else {
         return div().into_any_element();
@@ -777,12 +784,7 @@ fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) 
     }
 
     let term = terminal_palette(settings::get(cx).appearance.terminal_scheme, t);
-    let scrolled_up = view.read(cx).display_offset() > 0;
-    let card_shadow = shadow_card(t);
-    let hover_bg = t.hover;
-    let tip = SharedString::from("回到底部跟随实时输出");
-
-    div()
+    let container = div()
         .id(SharedString::from(format!("{prefix}-terminal-body")))
         .relative()
         .flex()
@@ -798,33 +800,16 @@ fn render_canvas_box(store: &SessionStore, prefix: &str, t: &Palette, cx: &App) 
         .border_color(t.border_subtle)
         .p_2()
         .overflow_hidden()
-        .child(view.clone())
-        .children(scrolled_up.then(|| {
-            div()
-                .id(SharedString::from(format!("{prefix}-scroll-bottom")))
-                .absolute()
-                .right_3()
-                .bottom_3()
-                .size(px(28.))
-                .rounded_full()
-                .bg(t.card)
-                .border_1()
-                .border_color(t.border)
-                .shadow(card_shadow)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(t.dim)
-                .hover(move |style| style.bg(hover_bg).text_color(t.text))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |v, cx| v.scroll_to_bottom(cx));
-                    window.refresh();
-                })
-                .child(Icon::new(IconName::ArrowDownToLine).with_size(Size::XSmall))
-        }))
-        .into_any_element()
+        .child(view.clone());
+    crate::selection_quote::wrap_terminal_selection(
+        format!("{prefix}-term"),
+        container,
+        view,
+        session_label,
+        Some(entity.downgrade()),
+        t,
+        cx,
+    )
 }
 
 fn render_body(
@@ -856,6 +841,9 @@ fn render_body(
         }))
     };
 
+    let session_label = selected_session
+        .map(|s| s.command.clone())
+        .unwrap_or_else(|| "后台终端".into());
     let detail_pane = div()
         .flex()
         .flex_col()
@@ -865,7 +853,7 @@ fn render_body(
         .children(
             selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)),
         )
-        .child(render_canvas_box(store, prefix, t, cx));
+        .child(render_canvas_box(store, &entity, session_label, prefix, t, cx));
 
     match mode {
         PanelMode::Docked => {
@@ -1013,6 +1001,9 @@ pub fn render_embedded(
             session_row(session, selected, prefix, entity.clone(), t)
         }));
 
+    let session_label = selected_session
+        .map(|s| s.command.clone())
+        .unwrap_or_else(|| "后台终端".into());
     let detail_pane = div()
         .flex()
         .flex_col()
@@ -1022,7 +1013,7 @@ pub fn render_embedded(
         .children(
             selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)),
         )
-        .child(render_canvas_box(store, prefix, t, cx));
+        .child(render_canvas_box(store, &entity, session_label, prefix, t, cx));
 
     div()
         .flex()

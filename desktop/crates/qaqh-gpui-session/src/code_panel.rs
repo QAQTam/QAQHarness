@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{ElementExt as _, SelectableText, TextSelection};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::base::{ElementExt as _, SelectableText};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClipboardItem, Context, Div, PathPromptOptions, SharedString, Window, div, px};
+use gpui_kit::{Context, Div, PathPromptOptions, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::motion::scroll_enter;
 use qaqh_protocol::ToolCallView;
@@ -2203,40 +2202,18 @@ pub(crate) fn render_preview_pane(
             .contain_text_selection(selection_scope)
             .into_any_element()
     };
-    let body_viewport = div()
-        .min_h_0()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .child(scrollable)
-        .context_menu(move |menu, window, cx| {
-            let selected = TextSelection::selected_text(window, cx);
-            let selected_trimmed = selected.trim().to_string();
-            let has_selection = !selected_trimmed.is_empty();
-            let copy_all = full_copy_text.clone();
-            menu.item(
-                PopupMenuItem::new("复制选中内容")
-                    .icon(IconName::Copy)
-                    .disabled(!has_selection)
-                    .on_click(move |_, _, cx| {
-                        if !selected_trimmed.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                selected_trimmed.clone(),
-                            ));
-                        }
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("复制全部内容")
-                    .icon(IconName::Copy)
-                    .disabled(copy_all.is_empty())
-                    .on_click(move |_, _, cx| {
-                        if !copy_all.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_all.clone()));
-                        }
-                    }),
-            )
-        });
+    let body_viewport = crate::selection_quote::wrap_selectable_viewport(
+        scroll_id,
+        scrollable,
+        crate::selection_quote::QuoteSource::Code,
+        title.clone(),
+        "复制全部内容",
+        full_copy_text,
+        cx.weak_entity(),
+        t,
+        window,
+        cx,
+    );
 
     div()
         .flex_1()

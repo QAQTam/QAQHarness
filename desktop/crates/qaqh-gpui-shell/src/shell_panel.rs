@@ -661,25 +661,40 @@ pub fn dock(
 
     if let Some(active_view) = active_view {
         let focus_view = active_view.clone();
-        body = body.child(
-            div()
-                .id("shell-screen")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .m_2p5()
-                .rounded(px(RADIUS_CARD))
-                .bg(term.bg)
-                .border_1()
-                .border_color(t.border_subtle)
-                .p_2()
-                .overflow_hidden()
-                .on_click(move |_, window, cx| {
-                    focus_view.read(cx).focus_handle().focus(window, cx);
-                })
-                .child(active_view),
-        );
+        let active_label = daemon
+            .shell_active
+            .as_deref()
+            .and_then(|id| daemon.shells.iter().find(|info| info.shell_id == id))
+            .map(|info| tab_label(info, &daemon.shells).to_string())
+            .unwrap_or_else(|| "终端".into());
+        let session_weak = daemon.current.as_ref().map(Entity::downgrade);
+        let screen = div()
+            .id("shell-screen")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .m_2p5()
+            .rounded(px(RADIUS_CARD))
+            .bg(term.bg)
+            .border_1()
+            .border_color(t.border_subtle)
+            .p_2()
+            .overflow_hidden()
+            .on_click(move |_, window, cx| {
+                focus_view.read(cx).focus_handle().focus(window, cx);
+            })
+            .child(active_view.clone());
+        body = body.child(qaqh_gpui_session::selection_quote::wrap_terminal_selection(
+            "shell-dock",
+            screen,
+            active_view,
+            active_label,
+            session_weak,
+            &t,
+            cx,
+        ));
     } else if let Some(kind) = opening_kind {
         body = body.child(
             div()

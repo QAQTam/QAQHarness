@@ -37,6 +37,7 @@ pub mod persist;
 pub(crate) mod persist_writer;
 pub mod reducer;
 pub(crate) mod sealed_row;
+pub mod selection_quote;
 pub mod store;
 pub(crate) mod stream_pacer;
 pub mod telemetry;

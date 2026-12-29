@@ -294,7 +294,7 @@ pub fn render(
     let wrap = store.code_panel.wrap();
     let card_width = sample.card_width;
     let (header, body) = match face {
-        DrawerFace::GitHub => github_pane(store, card_width, wrap, t, cx),
+        DrawerFace::GitHub => github_pane(store, card_width, wrap, t, window, cx),
         DrawerFace::Overview => overview_pane(store, card_width, wrap, t, ty, window, cx),
     };
     let card = crate::drawer_frame::card(card_width, header, body, t);
@@ -344,6 +344,7 @@ fn github_pane(
     card_width: f32,
     wrap: bool,
     t: &Palette,
+    window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> (AnyElement, AnyElement) {
     let tools = crate::drawer_frame::tools(
@@ -356,7 +357,7 @@ fn github_pane(
     )
     .into_any_element();
     let header = crate::drawer_frame::header(github_mark(t).into_any_element(), tools, t);
-    let body = crate::github::page::render(store, card_width, wrap, t, cx).into_any_element();
+    let body = crate::github::page::render(store, card_width, wrap, t, window, cx).into_any_element();
     (header.into_any_element(), body)
 }
 

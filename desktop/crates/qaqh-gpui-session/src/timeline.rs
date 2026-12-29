@@ -401,32 +401,14 @@ fn copy_context_menu(
     message_text: &str,
     entity: &gpui_kit::WeakEntity<SessionStore>,
 ) -> PopupMenu {
-    let selected = TextSelection::selected_text(window, cx);
-    let selected_trimmed = selected.trim().to_string();
-    let has_selection = !selected_trimmed.is_empty();
-    let msg_owned = message_text.to_owned();
     let weak = entity.clone();
-    menu.item(
-        PopupMenuItem::new("复制选中内容")
-            .icon(IconName::Copy)
-            .disabled(!has_selection)
-            .on_click(move |_, _, cx| {
-                if !selected_trimmed.is_empty() {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                        selected_trimmed.clone(),
-                    ));
-                }
-            }),
-    )
-    .item(
-        PopupMenuItem::new("复制此条消息")
-            .icon(IconName::Copy)
-            .disabled(msg_owned.is_empty())
-            .on_click(move |_, _, cx| {
-                if !msg_owned.is_empty() {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(msg_owned.clone()));
-                }
-            }),
+    crate::selection_quote::populate_selection_menu(
+        menu,
+        crate::selection_quote::QuoteSource::Message,
+        String::new(),
+        TextSelection::selected_text(window, cx),
+        Some(("复制此条消息", message_text.to_owned())),
+        Some(entity.clone()),
     )
     .separator()
     .item(

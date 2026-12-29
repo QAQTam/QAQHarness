@@ -7,7 +7,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, SharedString, div, px};
+use gpui_kit::{
+    AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, SharedString, Window, div, px,
+};
 
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::theme::Palette;
@@ -21,18 +23,20 @@ use super::parser::format_duration;
 use super::pulse::{
     CheckPulse, JobLogState, JobPulse, PulseSnapshot, ReviewDecision, RunDetail, StepPulse,
 };
+use super::pulse_detail::jobs_and_steps_band;
 use super::pulse_map::{map_conclusion, map_status};
 use super::runner::GhAuthStatus;
 use super::tracker::DeviceLoginState;
 use super::types::{ActionConclusion, ActionRunStatus};
 
-const RUNS_SIDEBAR_WIDTH: f32 = 196.0;
+const RUNS_SIDEBAR_WIDTH: f32 = 172.0;
 
 pub fn render(
     store: &mut SessionStore,
     card_width: f32,
     wrap: bool,
     t: &Palette,
+    window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> Div {
     let mut column = div()
@@ -69,7 +73,7 @@ pub fn render(
     if let Some(fault) = store.github.pulse.fault.clone()
         && store.github.pulse.snapshot.is_none()
     {
-        let refreshing = store.github.pulse.fetching;
+        let refreshing = store.github.pulse.fetching || store.github.pulse.detail_loading;
         return column.child(
             div()
                 .m_2()
@@ -137,7 +141,7 @@ pub fn render(
     };
 
     let age = store.github.pulse.fetched_at.map(age_label);
-    let refreshing = store.github.pulse.fetching;
+    let refreshing = store.github.pulse.fetching || store.github.pulse.detail_loading;
     let fault = store.github.pulse.fault.clone();
     let selected = store.github.pulse.selected;
     let selected_job = store.github.pulse.selected_job;
@@ -190,6 +194,7 @@ pub fn render(
     }
 
     let split = card_width >= 440.0;
+    let jobs_steps_split = card_width >= 680.0;
     let list = check_list(&snapshot, selected, split, t, cx);
     let detail_pane = detail_pane(
         &snapshot,
@@ -205,7 +210,9 @@ pub fn render(
         action_busy,
         wrap,
         split,
+        jobs_steps_split,
         t,
+        window,
         cx,
     );
     let body = if split {
@@ -468,7 +475,9 @@ fn detail_pane(
     action_busy: bool,
     wrap: bool,
     split: bool,
+    jobs_steps_split: bool,
     t: &Palette,
+    window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> Div {
     let mut pane = div()
@@ -535,44 +544,32 @@ fn detail_pane(
             .or_else(|| d.jobs.first())
     });
 
-    if let Some(detail) = detail {
-        if let Some(step) = &detail.failed_step {
-            pane = pane.child(
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .text_xs()
-                    .text_color(t.bad)
-                    .child(SharedString::from(step.clone())),
-            );
-        }
-        let mut jobs = div()
-            .id("gh-pulse-jobs")
-            .max_h(px(156.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .px_1()
-            .py_1()
-            .border_b_1()
-            .border_color(t.border_subtle)
-            .overflow_y_scrollbar();
-        if detail.jobs.is_empty() {
-            jobs = jobs.child(message("没有 job", t));
-        }
-        for job in &detail.jobs {
-            let is_sel = current_job.is_some_and(|sel| sel.id == job.id);
-            jobs = jobs.child(job_row(job, is_sel, t, cx));
-        }
-        pane = pane.child(jobs);
+    if let Some(detail) = detail
+        && let Some(step) = &detail.failed_step
+    {
+        pane = pane.child(
+            div()
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .text_color(t.bad)
+                .child(SharedString::from(step.clone())),
+        );
     }
 
     let live_matches_job = live_tail.run_id == Some(id)
         && (live_tail.job_id == current_job.map(|j| j.id) || live_tail.job_id.is_none());
     let steps = resolve_steps(live_tail, live_matches_job, current_job);
-    if !steps.is_empty() {
-        pane = pane.child(steps_panel(&steps, steps_collapsed, t, cx));
+    if let Some(band) = jobs_and_steps_band(
+        detail,
+        current_job,
+        &steps,
+        steps_collapsed,
+        jobs_steps_split,
+        t,
+        cx,
+    ) {
+        pane = pane.child(band);
     }
 
     let job_is_active = current_job.map_or(is_running, JobPulse::is_active);
@@ -609,15 +606,22 @@ fn detail_pane(
         } else {
             String::new()
         };
+        let quote_ctx = match current_job {
+            Some(job) => format!("{} · {}", check.name, job.name),
+            None => check.name.clone(),
+        };
         return append_log_block(
             pane,
             "gh-pulse-live-log",
             &label,
+            quote_ctx,
             body,
             live_matches_job && live_tail.active,
             wrap,
             Some(&live_tail.log_scroll),
             t,
+            window,
+            cx,
         );
     }
 
@@ -635,15 +639,19 @@ fn detail_pane(
                 } else {
                     format!("Job 日志 · {}", job.name)
                 };
+                let quote_ctx = format!("{} · {}", check.name, job.name);
                 return append_log_block(
                     pane,
                     "gh-pulse-log",
                     &title,
+                    quote_ctx,
                     text.clone(),
                     false,
                     wrap,
                     None,
                     t,
+                    window,
+                    cx,
                 );
             }
         }
@@ -798,184 +806,6 @@ fn resolve_steps(
     current_job
         .map(|job| job.steps.clone())
         .unwrap_or_default()
-}
-
-fn steps_panel(
-    steps: &[StepPulse],
-    collapsed: bool,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
-    let total = steps.len();
-    let completed = steps
-        .iter()
-        .filter(|s| s.status == ActionRunStatus::Completed)
-        .count();
-    let active_step = steps
-        .iter()
-        .find(|s| s.status == ActionRunStatus::InProgress);
-    let summary = match active_step {
-        Some(step) => format!("Steps {completed}/{total} · #{} {}", step.number, step.name),
-        None => format!("Steps {completed}/{total}"),
-    };
-    let chevron = if collapsed {
-        IconName::ChevronRight
-    } else {
-        IconName::ChevronDown
-    };
-
-    let mut box_div = div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .border_b_1()
-        .border_color(t.border_subtle)
-        .child(
-            div()
-                .id("gh-steps-toggle")
-                .h(px(24.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .hover(|style| style.bg(t.hover))
-                .on_click(cx.listener(|store, _, _, cx| {
-                    store.toggle_github_steps(cx);
-                }))
-                .child(Icon::new(chevron).with_size(Size::XSmall).text_color(t.dim))
-                .when_some(active_step, |row, step| {
-                    row.child(spin_icon(
-                        SharedString::from(format!("gh-steps-hdr-spin-{}", step.number)),
-                        t.warn,
-                        true,
-                    ))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .child(SharedString::from(summary)),
-                ),
-        );
-
-    if !collapsed {
-        let mut list = div()
-            .id("gh-steps-list")
-            .max_h(px(136.))
-            .px_2()
-            .pb_1()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .overflow_y_scrollbar();
-        for step in steps {
-            let is_active = step.status == ActionRunStatus::InProgress;
-            list = list.child(
-                div()
-                    .h(px(20.))
-                    .px_1()
-                    .rounded(px(RADIUS_CHIP))
-                    .when(is_active, |row| row.bg(soft(t.warn, 0.10)))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(status_icon(
-                        SharedString::from(format!("gh-step-spin-{}", step.number)),
-                        step.status,
-                        step.conclusion,
-                        true,
-                        t,
-                    ))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                            .text_xs()
-                            .text_color(t.faint)
-                            .child(SharedString::from(format!("#{}", step.number))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(if is_active { t.text } else { t.dim })
-                            .child(SharedString::from(step.name.clone())),
-                    ),
-            );
-        }
-        box_div = box_div.child(list);
-    }
-
-    box_div
-}
-
-fn job_row(
-    job: &JobPulse,
-    selected: bool,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> AnyElement {
-    let (_, color, _) = action_visual(job.status, job.conclusion, t);
-    let job_id = job.id;
-    let active_step = job
-        .steps
-        .iter()
-        .find(|s| s.status == ActionRunStatus::InProgress)
-        .map(|s| s.name.clone());
-
-    div()
-        .id(SharedString::from(format!("gh-pulse-job-{job_id}")))
-        .h(px(26.))
-        .px_2()
-        .rounded(px(RADIUS_CHIP))
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .cursor_pointer()
-        .when(selected, |row| row.bg(t.accent_soft))
-        .when(!selected, |row| row.hover(|style| style.bg(t.hover)))
-        .on_click(cx.listener(move |store, _, _, cx| {
-            store.select_github_job(job_id, cx);
-        }))
-        .child(status_icon(
-            SharedString::from(format!("gh-job-spin-{job_id}")),
-            job.status,
-            job.conclusion,
-            true,
-            t,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .font_weight(if selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(t.text)
-                .child(SharedString::from(job.name.clone())),
-        )
-        .when_some(active_step, |row, step| {
-            row.child(
-                div()
-                    .max_w(px(160.))
-                    .truncate()
-                    .text_xs()
-                    .text_color(t.dim)
-                    .child(SharedString::from(step)),
-            )
-        })
-        .child(meta_chip(job.badge().to_owned(), color))
-        .into_any_element()
 }
 
 fn loading_row(id: &'static str, text: &'static str, t: &Palette) -> Div {

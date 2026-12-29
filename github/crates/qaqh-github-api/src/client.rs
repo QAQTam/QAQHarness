@@ -105,7 +105,7 @@ impl GitHubApiClient {
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("QAQHarness-GitHub/27.13")
+            .user_agent("QAQHarness-GitHub/27.14")
             .build()
             .map_err(|e| ApiError::Http(format!("build reqwest client: {}", format_reqwest_error(&e))))?;
 
