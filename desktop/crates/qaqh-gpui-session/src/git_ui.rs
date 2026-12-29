@@ -66,6 +66,39 @@ pub fn render(
     }
 
     let summary_bar = render_summary_bar(store, t, cx);
+    let git_consent_req = store
+        .git_grants
+        .active
+        .as_ref()
+        .filter(|req| req.inline_in_git_tab)
+        .cloned();
+    let git_consent_box = git_consent_req.as_ref().map(|req| {
+        crate::git_consent::render_card(
+            req,
+            store.git_grants.scope_whole_host,
+            store.git_grants.details_expanded,
+            (card_width - 24.0).max(240.0),
+            t,
+            window,
+            cx,
+        )
+    });
+    let git_consent_dock = qaqh_gpui_kit::motion::accordion_reveal(
+        "git-consent-dock-reveal",
+        git_consent_box.is_some(),
+        window,
+        cx,
+        move |_| {
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .px_3()
+                .pb_2()
+                .pt_1()
+                .children(git_consent_box)
+                .into_any_element()
+        },
+    );
     let main_body = if card_width >= 480.0 {
         let rail = render_file_rail(store, t, cx);
         let detail = render_detail_pane(store, wrap, t, cx);
@@ -100,6 +133,7 @@ pub fn render(
         .flex_col()
         .child(summary_bar)
         .child(main_body)
+        .children(git_consent_dock)
         .child(commit_bar)
 }
 
@@ -125,7 +159,7 @@ fn ensure_commit_input(
     entity
 }
 
-fn render_summary_bar(store: &SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
+fn render_summary_bar(store: &mut SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
     let status = store.git_state.status.as_ref();
     let loading = store.git_state.status_loading;
     let err = store.git_state.status_error.clone();
@@ -223,23 +257,32 @@ fn render_summary_bar(store: &SessionStore, t: &Palette, cx: &mut Context<Sessio
                 )
                 .child(
                     div()
-                        .id("git-refresh-btn")
-                        .size(px(24.))
-                        .rounded(px(RADIUS_CHIP))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(t.hover))
-                        .tooltip(|window, cx| Tooltip::new("刷新 Git 状态与差异").build(window, cx))
-                        .on_click(cx.listener(|store, _, _, cx| {
-                            store.refresh_git_view();
-                            cx.notify();
-                        }))
+                        .gap_1()
+                        .child(crate::git_consent::render_git_link_chip(store, t, cx))
                         .child(
-                            Icon::new(IconName::RefreshCw)
-                                .with_size(Size::XSmall)
-                                .text_color(if loading { t.accent } else { t.dim }),
+                            div()
+                                .id("git-refresh-btn")
+                                .size(px(24.))
+                                .rounded(px(RADIUS_CHIP))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|el| el.bg(t.hover))
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("刷新 Git 状态与差异").build(window, cx)
+                                })
+                                .on_click(cx.listener(|store, _, _, cx| {
+                                    store.refresh_git_view();
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(IconName::RefreshCw)
+                                        .with_size(Size::XSmall)
+                                        .text_color(if loading { t.accent } else { t.dim }),
+                                ),
                         ),
                 ),
         );

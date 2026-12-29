@@ -252,6 +252,12 @@ pub struct SessionStore {
     /// 运行中工具的输出尾窗:call_id → 累计文本。
     pub output_tail: Vec<(ToolCallId, String)>,
     pub interactions: Vec<InteractionView>,
+    /// Composer 上方授权队列当前页码（多条待授权时防止垂直堆叠吞没 ChatView）。
+    pub consent_queue_cursor: usize,
+    /// 已手动展开详情的授权卡片集合。
+    pub consent_expanded: HashSet<InteractionId>,
+    /// 前端 Git ↔ Forge OAuth 授权账本与当前弹出的授权槽位。
+    pub git_grants: crate::git_consent::GitGrantSlot,
     pub subagents: Vec<SubagentSummary>,
     /// 会话目标(ADR-0015):bootstrap + goal_updated 事件维护。
     pub goal: Option<GoalView>,
@@ -442,6 +448,9 @@ impl SessionStore {
             arg_stream: Vec::new(),
             output_tail: Vec::new(),
             interactions: Vec::new(),
+            consent_queue_cursor: 0,
+            consent_expanded: HashSet::new(),
+            git_grants: crate::git_consent::GitGrantSlot::default(),
             subagents: Vec::new(),
             goal: None,
             pinned_compaction: None,

@@ -18,6 +18,7 @@ pub mod composer;
 pub mod composer_git;
 pub mod controls;
 mod drawer_frame;
+pub mod git_consent;
 pub mod git_state;
 pub mod git_ui;
 pub(crate) mod git_worktree_ui;

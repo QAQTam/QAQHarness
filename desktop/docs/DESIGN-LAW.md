@@ -22,12 +22,13 @@
 
 - **主色与反色槽**：`accent` + `on_accent`（亮色 `#18181B` 配 `#FFFFFF`；暗色 `#F4F4F5` 配 `#111114`），确保所有主发送钮与主按钮高对比度。
 - **行内代码槽**：`code_bg`（暖纸 `#EAE9E2` / 纯白 `#F0F1F3` / 暗色 `#26262B`）与舞台底色形成温和清晰的阅读对比。
+- **MD3E 授权语义槽（`consent.rs`）**：`tonal` / `tonal_hover` / `tonal_fg`（连体胶囊次主钮与连接徽章底）、`consent_edge`（底部停靠授权卡克制细边）；零全屏压暗遮罩，停靠在 Composer 或触发面板底栏正上方以 `accordion_reveal` 平滑顶起内容区。
 - **禁止业务代码硬编码裸 `rgb(...)` / 十六进制颜色**：全部走 `qaqh_gpui_kit::theme::Palette`（终端 ANSI 调色与测试常量除外）。
 
 ## 2. 几何、圆角与阴影
 
 - **4px 间距网格**：`4 / 8 / 12 / 16 / 24 / 32 px`。
-- **圆角梯级（`kit.rs`）**：`RADIUS_STAGE = 18.0`、`RADIUS_COMPOSER = 18.0`、`RADIUS_BUBBLE = 16.0`、`RADIUS_CARD = 14.0`、`RADIUS_POPOVER = 12.0`、`RADIUS_CONTROL = 10.0`、`RADIUS_CHIP = 8.0`。
+- **圆角梯级（`kit.rs`）**：`RADIUS_STAGE = 18.0`、`RADIUS_COMPOSER = 18.0`、`RADIUS_BUBBLE = 16.0`、`RADIUS_CARD = 14.0`、`RADIUS_POPOVER = 12.0`、`RADIUS_CONTROL = 10.0`、`RADIUS_CHIP = 8.0`；MD3E 授权原语新增 `RADIUS_SHEET = 24.0`、`RADIUS_BADGE = 14.0`、`RADIUS_PILL_OUTER = 18.0`、`RADIUS_PILL_INNER = 6.0`、`CONSENT_WIDE_BREAKPOINT = 480.0`（`≥ 480px` 横向连体胶囊、`< 480px` 纵向全宽堆叠）。
 - **轻量化阴影**：缩小扩散半径与墨色浓度，靠 L0→L1→L2 明度差与极细 `border_subtle` 建立层次，告别厚重浮雕。
 
 ## 3. GPU 物理动效规范（`qaqh-gpui-kit/src/motion.rs`）
