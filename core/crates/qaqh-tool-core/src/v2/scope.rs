@@ -51,6 +51,16 @@ impl ResourceScope {
         matches!(self, Self::Opaque(_))
     }
 
+    pub fn has_mutation(&self) -> bool {
+        matches!(self, Self::Opaque(_))
+            || self.declared().iter().any(|access| {
+                matches!(
+                    access,
+                    ResourceAccess::WritePath { .. } | ResourceAccess::DeletePath { .. }
+                )
+            })
+    }
+
     pub fn declared(&self) -> &[ResourceAccess] {
         match self {
             Self::Declared(items) => items,

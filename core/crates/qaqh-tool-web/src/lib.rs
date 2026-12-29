@@ -116,8 +116,8 @@ impl AsyncTool for WebFetchTool {
                     .map_err(bridge)?
                 }
                 None => {
-                    let client = http_agent(ctx.timeout.as_secs().max(1));
-                    let readable = fetch_readable(client, url.clone())
+                    let timeout = Duration::from_secs(ctx.timeout.as_secs().max(1));
+                    let readable = fetch_readable(http_agent(), url.clone(), timeout)
                         .await
                         .map_err(bridge)?;
                     if let Some(output) = args.output.clone() {
@@ -230,27 +230,77 @@ impl WebFetchTool {
     }
 }
 
-pub(crate) fn http_agent(timeout_secs: u64) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .expect("reqwest client must build")
+pub(crate) fn http_agent() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .expect("reqwest client must build")
+        })
+        .clone()
+}
+
+fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut current = error.source();
+    while let Some(source) = current {
+        let text = source.to_string();
+        if parts.last().is_none_or(|prev| prev != &text) {
+            parts.push(text);
+        }
+        current = source.source();
+    }
+    parts.join(": ")
 }
 
 #[allow(clippy::result_large_err)]
 pub(crate) async fn fetch_readable(
     client: reqwest::Client,
     url: String,
+    timeout: Duration,
 ) -> Result<String, ToolExecutionError> {
     const MAX_WEB_BODY_BYTES: u64 = 512 * 1024;
-    let request = client.get(&url).header(
+    const MAX_ERROR_SNIPPET_BYTES: usize = 4096;
+    const MAX_ERROR_SNIPPET_CHARS: usize = 256;
+    let request = client.get(&url).timeout(timeout).header(
         "User-Agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
     );
-    let mut response = request
-        .send()
-        .await
-        .map_err(|error| web_fetch_payload_error("fetch_error", format!("{error}"), ""))?;
+    let mut response = request.send().await.map_err(|error| {
+        web_fetch_payload_error("fetch_error", format_error_chain(&error), "")
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        let mut snippet_bytes = Vec::new();
+        while snippet_bytes.len() < MAX_ERROR_SNIPPET_BYTES
+            && let Ok(Some(chunk)) = response.chunk().await
+        {
+            let remain = MAX_ERROR_SNIPPET_BYTES - snippet_bytes.len();
+            snippet_bytes.extend_from_slice(&chunk[..chunk.len().min(remain)]);
+        }
+        let snippet: String = String::from_utf8_lossy(&snippet_bytes)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(MAX_ERROR_SNIPPET_CHARS)
+            .collect();
+        let message = if snippet.is_empty() {
+            format!("HTTP {status}")
+        } else {
+            format!("HTTP {status}: {snippet}")
+        };
+        let hint = if status.as_u16() == 403 || status.as_u16() == 429 {
+            "Check rate limits, authentication requirements, or retry later."
+        } else if status.as_u16() == 404 {
+            "Verify the URL exists or try a different path."
+        } else {
+            "Verify the URL or retry later."
+        };
+        return Err(web_fetch_payload_error("http_status", message, hint));
+    }
     if response
         .content_length()
         .is_some_and(|length| length > MAX_WEB_BODY_BYTES)
@@ -267,11 +317,11 @@ pub(crate) async fn fetch_readable(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.contains("html"));
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
         web_fetch_payload_error(
             "read_error",
-            "Response could not be read within the body limit",
-            "Fetch a narrower URL or use a source with a paginated API.",
+            format!("Failed reading response body: {}", format_error_chain(&error)),
+            "Retry the request or verify network/TLS stability.",
         )
     })? {
         if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_WEB_BODY_BYTES {
@@ -283,11 +333,12 @@ pub(crate) async fn fetch_readable(
         }
         bytes.extend_from_slice(&chunk);
     }
-    let body = String::from_utf8(bytes).map_err(|_| {
+    let byte_len = bytes.len();
+    let body = String::from_utf8(bytes).map_err(|error| {
         web_fetch_payload_error(
-            "read_error",
-            "Response could not be read within the body limit",
-            "Fetch a narrower URL or use a source with a paginated API.",
+            "invalid_utf8",
+            format!("Response body ({byte_len} bytes) is not valid UTF-8: {error}"),
+            "Fetch a text/JSON/HTML URL instead of binary content.",
         )
     })?;
     Ok(if is_html || body.trim_start().starts_with('<') {
@@ -816,7 +867,7 @@ mod tests {
     #[tokio::test]
     async fn web_fetch_rejects_body_over_limit() {
         let (url, _server) = spawn_web_server("text/plain", vec![b'x'; 512 * 1024 + 1], false);
-        let error = fetch_readable(http_agent(2), url)
+        let error = fetch_readable(http_agent(), url, Duration::from_secs(2))
             .await
             .expect_err("body limit");
         match error {
@@ -841,6 +892,91 @@ mod tests {
             !text.contains("[saved to"),
             "failed persist must not emit [saved to]: {text}"
         );
+    }
+
+    #[tokio::test]
+    async fn web_fetch_reports_http_status_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("server address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).expect("read") == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 9\r\nconnection: close\r\n\r\nnot found",
+            );
+        });
+        let error = fetch_readable(http_agent(), format!("http://{address}/"), Duration::from_secs(5))
+            .await
+            .expect_err("404 must fail closed");
+        server.join().expect("server join");
+        match error {
+            ToolExecutionError::Recoverable(error) => {
+                assert_eq!(error.code.as_str(), "http_status");
+                assert!(error.detail.contains("404"), "{}", error.detail);
+            }
+            ToolExecutionError::Fatal(error) => panic!("unexpected fatal: {}", error.code),
+        }
+    }
+
+    #[tokio::test]
+    async fn web_fetch_reports_invalid_utf8_instead_of_body_limit() {
+        let (url, server) = spawn_web_server("application/octet-stream", vec![0xff, 0xfe, 0xfd], true);
+        let error = fetch_readable(http_agent(), url, Duration::from_secs(5))
+            .await
+            .expect_err("invalid utf-8 must fail");
+        server.join().expect("server join");
+        match error {
+            ToolExecutionError::Recoverable(error) => {
+                assert_eq!(error.code.as_str(), "invalid_utf8");
+                assert!(
+                    !error.detail.contains("body limit"),
+                    "invalid utf-8 must not report body limit: {}",
+                    error.detail
+                );
+            }
+            ToolExecutionError::Fatal(error) => panic!("unexpected fatal: {}", error.code),
+        }
+    }
+
+    #[tokio::test]
+    async fn web_fetch_preserves_read_error_cause_instead_of_body_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let address = listener.local_addr().expect("server address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).expect("read") == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\nconnection: close\r\n\r\nshort",
+            );
+            drop(stream);
+        });
+        let error = fetch_readable(http_agent(), format!("http://{address}/"), Duration::from_secs(5))
+            .await
+            .expect_err("truncated body must fail");
+        server.join().expect("server join");
+        match error {
+            ToolExecutionError::Recoverable(error) => {
+                assert_eq!(error.code.as_str(), "read_error");
+                assert!(
+                    !error.detail.contains("body limit"),
+                    "truncated read error must not blame body limit: {}",
+                    error.detail
+                );
+            }
+            ToolExecutionError::Fatal(error) => panic!("unexpected fatal: {}", error.code),
+        }
     }
 }
 
