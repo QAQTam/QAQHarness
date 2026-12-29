@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{HandleEdge, InteractiveElementExt as _, ResizeHandleState, resize_handle};
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
@@ -83,6 +83,7 @@ pub(crate) enum DrawerFace {
 pub struct OverviewState {
     pub(crate) face: DrawerFace,
     pub commit_input: Option<Entity<TextareaState>>,
+    pub worktree_branch_input: Option<Entity<InputState>>,
     pub fs_editor: Option<(String, Entity<TextareaState>)>,
     /// 用户拖定的 Overview 占比（`None` 时走黄金分割默认比例）。
     pub ratio: Option<f32>,

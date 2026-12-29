@@ -32,6 +32,7 @@ use crate::acp::*;
 use crate::config::*;
 use crate::control::*;
 use crate::endpoint::*;
+use crate::gitx::*;
 use crate::frame::{FrameError, decode_frame, encode_frame};
 use crate::handshake::*;
 use crate::session::*;
@@ -73,7 +74,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 26, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 27, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -1129,7 +1130,71 @@ fn account_pairing_gitx_fs_catalog_domains_round_trip() {
         hash: content_hash(),
         len: 12,
     }));
-    round_trip(GitxResponse::Worktrees(vec![]));
+    round_trip(GitxRequest::Worktrees {
+        session_id: Some(session_id()),
+    });
+    round_trip(GitxRequest::Branches {
+        session_id: session_id(),
+    });
+    round_trip(GitxRequest::CheckoutBranch {
+        session_id: session_id(),
+        branch: "feature/demo".into(),
+    });
+    round_trip(GitxRequest::WorktreeCreate {
+        session_id: session_id(),
+        branch_name: "feature/wt".into(),
+        base_ref: Some("main".into()),
+        create_branch: true,
+        attach: true,
+    });
+    round_trip(GitxRequest::WorktreeBind {
+        session_id: session_id(),
+        worktree_id: "wt-1".into(),
+    });
+    round_trip(GitxRequest::WorktreeUnbind {
+        session_id: session_id(),
+    });
+    round_trip(GitxRequest::WorktreeRemove {
+        session_id: session_id(),
+        worktree_id: "wt-1".into(),
+        force: false,
+    });
+    round_trip(GitxResponse::Worktrees(vec![WorktreeView {
+        id: Some("wt-1".into()),
+        path: "/repo/.qaqh/worktree/wt-1".into(),
+        branch: "feature/wt".into(),
+        session_id: Some(session_id()),
+        managed: true,
+        missing_dir: false,
+    }]));
+    round_trip(GitxResponse::Branches(vec![GitBranchView {
+        name: "main".into(),
+        current: true,
+        head_sha: Some("0123456".into()),
+        upstream: Some("origin/main".into()),
+        worktree_path: None,
+    }]));
+    round_trip(GitxResponse::BranchCheckedOut {
+        branch: "feature/demo".into(),
+    });
+    round_trip(GitxResponse::WorktreeCreated(WorktreeView {
+        id: Some("wt-2".into()),
+        path: "/repo/.qaqh/worktree/wt-2".into(),
+        branch: "feature/wt".into(),
+        session_id: Some(session_id()),
+        managed: true,
+        missing_dir: false,
+    }));
+    round_trip(GitxResponse::WorktreeBound(WorktreeView {
+        id: Some("wt-2".into()),
+        path: "/repo/.qaqh/worktree/wt-2".into(),
+        branch: "feature/wt".into(),
+        session_id: Some(session_id()),
+        managed: true,
+        missing_dir: false,
+    }));
+    round_trip(GitxResponse::WorktreeUnbound { unbound: true });
+    round_trip(GitxResponse::WorktreeRemoved);
     round_trip(FsRequest::ReadRange {
         session_id: session_id(),
         path: "a.txt".into(),

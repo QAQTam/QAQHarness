@@ -23,8 +23,8 @@ impl SkeletonGitx {
         context: &CallContext,
         request: GitxRequest,
     ) -> Result<GitxResponse, RpcError> {
-        if matches!(request, GitxRequest::Commit { .. }) {
-            context.identity.require_owner("Gitx::Commit")?;
+        if request.is_mutating() {
+            context.identity.require_owner("Gitx::Mutating")?;
         }
         Err(not_wired(
             "Gitx 域在 v4.6 P3-4 只落地签名与拒绝语义；真实现随 v4.7 接 qaqh-gitx",

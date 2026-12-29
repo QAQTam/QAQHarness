@@ -1,10 +1,10 @@
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use qaqh_protocol::{
-    GitBlameInfo, GitStatus, GitUnpushedCommit, GitxRequest, GitxResponse, RpcError, SessionId,
-    WorktreeView,
+    ActivityState, ErrorCode, GitBlameInfo, GitBranchView, GitStatus, GitUnpushedCommit,
+    GitxRequest, GitxResponse, RpcError, SessionId, WorktreeView,
 };
 use qaqh_gitx::{GitxError, WorktreeManager};
 use qaqh_session::db::{DbError, sessions, workspace};
@@ -12,6 +12,25 @@ use qaqh_session::db::{DbError, sessions, workspace};
 use super::bad_request;
 use super::internal;
 use super::{CallContext, RealBackend};
+
+fn ensure_session_idle(backend: &RealBackend, session_id: &str) -> Result<(), RpcError> {
+    let (_, activities) = backend.service.activity_snapshot();
+    let busy = activities.iter().any(|activity| {
+        activity.session_id == session_id
+            && matches!(
+                activity.state,
+                ActivityState::Running | ActivityState::WaitingUser | ActivityState::Cancelling
+            )
+    });
+    if busy {
+        return Err(RpcError {
+            code: ErrorCode::Conflict,
+            message: format!("session {session_id} has an active turn; wait for it to finish"),
+            retryable: true,
+        });
+    }
+    Ok(())
+}
 
 pub(super) async fn handle(
     backend: &RealBackend,
@@ -74,17 +93,197 @@ pub(super) async fn handle(
             .map_err(|error| internal(format!("gitx commit task: {error}")))??;
             Ok(GitxResponse::Committed { commit })
         }
-        GitxRequest::Worktrees => {
+        GitxRequest::Worktrees { session_id } => {
             context.identity.require_owner("Gitx::Worktrees")?;
+            if let Some(sid) = session_id.as_ref() {
+                backend.session_for(context, sid).await?;
+            }
             let service = backend.service.clone();
+            let scoped_sid = session_id.map(|s| s.as_str().to_string());
 
-            let worktrees = tokio::task::spawn_blocking(move || list_worktrees(&service))
-                .await
-                .map_err(|error| internal(format!("gitx worktrees task: {error}")))??
-                .into_iter()
-                .map(map_worktree)
-                .collect::<Result<Vec<_>, _>>()?;
+            let worktrees = tokio::task::spawn_blocking(move || match scoped_sid {
+                Some(session) => {
+                    let root = super::workspace::source_session_workspace(&service, &session)
+                        .map_err(bad_request)?;
+                    list_worktrees_in_roots(vec![root])
+                }
+                None => list_worktrees(&service),
+            })
+            .await
+            .map_err(|error| internal(format!("gitx worktrees task: {error}")))??;
             Ok(GitxResponse::Worktrees(worktrees))
+        }
+        GitxRequest::Branches { session_id } => {
+            backend.session_for(context, &session_id).await?;
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+
+            let branches = tokio::task::spawn_blocking(move || {
+                let root = super::workspace::effective_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                list_branches_in_root(&root)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx branches task: {error}")))??;
+            Ok(GitxResponse::Branches(branches))
+        }
+        GitxRequest::CheckoutBranch { session_id, branch } => {
+            context.identity.require_owner("Gitx::CheckoutBranch")?;
+            backend.session_for(context, &session_id).await?;
+            ensure_session_idle(backend, session_id.as_str())?;
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+            let target = branch.trim().to_string();
+            if target.is_empty() {
+                return Err(bad_request("branch name must not be empty"));
+            }
+            let target_for_task = target.clone();
+            tokio::task::spawn_blocking(move || {
+                let root = super::workspace::effective_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                WorktreeManager::new(root)
+                    .checkout_branch(&target_for_task)
+                    .map_err(map_gitx_error)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx checkout task: {error}")))??;
+            Ok(GitxResponse::BranchCheckedOut { branch: target })
+        }
+        GitxRequest::WorktreeCreate {
+            session_id,
+            branch_name,
+            base_ref,
+            create_branch,
+            attach,
+        } => {
+            context.identity.require_owner("Gitx::WorktreeCreate")?;
+            backend.session_for(context, &session_id).await?;
+            if attach {
+                ensure_session_idle(backend, session_id.as_str())?;
+            }
+            let branch_name = branch_name.trim().to_string();
+            if branch_name.is_empty() {
+                return Err(bad_request("branch name must not be empty"));
+            }
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+            let created = tokio::task::spawn_blocking(move || {
+                let root = super::workspace::source_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                let manager = WorktreeManager::new(root);
+                if attach
+                    && manager
+                        .record_for_session(&session)
+                        .map_err(map_gitx_error)?
+                        .is_some()
+                {
+                    return Err(RpcError {
+                        code: ErrorCode::Conflict,
+                        message: format!(
+                            "session {session} is already bound to a worktree (unbind first)"
+                        ),
+                        retryable: false,
+                    });
+                }
+                manager
+                    .create_for_branch(
+                        &branch_name,
+                        base_ref.as_deref(),
+                        create_branch,
+                        attach.then_some(session.as_str()),
+                    )
+                    .map_err(map_gitx_error)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx worktree create task: {error}")))??;
+            Ok(GitxResponse::WorktreeCreated(map_worktree(created)?))
+        }
+        GitxRequest::WorktreeBind {
+            session_id,
+            worktree_id,
+        } => {
+            context.identity.require_owner("Gitx::WorktreeBind")?;
+            backend.session_for(context, &session_id).await?;
+            ensure_session_idle(backend, session_id.as_str())?;
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+            let bound = tokio::task::spawn_blocking(move || {
+                let root = super::workspace::source_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                let manager = WorktreeManager::new(root);
+                if let Some(existing) = manager
+                    .record_for_session(&session)
+                    .map_err(map_gitx_error)?
+                    && existing.id != worktree_id
+                {
+                    return Err(RpcError {
+                        code: ErrorCode::Conflict,
+                        message: format!(
+                            "session {session} is already bound to {} (unbind first)",
+                            existing.path.display()
+                        ),
+                        retryable: false,
+                    });
+                }
+                manager
+                    .bind(&worktree_id, &session)
+                    .map_err(map_gitx_error)?;
+                let record = manager
+                    .list()
+                    .map_err(map_gitx_error)?
+                    .into_iter()
+                    .find(|item| item.id == worktree_id)
+                    .ok_or_else(|| internal("bound worktree missing from registry"))?;
+                Ok::<_, RpcError>(record)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx worktree bind task: {error}")))??;
+            Ok(GitxResponse::WorktreeBound(map_worktree(bound)?))
+        }
+        GitxRequest::WorktreeUnbind { session_id } => {
+            context.identity.require_owner("Gitx::WorktreeUnbind")?;
+            backend.session_for(context, &session_id).await?;
+            ensure_session_idle(backend, session_id.as_str())?;
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+            let unbound = tokio::task::spawn_blocking(move || {
+                let root = super::workspace::source_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                let manager = WorktreeManager::new(root);
+                let Some(record) = manager
+                    .record_for_session(&session)
+                    .map_err(map_gitx_error)?
+                else {
+                    return Ok::<_, RpcError>(false);
+                };
+                manager
+                    .unbind(&record.id, &session)
+                    .map_err(map_gitx_error)?;
+                Ok(true)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx worktree unbind task: {error}")))??;
+            Ok(GitxResponse::WorktreeUnbound { unbound })
+        }
+        GitxRequest::WorktreeRemove {
+            session_id,
+            worktree_id,
+            force,
+        } => {
+            context.identity.require_owner("Gitx::WorktreeRemove")?;
+            backend.session_for(context, &session_id).await?;
+            let service = backend.service.clone();
+            let session = session_id.as_str().to_string();
+            tokio::task::spawn_blocking(move || {
+                let root = super::workspace::source_session_workspace(&service, &session)
+                    .map_err(bad_request)?;
+                WorktreeManager::new(root)
+                    .remove(&worktree_id, force, Some(&session))
+                    .map_err(map_gitx_error)
+            })
+            .await
+            .map_err(|error| internal(format!("gitx worktree remove task: {error}")))??;
+            Ok(GitxResponse::WorktreeRemoved)
         }
         GitxRequest::BlameLine {
             session_id,
@@ -115,9 +314,7 @@ pub(super) async fn handle(
     }
 }
 
-fn list_worktrees(
-    service: &qaqh_engine::QaqhService,
-) -> Result<Vec<qaqh_gitx::ManagedWorktreeRecord>, RpcError> {
+fn list_worktrees(service: &qaqh_engine::QaqhService) -> Result<Vec<WorktreeView>, RpcError> {
     let roots = service
         .owners()
         .db()
@@ -140,9 +337,7 @@ fn list_worktrees(
     list_worktrees_in_roots(roots)
 }
 
-fn list_worktrees_in_roots(
-    roots: Vec<PathBuf>,
-) -> Result<Vec<qaqh_gitx::ManagedWorktreeRecord>, RpcError> {
+fn list_worktrees_in_roots(roots: Vec<PathBuf>) -> Result<Vec<WorktreeView>, RpcError> {
     let mut seen = BTreeSet::new();
     let mut worktrees = Vec::new();
     for root in roots {
@@ -150,20 +345,70 @@ fn list_worktrees_in_roots(
             continue;
         }
         let manager = WorktreeManager::new(&root);
-        let listed = match manager.list() {
+        let (managed, unmanaged) = match manager.list_worktrees_detailed() {
             Ok(listed) => listed,
             Err(GitxError::NotARepository(_)) => continue,
             Err(error) => return Err(map_gitx_error(error)),
         };
-        for worktree in listed {
-            let key = canonical_key(Path::new(&worktree.path))?;
+        for worktree in managed {
+            let key = canonical_key(Path::new(&worktree.path))
+                .unwrap_or_else(|_| worktree.path.clone());
             if seen.insert(key) {
-                worktrees.push(worktree);
+                worktrees.push(map_worktree(worktree)?);
+            }
+        }
+        for raw in unmanaged {
+            let path_str = raw.path.to_string_lossy().into_owned();
+            let key = canonical_key(&raw.path).unwrap_or_else(|_| path_str.clone());
+            if seen.insert(key) {
+                worktrees.push(WorktreeView {
+                    id: None,
+                    path: path_str,
+                    branch: raw.branch.unwrap_or_else(|| "HEAD".to_string()),
+                    session_id: None,
+                    managed: false,
+                    missing_dir: !raw.path.is_dir(),
+                });
             }
         }
     }
-    worktrees.sort_by(|left, right| left.path.cmp(&right.path));
+    worktrees.sort_by(|left, right| {
+        right
+            .managed
+            .cmp(&left.managed)
+            .then_with(|| left.path.cmp(&right.path))
+    });
     Ok(worktrees)
+}
+
+fn list_branches_in_root(root: &Path) -> Result<Vec<GitBranchView>, RpcError> {
+    let manager = WorktreeManager::new(root);
+    let branches = manager.list_branches().map_err(map_gitx_error)?;
+    let root_canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut checked_out_elsewhere: BTreeMap<String, String> = BTreeMap::new();
+    if let Ok(list) = qaqh_gitx::git::worktree_list(root) {
+        for wt in list {
+            if let Some(branch) = wt.branch {
+                let wt_canonical = std::fs::canonicalize(&wt.path).unwrap_or_else(|_| wt.path.clone());
+                if wt_canonical != root_canonical {
+                    checked_out_elsewhere.insert(branch, wt.path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    Ok(branches
+        .into_iter()
+        .map(|branch| {
+            let worktree_path = checked_out_elsewhere.get(&branch.name).cloned();
+            GitBranchView {
+                name: branch.name,
+                current: branch.current,
+                head_sha: branch.head_sha,
+                upstream: branch.upstream,
+                worktree_path,
+            }
+        })
+        .collect())
 }
 
 fn map_status(status: qaqh_gitx::GitStatusSnapshot) -> GitStatus {
@@ -210,9 +455,12 @@ fn map_worktree(worktree: qaqh_gitx::ManagedWorktreeRecord) -> Result<WorktreeVi
         })
         .transpose()?;
     Ok(WorktreeView {
+        id: Some(worktree.id),
         path: worktree.path,
         branch: worktree.branch,
         session_id,
+        managed: true,
+        missing_dir: worktree.missing_dir,
     })
 }
 
@@ -224,7 +472,21 @@ fn map_gitx_error(error: GitxError) -> RpcError {
         {
             bad_request(error.to_string())
         }
-        GitxError::NotARepository(_) | GitxError::GitUnavailable => bad_request(error.to_string()),
+        GitxError::InvalidBranch(_)
+        | GitxError::DirtyWorktree(_)
+        | GitxError::NotManaged(_)
+        | GitxError::NotARepository(_)
+        | GitxError::GitUnavailable => bad_request(error.to_string()),
+        GitxError::OwnerConflict(_, _) => RpcError {
+            code: ErrorCode::Conflict,
+            message: error.to_string(),
+            retryable: false,
+        },
+        GitxError::NotOwner(_, _) => RpcError {
+            code: ErrorCode::PermissionDenied,
+            message: error.to_string(),
+            retryable: false,
+        },
         _ => super::internal(format!("gitx operation failed: {error}")),
     }
 }
@@ -278,6 +540,29 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(worktrees.len(), 1);
+        assert!(worktrees[0].managed && worktrees[0].id.is_some());
+
+        let manual = repo.path().join(".qaqh").join("worktree").join("manual-wt");
+        assert!(
+            Command::new("git")
+                .current_dir(repo.path())
+                .args(["worktree", "add", "-b", "manual-branch"])
+                .arg(&manual)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let both = list_worktrees_in_roots(vec![repo.path().to_path_buf()]).unwrap();
+        assert_eq!(both.len(), 2);
+        assert!(both[0].managed && both[0].id.is_some());
+        assert!(!both[1].managed && both[1].id.is_none());
+        assert_eq!(both[1].branch, "manual-branch");
+
+        let branches = list_branches_in_root(repo.path()).unwrap();
+        let wt_branch = branches.iter().find(|b| b.name == "wt-1").unwrap();
+        assert!(wt_branch.worktree_path.is_some());
+        let current_branch = branches.iter().find(|b| b.current).unwrap();
+        assert!(current_branch.worktree_path.is_none());
     }
 
     #[test]

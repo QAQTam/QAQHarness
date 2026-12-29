@@ -21,6 +21,7 @@ pub mod controls;
 mod drawer_frame;
 pub mod git_state;
 pub mod git_ui;
+pub(crate) mod git_worktree_ui;
 pub mod github;
 pub mod goal;
 pub mod handoff;

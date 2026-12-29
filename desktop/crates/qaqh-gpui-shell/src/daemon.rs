@@ -817,6 +817,11 @@ impl DaemonStore {
                         if s.git_state.take_post_commit_refresh() {
                             s.refresh_git_view();
                         }
+                        if s.git_state.take_post_git_refresh() {
+                            s.refresh_git_view();
+                            s.git_state
+                                .refresh_branches_and_worktrees(&s.session_id, &s.requests);
+                        }
                         if c {
                             cx.notify();
                         }

@@ -62,7 +62,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
 
     let admin = admin_surface(&session_id);
-    assert_eq!(admin.len(), 9);
+    assert_eq!(admin.len(), 14);
     for (index, request) in admin.into_iter().enumerate() {
         let error = device
             .call(request)
@@ -195,6 +195,29 @@ fn admin_surface(session_id: &SessionId) -> Vec<ControlRequest> {
         ControlRequest::Gitx(GitxRequest::Commit {
             session_id: session_id.clone(),
             message: "rm -rf".to_string(),
+        }),
+        ControlRequest::Gitx(GitxRequest::CheckoutBranch {
+            session_id: session_id.clone(),
+            branch: "main".to_string(),
+        }),
+        ControlRequest::Gitx(GitxRequest::WorktreeCreate {
+            session_id: session_id.clone(),
+            branch_name: "evil".to_string(),
+            base_ref: None,
+            create_branch: true,
+            attach: false,
+        }),
+        ControlRequest::Gitx(GitxRequest::WorktreeBind {
+            session_id: session_id.clone(),
+            worktree_id: "wt-1".to_string(),
+        }),
+        ControlRequest::Gitx(GitxRequest::WorktreeUnbind {
+            session_id: session_id.clone(),
+        }),
+        ControlRequest::Gitx(GitxRequest::WorktreeRemove {
+            session_id: session_id.clone(),
+            worktree_id: "wt-1".to_string(),
+            force: false,
         }),
         ControlRequest::Fs(FsRequest::Write {
             session_id: session_id.clone(),

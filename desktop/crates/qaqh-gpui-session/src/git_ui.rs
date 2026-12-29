@@ -13,9 +13,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
@@ -23,10 +21,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, Entity, FontWeight, SharedString, Window, div, px,
 };
-use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, shadow_popover, soft};
+use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::motion::spring_chevron;
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_protocol::{GitFileStatus, GitStatus, SessionId};
+use qaqh_protocol::{GitFileStatus, GitStatus};
 
 use crate::code_panel::{highlight_patch_rows, render_patch_body_sliced};
 use crate::git_state::{
@@ -34,7 +32,7 @@ use crate::git_state::{
     is_untracked, short_sha, status_badge_letter, untracked_count,
 };
 use crate::overview_panel::{DiffHighlightCache, UntrackedHighlightCache};
-use crate::store::{SessionNavEvent, SessionStore};
+use crate::store::SessionStore;
 
 fn palette_cache_key(t: &Palette) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -147,7 +145,17 @@ fn render_summary_bar(store: &SessionStore, t: &Palette, cx: &mut Context<Sessio
     });
     let no_upstream = status.is_some_and(|s| s.upstream.is_none());
 
-    let branch_popover = render_worktree_popover(store, branch_label, dirty, t, cx);
+    let branch_popover = crate::git_worktree_ui::render_worktree_popover(
+        "git-worktrees-popover",
+        "git-branch-trigger",
+        Anchor::TopLeft,
+        branch_label,
+        t.card,
+        t.text,
+        if dirty { t.warn } else { t.accent },
+        t,
+        cx,
+    );
 
     let mut bar = div()
         .w_full()
@@ -251,215 +259,6 @@ fn render_summary_bar(store: &SessionStore, t: &Palette, cx: &mut Context<Sessio
         );
     }
     bar
-}
-
-/// 顶部/Composer 复用的只读 Worktrees Popover。
-pub fn render_worktree_popover(
-    store: &SessionStore,
-    branch_label: String,
-    dirty: bool,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> AnyElement {
-    let weak = cx.weak_entity();
-    let palette = *t;
-    let worktrees = store.git_state.worktrees.clone();
-    let worktrees_loading = store.git_state.worktrees_loading;
-    let worktrees_error = store.git_state.worktrees_error.clone();
-    let current_sid = store.session_id.clone();
-
-    let trigger = Button::new("git-branch-trigger")
-        .with_size(Size::XSmall)
-        .rounded(ButtonRounded::Size(px(RADIUS_CHIP)))
-        .compact()
-        .dropdown_caret(true)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(palette.card)
-                .foreground(palette.text)
-                .hover(palette.hover)
-                .active(palette.selected),
-        )
-        .icon(
-            Icon::new(IconName::GitBranch)
-                .with_size(Size::XSmall)
-                .text_color(if dirty { palette.warn } else { palette.accent }),
-        )
-        .label(branch_label)
-        .tooltip("查看/切换托管工作树")
-        .on_click(cx.listener(|store, _, _, cx| {
-            store
-                .git_state
-                .refresh_worktrees(&store.session_id, &store.requests);
-            cx.notify();
-        }));
-
-    Popover::new("git-worktrees-popover")
-        .anchor(Anchor::TopLeft)
-        .appearance(false)
-        .trigger(trigger)
-        .content(move |_, _, _| {
-            render_worktrees_popover_body(
-                &weak,
-                &current_sid,
-                worktrees.as_deref(),
-                worktrees_loading,
-                worktrees_error.as_deref(),
-                &palette,
-            )
-        })
-        .into_any_element()
-}
-
-/// 供 `composer_git.rs` 与 `git_ui.rs` 共用的 Worktrees Popover 列表体。
-pub(crate) fn render_worktrees_popover_body(
-    weak: &gpui_kit::WeakEntity<SessionStore>,
-    current_sid: &SessionId,
-    worktrees: Option<&[qaqh_protocol::WorktreeView]>,
-    loading: bool,
-    error: Option<&str>,
-    t: &Palette,
-) -> Div {
-    let mut body = div()
-        .w(px(290.))
-        .max_h(px(280.))
-        .p_2()
-        .rounded(px(RADIUS_POPOVER))
-        .bg(t.card)
-        .border_1()
-        .border_color(t.border_subtle)
-        .shadow(shadow_popover(t))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .px_2()
-                .pb_1()
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    Icon::new(IconName::GitFork)
-                        .with_size(Size::XSmall)
-                        .text_color(t.accent),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text)
-                        .child("工作树（只读）"),
-                ),
-        );
-
-    if let Some(err) = error {
-        return body.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(err.to_owned())),
-        );
-    }
-    if loading && worktrees.is_none() {
-        return body.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(t.dim)
-                .child("正在读取工作树…"),
-        );
-    }
-    let Some(list) = worktrees.filter(|w| !w.is_empty()) else {
-        return body.child(
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(t.faint)
-                .child("暂无托管 worktree"),
-        );
-    };
-
-    for (idx, wt) in list.iter().enumerate() {
-        let is_current = wt.session_id.as_ref() == Some(current_sid);
-        let target_sid = wt.session_id.clone();
-        let weak_click = weak.clone();
-        let tail = wt
-            .path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(&wt.path)
-            .to_owned();
-        let badge = match &wt.session_id {
-            Some(sid) if sid == current_sid => ("当前会话", t.ok),
-            Some(_) => ("跳转会话", t.accent),
-            None => ("空闲", t.faint),
-        };
-        let clickable = target_sid.is_some() && !is_current;
-        body = body.child(
-            div()
-                .id(SharedString::from(format!("wt-row-{idx}")))
-                .px_2()
-                .py_1p5()
-                .rounded(px(RADIUS_CHIP))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .when(is_current, |el| el.bg(t.accent_soft))
-                .when(clickable, |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.bg(t.hover))
-                        .on_click(move |_, _, cx| {
-                            if let Some(session_id) = target_sid.clone() {
-                                let _ = weak_click.update(cx, |_, cx| {
-                                    cx.emit(SessionNavEvent::OpenSession {
-                                        session_id,
-                                        fly_from_session: None,
-                                    });
-                                });
-                            }
-                        })
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text)
-                                .child(SharedString::from(wt.branch.clone())),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(10.))
-                                .text_color(t.faint)
-                                .child(SharedString::from(tail)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(10.))
-                        .text_color(badge.1)
-                        .child(badge.0),
-                ),
-        );
-    }
-    body
 }
 
 fn badge_color(letter: &'static str, t: &Palette) -> gpui_kit::Hsla {

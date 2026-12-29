@@ -12,8 +12,8 @@ use std::sync::Arc;
 use futures::channel::mpsc::UnboundedSender;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
-    ContentHash, ContentRef, GitBlameInfo, GitFileStatus, GitStatus, GitxRequest, GitxResponse,
-    SessionId, WorktreeView,
+    ContentHash, ContentRef, GitBlameInfo, GitBranchView, GitFileStatus, GitStatus, GitxRequest,
+    GitxResponse, SessionId, WorktreeView,
 };
 
 use crate::code_panel::{Patch, parse_diff};
@@ -27,6 +27,12 @@ pub const DIFF_INITIAL_VISIBLE_ROWS: usize = 500;
 enum GitOp {
     Status,
     Worktrees,
+    Branches,
+    CheckoutBranch,
+    WorktreeCreate,
+    WorktreeBind,
+    WorktreeUnbind,
+    WorktreeRemove { worktree_id: String },
     Diff {
         path: Option<String>,
         expected_gen: u64,
@@ -79,6 +85,7 @@ pub struct GitState {
     next_req_id: u64,
     latest_status_req: Option<u64>,
     latest_worktrees_req: Option<u64>,
+    latest_branches_req: Option<u64>,
     diff_gen: u64,
     blame_gen: u64,
     inflight: HashMap<u64, GitOp>,
@@ -92,6 +99,15 @@ pub struct GitState {
     pub worktrees: Option<Vec<WorktreeView>>,
     pub worktrees_loading: bool,
     pub worktrees_error: Option<String>,
+    pub branches: Option<Vec<GitBranchView>>,
+    pub branches_loading: bool,
+    pub branches_error: Option<String>,
+    pub worktree_action_pending: bool,
+    pub worktree_action_error: Option<String>,
+    /// 当移除脏工作树失败时记录其 id，供弹窗提供「强制移除」重试按钮。
+    pub force_remove_candidate: Option<String>,
+    pending_worktree_draft_clear: bool,
+    pending_post_git_refresh: bool,
     /// 当前选中文件（`None` 时需配合 `diff_all_selected` 区分「未选中」与「全部改动」）。
     pub selected_path: Option<String>,
     /// 当前是否显式选中了「全部改动」（默认 `false`，打开抽屉不自动拉全仓 Diff）。
@@ -115,6 +131,7 @@ impl Default for GitState {
             next_req_id: 1,
             latest_status_req: None,
             latest_worktrees_req: None,
+            latest_branches_req: None,
             diff_gen: 0,
             blame_gen: 0,
             inflight: HashMap::new(),
@@ -127,6 +144,14 @@ impl Default for GitState {
             worktrees: None,
             worktrees_loading: false,
             worktrees_error: None,
+            branches: None,
+            branches_loading: false,
+            branches_error: None,
+            worktree_action_pending: false,
+            worktree_action_error: None,
+            force_remove_candidate: None,
+            pending_worktree_draft_clear: false,
+            pending_post_git_refresh: false,
             selected_path: None,
             diff_all_selected: false,
             selected_is_untracked: false,
@@ -247,9 +272,191 @@ impl GitState {
         let _ = tx.unbounded_send(BridgeRequest::Gitx {
             session_id: session_id.clone(),
             request_id: id,
-            request: GitxRequest::Worktrees,
+            request: GitxRequest::Worktrees {
+                session_id: Some(session_id.clone()),
+            },
         });
         id
+    }
+
+    pub fn refresh_branches(
+        &mut self,
+        session_id: &SessionId,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> u64 {
+        let id = self.alloc_id();
+        self.latest_branches_req = Some(id);
+        self.branches_loading = true;
+        self.branches_error = None;
+        self.inflight.insert(id, GitOp::Branches);
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::Branches {
+                session_id: session_id.clone(),
+            },
+        });
+        id
+    }
+
+    pub fn refresh_branches_and_worktrees(
+        &mut self,
+        session_id: &SessionId,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) {
+        self.refresh_branches(session_id, tx);
+        self.refresh_worktrees(session_id, tx);
+    }
+
+    pub fn checkout_branch(
+        &mut self,
+        session_id: &SessionId,
+        branch: String,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> Option<u64> {
+        let branch = branch.trim().to_owned();
+        if self.worktree_action_pending || branch.is_empty() {
+            return None;
+        }
+        self.worktree_action_pending = true;
+        self.worktree_action_error = None;
+        self.force_remove_candidate = None;
+        let id = self.alloc_id();
+        self.inflight.insert(id, GitOp::CheckoutBranch);
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::CheckoutBranch {
+                session_id: session_id.clone(),
+                branch,
+            },
+        });
+        Some(id)
+    }
+
+    pub fn create_worktree(
+        &mut self,
+        session_id: &SessionId,
+        branch_name: String,
+        create_branch: bool,
+        attach: bool,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> Option<u64> {
+        let branch_name = branch_name.trim().to_owned();
+        if self.worktree_action_pending || branch_name.is_empty() {
+            return None;
+        }
+        self.worktree_action_pending = true;
+        self.worktree_action_error = None;
+        self.force_remove_candidate = None;
+        let id = self.alloc_id();
+        self.inflight.insert(id, GitOp::WorktreeCreate);
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::WorktreeCreate {
+                session_id: session_id.clone(),
+                branch_name,
+                base_ref: None,
+                create_branch,
+                attach,
+            },
+        });
+        Some(id)
+    }
+
+    pub fn bind_worktree(
+        &mut self,
+        session_id: &SessionId,
+        worktree_id: String,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> Option<u64> {
+        if self.worktree_action_pending || worktree_id.is_empty() {
+            return None;
+        }
+        self.worktree_action_pending = true;
+        self.worktree_action_error = None;
+        self.force_remove_candidate = None;
+        let id = self.alloc_id();
+        self.inflight.insert(id, GitOp::WorktreeBind);
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::WorktreeBind {
+                session_id: session_id.clone(),
+                worktree_id,
+            },
+        });
+        Some(id)
+    }
+
+    pub fn unbind_worktree(
+        &mut self,
+        session_id: &SessionId,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> Option<u64> {
+        if self.worktree_action_pending {
+            return None;
+        }
+        self.worktree_action_pending = true;
+        self.worktree_action_error = None;
+        self.force_remove_candidate = None;
+        let id = self.alloc_id();
+        self.inflight.insert(id, GitOp::WorktreeUnbind);
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::WorktreeUnbind {
+                session_id: session_id.clone(),
+            },
+        });
+        Some(id)
+    }
+
+    pub fn remove_worktree(
+        &mut self,
+        session_id: &SessionId,
+        worktree_id: String,
+        force: bool,
+        tx: &UnboundedSender<BridgeRequest>,
+    ) -> Option<u64> {
+        if self.worktree_action_pending || worktree_id.is_empty() {
+            return None;
+        }
+        self.worktree_action_pending = true;
+        self.worktree_action_error = None;
+        if force {
+            self.force_remove_candidate = None;
+        }
+        let id = self.alloc_id();
+        self.inflight.insert(
+            id,
+            GitOp::WorktreeRemove {
+                worktree_id: worktree_id.clone(),
+            },
+        );
+        let _ = tx.unbounded_send(BridgeRequest::Gitx {
+            session_id: session_id.clone(),
+            request_id: id,
+            request: GitxRequest::WorktreeRemove {
+                session_id: session_id.clone(),
+                worktree_id,
+                force,
+            },
+        });
+        Some(id)
+    }
+
+    pub fn take_post_git_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.pending_post_git_refresh)
+    }
+
+    pub fn peek_worktree_draft_clear(&self) -> bool {
+        self.pending_worktree_draft_clear
+    }
+
+    pub fn take_worktree_draft_clear(&mut self) -> bool {
+        std::mem::take(&mut self.pending_worktree_draft_clear)
     }
 
     pub fn diff_gen(&self) -> u64 {
@@ -426,6 +633,111 @@ impl GitState {
                     }
                     Err(error) => {
                         self.worktrees_error = Some(error);
+                    }
+                }
+            }
+            GitOp::Branches => {
+                if self.latest_branches_req != Some(request_id) {
+                    return (true, None);
+                }
+                self.branches_loading = false;
+                match result {
+                    Ok(GitxResponse::Branches(branches)) => {
+                        self.branches_error = None;
+                        self.branches = Some(branches);
+                    }
+                    Ok(other) => {
+                        self.branches_error = Some(format!("branches 回执形状异常：{other:?}"));
+                    }
+                    Err(error) => {
+                        self.branches_error = Some(error);
+                    }
+                }
+            }
+            GitOp::CheckoutBranch => {
+                self.worktree_action_pending = false;
+                match result {
+                    Ok(GitxResponse::BranchCheckedOut { .. }) => {
+                        self.worktree_action_error = None;
+                        self.pending_post_git_refresh = true;
+                    }
+                    Ok(other) => {
+                        self.worktree_action_error =
+                            Some(format!("checkout 回执形状异常：{other:?}"));
+                    }
+                    Err(error) => {
+                        self.worktree_action_error = Some(error);
+                    }
+                }
+            }
+            GitOp::WorktreeCreate => {
+                self.worktree_action_pending = false;
+                match result {
+                    Ok(GitxResponse::WorktreeCreated(_)) => {
+                        self.worktree_action_error = None;
+                        self.pending_worktree_draft_clear = true;
+                        self.pending_post_git_refresh = true;
+                    }
+                    Ok(other) => {
+                        self.worktree_action_error =
+                            Some(format!("create worktree 回执形状异常：{other:?}"));
+                    }
+                    Err(error) => {
+                        self.worktree_action_error = Some(error);
+                    }
+                }
+            }
+            GitOp::WorktreeBind => {
+                self.worktree_action_pending = false;
+                match result {
+                    Ok(GitxResponse::WorktreeBound(_)) => {
+                        self.worktree_action_error = None;
+                        self.pending_post_git_refresh = true;
+                    }
+                    Ok(other) => {
+                        self.worktree_action_error =
+                            Some(format!("bind worktree 回执形状异常：{other:?}"));
+                    }
+                    Err(error) => {
+                        self.worktree_action_error = Some(error);
+                    }
+                }
+            }
+            GitOp::WorktreeUnbind => {
+                self.worktree_action_pending = false;
+                match result {
+                    Ok(GitxResponse::WorktreeUnbound { .. }) => {
+                        self.worktree_action_error = None;
+                        self.pending_post_git_refresh = true;
+                    }
+                    Ok(other) => {
+                        self.worktree_action_error =
+                            Some(format!("unbind worktree 回执形状异常：{other:?}"));
+                    }
+                    Err(error) => {
+                        self.worktree_action_error = Some(error);
+                    }
+                }
+            }
+            GitOp::WorktreeRemove { worktree_id } => {
+                self.worktree_action_pending = false;
+                match result {
+                    Ok(GitxResponse::WorktreeRemoved) => {
+                        self.worktree_action_error = None;
+                        self.force_remove_candidate = None;
+                        self.pending_post_git_refresh = true;
+                    }
+                    Ok(other) => {
+                        self.worktree_action_error =
+                            Some(format!("remove worktree 回执形状异常：{other:?}"));
+                    }
+                    Err(error) => {
+                        if error.to_ascii_lowercase().contains("uncommitted")
+                            || error.to_ascii_lowercase().contains("dirty")
+                        {
+                            self.force_remove_candidate = Some(worktree_id);
+                        }
+                        self.worktree_action_error = Some(error);
                     }
                 }
             }
@@ -707,5 +1019,74 @@ mod tests {
         );
         assert!(state.blame.is_none());
         assert!(state.blame_target.is_none());
+    }
+
+    #[test]
+    fn branches_and_worktree_ops_track_stale_errors_and_force_remove() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let mut state = GitState::default();
+
+        let b1 = state.refresh_branches(&sid(), &tx);
+        let b2 = state.refresh_branches(&sid(), &tx);
+        state.apply_response(
+            b2,
+            Ok(GitxResponse::Branches(vec![GitBranchView {
+                name: "feat/fresh".into(),
+                current: true,
+                head_sha: Some("1111111".into()),
+                upstream: None,
+                worktree_path: None,
+            }])),
+        );
+        state.apply_response(
+            b1,
+            Ok(GitxResponse::Branches(vec![GitBranchView {
+                name: "stale".into(),
+                current: false,
+                head_sha: None,
+                upstream: None,
+                worktree_path: None,
+            }])),
+        );
+        assert_eq!(
+            state
+                .branches
+                .as_ref()
+                .and_then(|b| b.first())
+                .map(|b| b.name.as_str()),
+            Some("feat/fresh")
+        );
+
+        let rm = state
+            .remove_worktree(&sid(), "wt-dirty".into(), false, &tx)
+            .expect("rm req");
+        assert!(state.worktree_action_pending);
+        state.apply_response(rm, Err("worktree `wt-dirty` has uncommitted changes".into()));
+        assert!(!state.worktree_action_pending);
+        assert_eq!(state.force_remove_candidate.as_deref(), Some("wt-dirty"));
+
+        let rm_force = state
+            .remove_worktree(&sid(), "wt-dirty".into(), true, &tx)
+            .expect("force rm req");
+        state.apply_response(rm_force, Ok(GitxResponse::WorktreeRemoved));
+        assert!(state.force_remove_candidate.is_none());
+        assert!(state.take_post_git_refresh());
+
+        let create = state
+            .create_worktree(&sid(), "feat/new-wt".into(), true, true, &tx)
+            .expect("create req");
+        state.apply_response(
+            create,
+            Ok(GitxResponse::WorktreeCreated(WorktreeView {
+                id: Some("wt-new".into()),
+                path: "/repo/.qaqh/worktree/feat-new-wt".into(),
+                branch: "feat/new-wt".into(),
+                session_id: Some(sid()),
+                managed: true,
+                missing_dir: false,
+            })),
+        );
+        assert!(state.take_worktree_draft_clear());
+        assert!(state.take_post_git_refresh());
     }
 }

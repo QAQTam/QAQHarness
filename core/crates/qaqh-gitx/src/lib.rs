@@ -14,6 +14,7 @@ pub mod v2;
 pub mod wire;
 
 pub use error::{GitxError, Result};
+pub use git::{LocalBranch, RawWorktree};
 pub use registry::WorktreeRecord;
 pub use tools::GitxHost;
 
@@ -64,23 +65,47 @@ impl WorktreeManager {
     }
 
     pub fn list_unmanaged(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .list_worktrees_detailed()?
+            .1
+            .into_iter()
+            .map(|raw| raw.path)
+            .collect())
+    }
+
+    pub fn list_worktrees_detailed(
+        &self,
+    ) -> Result<(Vec<ManagedWorktreeRecord>, Vec<git::RawWorktree>)> {
         let registry = self.load_registry()?;
         let canonical =
             |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let source_canonical = canonical(&self.source_root);
-        let managed = registry
+        let managed_paths = registry
             .records()
             .iter()
             .map(|record| canonical(&record.path))
             .collect::<Vec<_>>();
-        Ok(git::worktree_list(&self.source_root)?
+        let managed = registry
+            .records()
+            .iter()
+            .map(|record| self.record_to_view(record))
+            .collect();
+        let unmanaged = git::worktree_list(&self.source_root)?
             .into_iter()
-            .map(|raw| raw.path)
-            .filter(|path| {
-                let path = canonical(path);
-                path != source_canonical && !managed.contains(&path)
+            .filter(|raw| {
+                let path = canonical(&raw.path);
+                path != source_canonical && !managed_paths.contains(&path)
             })
-            .collect())
+            .collect();
+        Ok((managed, unmanaged))
+    }
+
+    pub fn list_branches(&self) -> Result<Vec<git::LocalBranch>> {
+        git::list_local_branches(&self.source_root)
+    }
+
+    pub fn checkout_branch(&self, branch: &str) -> Result<()> {
+        git::checkout_branch(&self.source_root, branch)
     }
 
     pub fn create(
@@ -88,13 +113,48 @@ impl WorktreeManager {
         params: &WorktreeCreateParams,
         owner_session_id: Option<&str>,
     ) -> Result<ManagedWorktreeRecord> {
+        self.create_for_branch(
+            &params.branch_name,
+            params.base_ref.as_deref(),
+            true,
+            owner_session_id,
+        )
+    }
+
+    pub fn create_for_branch(
+        &self,
+        branch_name: &str,
+        base_ref: Option<&str>,
+        create_branch: bool,
+        owner_session_id: Option<&str>,
+    ) -> Result<ManagedWorktreeRecord> {
         git::verify_repository(&self.source_root)?;
-        git::validate_branch(&params.branch_name)?;
-        let base = params
-            .base_ref
-            .clone()
-            .unwrap_or_else(|| "HEAD".to_string());
-        let head_sha = git::rev_parse_commit(&self.source_root, &base)?;
+        git::validate_branch(branch_name)?;
+        let head_sha = if create_branch {
+            let base = base_ref.unwrap_or("HEAD");
+            git::rev_parse_commit(&self.source_root, base)?
+        } else {
+            let branches = git::list_local_branches(&self.source_root)?;
+            if !branches.iter().any(|b| b.name == branch_name) {
+                return Err(GitxError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("local branch `{branch_name}` does not exist"),
+                )));
+            }
+            for wt in git::worktree_list(&self.source_root)? {
+                if wt.branch.as_deref() == Some(branch_name) {
+                    return Err(GitxError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "branch `{branch_name}` is already checked out at {}",
+                            wt.path.display()
+                        ),
+                    )));
+                }
+            }
+            let target_ref = format!("refs/heads/{branch_name}");
+            git::rev_parse_commit(&self.source_root, &target_ref)?
+        };
 
         let base_dir = paths::worktree_base_dir(&self.source_root);
         std::fs::create_dir_all(&base_dir)?;
@@ -102,18 +162,23 @@ impl WorktreeManager {
 
         let dir_name = format!(
             "{}-{}",
-            paths::slugify_branch(&params.branch_name),
+            paths::slugify_branch(branch_name),
             paths::new_collision_suffix()
         );
         let path = base_dir.join(dir_name);
-        git::worktree_add(&self.source_root, &path, &params.branch_name, &base)?;
+        if create_branch {
+            let base = base_ref.unwrap_or("HEAD");
+            git::worktree_add(&self.source_root, &path, branch_name, base)?;
+        } else {
+            git::worktree_add_existing(&self.source_root, &path, branch_name)?;
+        }
 
         let record = WorktreeRecord {
             id: uuid::Uuid::now_v7().to_string(),
-            branch: params.branch_name.clone(),
-            slug: paths::slugify_branch(&params.branch_name),
+            branch: branch_name.to_string(),
+            slug: paths::slugify_branch(branch_name),
             path: path.clone(),
-            head_sha: head_sha.clone(),
+            head_sha,
             owner_session_id: owner_session_id.map(str::to_string),
             created_at_ms: registry::now_epoch_ms(),
         };
@@ -629,5 +694,65 @@ mod tests {
         .unwrap();
         let found = manager.record_for_session("ses-2").unwrap();
         assert_eq!(found.map(|record| record.id).as_deref(), Some("wt-ok"));
+    }
+
+    #[test]
+    fn list_and_checkout_local_branches_and_existing_worktree() {
+        let repo = init_repo();
+        let root = repo.path();
+        let status = Command::new("git")
+            .current_dir(root)
+            .args(["branch", "feature/existing"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let manager = WorktreeManager::new(root);
+        let branches = manager.list_branches().unwrap();
+        assert_eq!(branches.len(), 2);
+        assert!(branches[0].current && branches[0].name == "main");
+        assert!(branches.iter().any(|b| !b.current && b.name == "feature/existing"));
+
+        // 脏树必须拒绝切换分支
+        std::fs::write(root.join("README.md"), "dirty\n").unwrap();
+        assert!(manager.checkout_branch("feature/existing").is_err());
+        std::fs::write(root.join("README.md"), "hello\n").unwrap();
+
+        manager.checkout_branch("feature/existing").unwrap();
+        assert_eq!(git::current_branch(root).as_deref(), Some("feature/existing"));
+        manager.checkout_branch("main").unwrap();
+
+        // 已存在于 .git 的本地分支可以直接作为 worktree 检出
+        let wt = manager
+            .create_for_branch("feature/existing", None, false, Some("ses-wt"))
+            .unwrap();
+        assert_eq!(wt.branch, "feature/existing");
+        assert_eq!(
+            git::current_branch(Path::new(&wt.path)).as_deref(),
+            Some("feature/existing")
+        );
+
+        // 已在其他 worktree 检出的分支禁止在主树再次 checkout
+        assert!(manager.checkout_branch("feature/existing").is_err());
+        // 同分支也不允许再次创建第二个 worktree
+        assert!(manager.create_for_branch("feature/existing", None, false, None).is_err());
+        // 不存在的分支禁止按已有分支创建 worktree
+        assert!(manager.create_for_branch("no/such-branch", None, false, None).is_err());
+
+        // 托管与非托管同时返回且互不混杂
+        let manual = paths::worktree_base_dir(root).join("manual-unmanaged");
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(["worktree", "add", "-b", "manual-b"])
+                .arg(&manual)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (managed, unmanaged) = manager.list_worktrees_detailed().unwrap();
+        assert_eq!(managed.len(), 1);
+        assert_eq!(unmanaged.len(), 1);
+        assert_eq!(unmanaged[0].branch.as_deref(), Some("manual-b"));
     }
 }

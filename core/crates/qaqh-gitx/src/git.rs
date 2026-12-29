@@ -124,6 +124,109 @@ pub fn worktree_add(source_root: &Path, path: &Path, branch: &str, base: &str) -
     .map(|_| ())
 }
 
+pub fn worktree_add_existing(source_root: &Path, path: &Path, branch: &str) -> Result<()> {
+    run_git(
+        source_root,
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            path.as_os_str(),
+            OsStr::new(branch),
+        ],
+    )
+    .map(|_| ())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBranch {
+    pub name: String,
+    pub current: bool,
+    pub head_sha: Option<String>,
+    pub upstream: Option<String>,
+}
+
+pub fn list_local_branches(dir: &Path) -> Result<Vec<LocalBranch>> {
+    verify_repository(dir)?;
+    let stdout = run_git(
+        dir,
+        &[
+            OsStr::new("for-each-ref"),
+            OsStr::new("--format=%(HEAD)%09%(refname:short)%09%(objectname:short)%09%(upstream:short)"),
+            OsStr::new("refs/heads"),
+        ],
+    )?;
+    let mut branches = Vec::new();
+    for line in stdout.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(4, '\t');
+        let head = parts.next().unwrap_or("");
+        let name = parts.next().unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let sha = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let upstream = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        branches.push(LocalBranch {
+            name: name.to_string(),
+            current: head.trim() == "*",
+            head_sha: sha,
+            upstream,
+        });
+    }
+    branches.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| a.name.cmp(&b.name)));
+    Ok(branches)
+}
+
+pub fn checkout_branch(dir: &Path, branch: &str) -> Result<()> {
+    validate_branch(branch)?;
+    let root = canonical_worktree_root(dir)?;
+    let branches = list_local_branches(&root)?;
+    let Some(target) = branches.iter().find(|b| b.name == branch) else {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("local branch `{branch}` does not exist"),
+        )));
+    };
+    if target.current {
+        return Ok(());
+    }
+    if is_dirty(&root)? {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "working tree has uncommitted changes; commit or stash before switching branches",
+        )));
+    }
+    for wt in worktree_list(&root)? {
+        if wt.branch.as_deref() == Some(branch) {
+            let wt_canonical = std::fs::canonicalize(&wt.path).unwrap_or(wt.path);
+            if wt_canonical != root {
+                return Err(GitxError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "branch `{branch}` is already checked out at {}",
+                        wt_canonical.display()
+                    ),
+                )));
+            }
+        }
+    }
+    run_git(
+        &root,
+        &[OsStr::new("switch"), OsStr::new("--"), OsStr::new(branch)],
+    )
+    .map(|_| ())
+}
+
 pub fn worktree_remove(source_root: &Path, path: &Path, force: bool) -> Result<()> {
     let mut args: Vec<&OsStr> = vec![OsStr::new("worktree"), OsStr::new("remove")];
     if force {
@@ -142,6 +245,7 @@ pub struct RawWorktree {
 }
 
 pub fn worktree_list(repo: &Path) -> Result<Vec<RawWorktree>> {
+    verify_repository(repo)?;
     let stdout = run_git(
         repo,
         &[

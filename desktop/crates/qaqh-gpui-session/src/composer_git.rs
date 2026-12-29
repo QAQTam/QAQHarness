@@ -7,8 +7,6 @@
 //! - 窄窗口优先截断分支名与隐藏冗余计数，保住 `⎇ branch ●`。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
@@ -73,52 +71,17 @@ pub fn render(
             (None, Some(b)) if b > 0 => Some(format!("↓{b}")),
             _ => None,
         };
-        let weak = cx.weak_entity();
-        let current_sid = store.session_id.clone();
-        let worktrees = store.git_state.worktrees.clone();
-        let worktrees_loading = store.git_state.worktrees_loading;
-        let worktrees_error = store.git_state.worktrees_error.clone();
-
-        let branch_trigger = Button::new("composer-git-branch")
-            .with_size(Size::XSmall)
-            .rounded(ButtonRounded::Size(px(RADIUS_CHIP)))
-            .compact()
-            .dropdown_caret(true)
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(palette.surface_subtle)
-                    .foreground(palette.dim)
-                    .hover(palette.hover)
-                    .active(palette.selected),
-            )
-            .icon(
-                Icon::new(IconName::GitBranch)
-                    .with_size(Size::XSmall)
-                    .text_color(if dirty { palette.warn } else { palette.dim }),
-            )
-            .label(label)
-            .tooltip("查看/切换托管工作树")
-            .on_click(cx.listener(|store, _, _, cx| {
-                store
-                    .git_state
-                    .refresh_worktrees(&store.session_id, &store.requests);
-                cx.notify();
-            }));
-
-        let popover = Popover::new("composer-worktrees-popover")
-            .anchor(Anchor::BottomRight)
-            .appearance(false)
-            .trigger(branch_trigger)
-            .content(move |_, _, _| {
-                crate::git_ui::render_worktrees_popover_body(
-                    &weak,
-                    &current_sid,
-                    worktrees.as_deref(),
-                    worktrees_loading,
-                    worktrees_error.as_deref(),
-                    &palette,
-                )
-            });
+        let popover = crate::git_worktree_ui::render_worktree_popover(
+            "composer-worktrees-popover",
+            "composer-git-branch",
+            Anchor::BottomRight,
+            label,
+            palette.surface_subtle,
+            palette.dim,
+            if dirty { palette.warn } else { palette.dim },
+            &palette,
+            cx,
+        );
 
         let dirty_or_ab = (dirty || ab.is_some()).then(|| {
             let tip = if dirty && file_count > 0 {

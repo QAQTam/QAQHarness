@@ -127,7 +127,7 @@ pub(super) async fn handle(
     Ok(response)
 }
 
-pub(super) fn effective_session_workspace(
+pub(super) fn source_session_workspace(
     service: &QaqhService,
     session_id: &str,
 ) -> Result<PathBuf, String> {
@@ -158,6 +158,14 @@ pub(super) fn effective_session_workspace(
         std::fs::create_dir_all(&path)
             .map_err(|error| format!("create session workspace {}: {error}", path.display()))?;
     }
+    Ok(path)
+}
+
+pub(super) fn effective_session_workspace(
+    service: &QaqhService,
+    session_id: &str,
+) -> Result<PathBuf, String> {
+    let path = source_session_workspace(service, session_id)?;
 
     #[cfg(feature = "desktop")]
     {
