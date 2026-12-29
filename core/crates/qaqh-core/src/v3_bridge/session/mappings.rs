@@ -9,6 +9,7 @@ use super::commands::SessionRowExtra;
 pub(super) fn summary_entry(
     entry: qaqh_session::SessionListEntry,
     extra: Option<&SessionRowExtra>,
+    roster: Option<qaqh_protocol::SessionRoster>,
 ) -> Result<SessionSummary, RpcError> {
     let meta = entry.meta;
     let created_at_ms = extra
@@ -54,6 +55,7 @@ pub(super) fn summary_entry(
         },
         created_at_ms,
         updated_at_ms,
+        roster,
     })
 }
 

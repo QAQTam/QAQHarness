@@ -541,6 +541,7 @@
                 activity: crate::protocol::ActivityState::Idle,
                 created_at_ms: index,
                 updated_at_ms: index,
+                roster: None,
             })
             .collect();
         app.session_list_at = Some(std::time::Instant::now());

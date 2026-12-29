@@ -13,6 +13,7 @@ use qaqh_engine::QaqhService;
 use super::super::{RealBackend, bad_request, internal};
 use qaqh_protocol::{DaemonEvent, SessionEvent};
 use super::mappings::{model_selection_stored, runtime_mode, summary_entry};
+use super::roster::{self, HandoffSeed};
 use crate::v3_server::facade::CallContext;
 use crate::v3_server::session_runtime::SessionRuntime;
 
@@ -135,7 +136,7 @@ pub(super) async fn list(
 ) -> Result<SessionResponse, RpcError> {
     let service = backend.service.clone();
 
-    let (sessions, mut extras) = tokio::task::spawn_blocking(move || {
+    let (sessions, mut extras, roster) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(include_archived)
             .map_err(|error| error.to_string())?;
@@ -144,7 +145,8 @@ pub(super) async fn list(
             .db()
             .read_blocking(read_session_extras)
             .map_err(|error| error.to_string())?;
-        Ok::<_, String>((sessions, extras))
+        let roster = roster_index(&service, &sessions)?;
+        Ok::<_, String>((sessions, extras, roster))
     })
     .await
     .map_err(|error| internal(format!("session list task: {error}")))?
@@ -158,7 +160,11 @@ pub(super) async fn list(
         };
         if runtime.can_access(&context.identity.device) {
             let extra = extras.remove(id.as_str());
-            visible.push(summary_entry(entry, extra.as_ref())?);
+            visible.push(summary_entry(
+                entry,
+                extra.as_ref(),
+                roster.get(id.as_str()).cloned(),
+            )?);
         }
     }
     Ok(SessionResponse::Sessions(visible))
@@ -172,6 +178,7 @@ pub(crate) fn summary_sync(
     let sessions = service
         .list_sessions(true)
         .map_err(|error| internal(error.to_string()))?;
+    let roster = roster_index(service, &sessions).map_err(internal)?;
     let entry = sessions
         .into_iter()
         .find(|entry| entry.meta.session_id == id.as_str())
@@ -187,7 +194,7 @@ pub(crate) fn summary_sync(
         created_at_ms: row.created_at_ms.max(0) as u64,
         updated_at_ms: row.updated_at_ms.max(0) as u64,
     });
-    summary_entry(entry, extra.as_ref())
+    summary_entry(entry, extra.as_ref(), roster.get(id.as_str()).cloned())
 }
 
 pub(super) async fn summary(
@@ -197,7 +204,7 @@ pub(super) async fn summary(
     let service = backend.service.clone();
     let raw = id.as_str().to_string();
 
-    let (sessions, row) = tokio::task::spawn_blocking(move || {
+    let (sessions, row, roster) = tokio::task::spawn_blocking(move || {
         let sessions = service
             .list_sessions(true)
             .map_err(|error| error.to_string())?;
@@ -206,7 +213,8 @@ pub(super) async fn summary(
             .db()
             .read_blocking(|conn| qaqh_session::db::sessions::session_row(conn, &raw))
             .map_err(|error| error.to_string())?;
-        Ok::<_, String>((sessions, row))
+        let roster = roster_index(&service, &sessions)?;
+        Ok::<_, String>((sessions, row, roster))
     })
     .await
     .map_err(|error| internal(format!("session summary task: {error}")))?
@@ -220,7 +228,26 @@ pub(super) async fn summary(
         created_at_ms: row.created_at_ms.max(0) as u64,
         updated_at_ms: row.updated_at_ms.max(0) as u64,
     });
-    summary_entry(entry, extra.as_ref())
+    summary_entry(entry, extra.as_ref(), roster.get(id.as_str()).cloned())
+}
+
+fn roster_index(
+    service: &QaqhService,
+    sessions: &[qaqh_session::SessionListEntry],
+) -> Result<std::collections::HashMap<String, qaqh_protocol::SessionRoster>, String> {
+    let members = service
+        .owners()
+        .db()
+        .read_blocking(qaqh_session::db::team::member_list_all)
+        .map_err(|error| format!("team roster: {error}"))?;
+    let seeds = sessions
+        .iter()
+        .map(|entry| HandoffSeed {
+            session_id: entry.meta.session_id.clone(),
+            handoff_from: entry.meta.handoff_from_session_id.clone(),
+        })
+        .collect::<Vec<_>>();
+    Ok(roster::index(&seeds, &members))
 }
 
 pub(super) async fn patch_settings(

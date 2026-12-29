@@ -403,6 +403,7 @@ impl SessionRuntime {
             activity: *lock(&self.activity),
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms.load(Ordering::Relaxed),
+            roster: None,
         }
     }
 }

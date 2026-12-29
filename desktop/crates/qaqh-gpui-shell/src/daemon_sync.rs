@@ -24,7 +24,11 @@ pub(crate) fn pick_startup_session(
 ) -> Option<SessionId> {
     let mut active: Vec<&qaqh_gpui_session::store::SessionRow> = sessions
         .iter()
-        .filter(|row| !row.archived && !matches!(row.activity, qaqh_protocol::ActivityState::Idle))
+        .filter(|row| {
+            !row.archived
+                && !crate::team_roster::is_teammate(row)
+                && !matches!(row.activity, qaqh_protocol::ActivityState::Idle)
+        })
         .collect();
     if active.is_empty() {
         return None;
@@ -352,6 +356,7 @@ mod tests {
             activity: ActivityState::Idle,
             created_at_ms: 1,
             updated_at_ms: 2,
+            roster: None,
         }
     }
 
@@ -947,6 +952,7 @@ mod tests {
             archived: false,
             handoff_from: None,
             backend: MemberBackend::NativeSession,
+            roster: None,
         };
         assert_eq!(
             crate::daemon::clean_session_title(
@@ -988,6 +994,7 @@ mod tests {
                 archived,
                 handoff_from: None,
                 backend: MemberBackend::NativeSession,
+                roster: None,
             }
         };
 

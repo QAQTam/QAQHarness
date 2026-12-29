@@ -95,3 +95,7 @@
 - [x] **`T1-1`（`27.0.0-alpha.4`）**：`qaqh-engine::team`（`MemberRouter` + Per-Member 独立生命周期 + 物理删除 `subagent_supervisor` / `AgentPath` / 父权直聊禁令 / 连坐取消）（`504432e6`）
 - [x] **`T1-2`（`27.0.0-alpha.4`）**：双向 `Handoff` 链头原子迁移 + `InteractionPolicy`（`Interactive` 审批与 Ask 打通）+ 6 组核心红→绿反证（`e07baf59`）
 - [x] **`T1-3`（`27.0.0-alpha.4`）**：Teammate 工具面收敛 + `../qaqh-gpui` 队友直聊/分屏/审批/显式 `StopTeam` 联动 + 签发 `27.0.0-alpha.4`（`be98c4b1` + `df4f10e1`，台账见 [V27_0_ALPHA_4 蓝图](../v27.0/V27_0_ALPHA_4_AGENT_TEAMMATE_PLAN.md) §八）
+
+## 2026-12-30 修订：会话列表按名册归组
+
+状态：`已采纳（已实施）`。`PROTOCOL_REV` 29 → 30。`SessionSummary` 增加 `roster: Option<SessionRoster>`（角色、稳定名、当前链头、lead 链头）。列表投影把非 lead 成员的整条 handoff 链标成 `Teammate`，桌面侧栏不再把这些会话画成用户对话，而是挂在 lead 当前链头下面；标题栏在查看队友时为 `workspace / 会话标题 / 队友名`，角色名不上屏。不恢复 `team_mode`。

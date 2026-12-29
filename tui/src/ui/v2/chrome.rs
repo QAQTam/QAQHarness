@@ -632,6 +632,7 @@ mod tests {
             activity: ActivityState::Idle,
             created_at_ms: 0,
             updated_at_ms: 0,
+            roster: None,
         });
         let theme = Theme::resolve(ThemeKind::QaqhNight, ColorSupport::TrueColor);
         let mut view = FullscreenView::default();

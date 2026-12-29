@@ -127,6 +127,29 @@ pub enum MemberBackend {
     },
 }
 
+/// 会话在团队名册中的位置。挂在列表摘要上，供侧栏把队友链从用户会话里拿开。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRoster {
+    /// `lead` 或 `teammate`。
+    pub role: SessionRosterRole,
+    /// 队内稳定名称。handoff 后不变。
+    pub name: String,
+    /// 该成员当前链头。
+    pub head_session_id: SessionId,
+    /// 同队 lead 的当前链头。
+    pub lead_head_session_id: SessionId,
+}
+
+/// 名册角色。侧栏不把这两个词画出来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRosterRole {
+    /// 用户这条对话的链头所属成员。
+    Lead,
+    /// lead 拉起的队友，含其 handoff 旧会话。
+    Teammate,
+}
+
 /// 平等队友视图：稳定逻辑成员 + 当前链头会话指针。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeammateView {

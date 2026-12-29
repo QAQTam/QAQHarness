@@ -429,6 +429,8 @@ pub struct SessionSummary {
     pub created_at_ms: u64,
     /// 最后活动时刻（毫秒）。
     pub updated_at_ms: u64,
+    /// 团队名册位置。不在任何团队里时为 `None`。
+    pub roster: Option<crate::team::SessionRoster>,
 }
 
 /// 会话域回执。

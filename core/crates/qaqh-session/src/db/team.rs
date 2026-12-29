@@ -696,6 +696,11 @@ pub fn member_by_head_session(
     .optional()
 }
 
+pub fn member_list_all(conn: &Connection) -> rusqlite::Result<Vec<TeamMemberRow>> {
+    let mut stmt = conn.prepare(&format!("SELECT {MEMBER_COLUMNS} FROM team_members"))?;
+    stmt.query_map([], map_member_row)?.collect()
+}
+
 pub fn member_list(conn: &Connection, team_id: &str) -> rusqlite::Result<Vec<TeamMemberRow>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {MEMBER_COLUMNS} FROM team_members WHERE team_id = ?1

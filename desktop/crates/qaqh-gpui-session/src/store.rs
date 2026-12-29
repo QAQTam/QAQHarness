@@ -1756,6 +1756,8 @@ pub struct SessionRow {
     pub handoff_from: Option<SessionId>,
     /// ADR-0069: 会话执行后端（列表短标签用）。
     pub backend: qaqh_protocol::MemberBackend,
+    /// 团队名册。`None` 表示这条会话不在团队里。
+    pub roster: Option<qaqh_protocol::SessionRoster>,
 }
 
 pub fn rows_from(sessions: &[SessionSummary]) -> Vec<SessionRow> {
@@ -1772,6 +1774,7 @@ pub fn rows_from(sessions: &[SessionSummary]) -> Vec<SessionRow> {
             archived: session.archived,
             handoff_from: session.handoff_from.clone(),
             backend: session.backend.clone(),
+            roster: session.roster.clone(),
         })
         .collect()
 }
@@ -1966,6 +1969,7 @@ mod tests {
             archived: false,
             handoff_from: None,
             backend: qaqh_protocol::MemberBackend::NativeSession,
+            roster: None,
         };
         let old = mk("ses_b", 100_000);
         let new = mk("ses_a", 200_000);

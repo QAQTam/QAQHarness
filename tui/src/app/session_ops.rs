@@ -535,6 +535,7 @@ mod tests {
             activity,
             created_at_ms: updated_at_ms,
             updated_at_ms,
+            roster: None,
         }
     }
 

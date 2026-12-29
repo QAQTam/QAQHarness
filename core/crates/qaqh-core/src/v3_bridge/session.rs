@@ -3,6 +3,7 @@
 mod acp_commands;
 mod commands;
 mod mappings;
+mod roster;
 mod team;
 mod views;
 

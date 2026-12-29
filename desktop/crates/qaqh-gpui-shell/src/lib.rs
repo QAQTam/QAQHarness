@@ -29,6 +29,7 @@ pub mod splash_ui;
 mod startup_composer;
 mod store_cache;
 mod tab_motion;
+pub mod team_roster;
 pub mod titlebar;
 pub mod tools_grid_ui;
 pub mod views;

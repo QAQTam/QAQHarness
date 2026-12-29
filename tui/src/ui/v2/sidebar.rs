@@ -600,6 +600,7 @@ mod tests {
                 activity: DomainActivityState::Idle,
                 created_at_ms: 0,
                 updated_at_ms: 0,
+                roster: None,
             });
         }
         app.active = 0;
@@ -666,6 +667,7 @@ mod tests {
                 activity: DomainActivityState::Idle,
                 created_at_ms: 0,
                 updated_at_ms: 0,
+                roster: None,
             });
         }
         app.select_tab(1);

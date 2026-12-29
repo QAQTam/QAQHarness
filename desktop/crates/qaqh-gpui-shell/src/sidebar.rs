@@ -39,11 +39,13 @@ impl Render for DaemonStore {
         let settings = settings::get(cx).clone();
 
         let query = self.session_search.read(cx).value().to_lowercase();
+        let nests = crate::team_roster::nests_by_lead(&self.sessions);
         let visible: Vec<_> = self
             .sessions
             .iter()
             .filter(|row| {
                 row.archived == self.show_archived
+                    && !crate::team_roster::is_teammate(row)
                     && (query.is_empty()
                         || row.title.to_lowercase().contains(&query)
                         || row.id.as_str().contains(&query))
@@ -289,6 +291,7 @@ impl Render for DaemonStore {
                         cx,
                         |_cx| {
                             render_session_rows(
+                                &nests,
                                 &group_rows[primary_len..],
                                 &group_titles[primary_len..],
                                 &group_parents[primary_len..],
@@ -309,6 +312,7 @@ impl Render for DaemonStore {
             let reveal_key = SharedString::from(format!("ws-grp-{key}"));
             if let Some(panel) = accordion_reveal(reveal_key, !collapsed, window, cx, |_cx| {
                 let mut list = render_session_rows(
+                    &nests,
                     &group_rows[..primary_len],
                     &group_titles[..primary_len],
                     &group_parents[..primary_len],
@@ -1226,6 +1230,7 @@ fn ctx_item(
 
 #[allow(clippy::too_many_arguments)]
 fn render_session_rows(
+    nests: &std::collections::HashMap<qaqh_protocol::SessionId, Vec<crate::team_roster::TeammateNest>>,
     rows: &[qaqh_gpui_session::store::SessionRow],
     titles: &[SharedString],
     parents: &[Option<SharedString>],
@@ -1322,6 +1327,9 @@ fn render_session_rows(
             on_click,
             on_aux_click,
         ));
+        list = crate::team_roster::append(
+            list, nests.get(&row.id).map(Vec::as_slice), daemon_entity, active_id, t,
+        );
     }
     list
 }

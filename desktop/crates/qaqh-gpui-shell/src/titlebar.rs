@@ -64,9 +64,22 @@ pub(crate) fn render(
     } else if daemon.new_session_open {
         left = left.child(brand_crumb(Some("新对话"), t));
     } else if let Some(session_entity) = &daemon.current {
-        let store = session_entity.read(cx);
+        let (workspace, plain_title, goal, seal, crumb) = {
+            let store = session_entity.read(cx);
+            let session_id = store.session_id.clone();
+            let crumb = crate::team_roster::crumb(&session_id, &daemon.sessions, |row| {
+                crate::daemon::clean_session_title(row, &daemon.workspaces)
+            });
+            (
+                store.workspace_tail(),
+                store.display_title(),
+                store.goal.clone(),
+                store.handoff_seal.clone(),
+                crumb,
+            )
+        };
         left = left
-            .children(store.workspace_tail().map(|ws| {
+            .children(workspace.map(|ws| {
                 div()
                     .flex()
                     .items_center()
@@ -74,20 +87,22 @@ pub(crate) fn render(
                     .child(div().text_xs().text_color(t.dim).child(ws))
                     .child(div().text_xs().text_color(t.faint).child("/"))
             }))
-            .child(
-                div()
+            .child(match crumb {
+                Some(crumb) => teammate_crumb(crumb, t, cx),
+                None => div()
                     .max_w(px(340.))
                     .min_w_0()
                     .truncate()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.text)
-                    .child(store.display_title()),
-            )
-            .children(store.goal.clone().map(|goal| {
+                    .child(plain_title)
+                    .into_any_element(),
+            })
+            .children(goal.map(|goal| {
                 qaqh_gpui_session::goal::goal_badge(&goal, session_entity, t).into_any_element()
             }))
-            .children(store.handoff_seal.as_ref().map(|seal| {
+            .children(seal.as_ref().map(|seal| {
                 let target = session_entity.clone();
                 div()
                     .id("tb-handoff-seal")
@@ -304,6 +319,45 @@ pub(crate) fn render(
         .border_b_0()
         .child(left)
         .child(right)
+}
+
+fn teammate_crumb(
+    crumb: crate::team_roster::Crumb,
+    t: &Palette,
+    cx: &mut Context<DaemonStore>,
+) -> gpui_kit::AnyElement {
+    let lead = crumb.lead_head.clone();
+    let teammate = crumb.teammate_head.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .min_w(px(0.))
+        .child(crumb_jump(crumb.lead_title, lead, t, cx))
+        .child(div().text_xs().text_color(t.faint).child("/"))
+        .child(crumb_jump(crumb.teammate_name, teammate, t, cx))
+        .into_any_element()
+}
+
+fn crumb_jump(
+    label: SharedString,
+    target: qaqh_protocol::SessionId,
+    t: &Palette,
+    cx: &mut Context<DaemonStore>,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("tb-crumb-{}", target.as_str())))
+        .max_w(px(220.))
+        .min_w(px(0.))
+        .truncate()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.text)
+        .cursor_pointer()
+        .on_click(cx.listener(move |daemon, _, window, cx| {
+            daemon.select(target.clone(), window, cx);
+        }))
+        .child(label)
 }
 
 fn drawer_flags(store: &qaqh_gpui_session::store::SessionStore) -> (bool, bool) {

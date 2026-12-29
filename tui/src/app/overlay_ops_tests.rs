@@ -436,6 +436,7 @@ fn list_entry(session_id: &str, workspace_id: Option<&str>) -> SessionSummary {
         activity: ActivityState::Idle,
         created_at_ms: 1,
         updated_at_ms: 2,
+        roster: None,
     }
 }
 

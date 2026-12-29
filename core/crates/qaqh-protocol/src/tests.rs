@@ -74,7 +74,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 29, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 30, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -446,6 +446,7 @@ fn every_session_dto_round_trips() {
         activity: ActivityState::Idle,
         created_at_ms: 5,
         updated_at_ms: 8,
+        roster: None,
     };
     round_trip(SessionRequest::Create {
         title: Some("新会话".into()),
@@ -540,6 +541,7 @@ fn every_session_dto_round_trips() {
         activity: ActivityState::Idle,
         created_at_ms: 3,
         updated_at_ms: 7,
+        roster: None,
     }]));
     round_trip(SessionResponse::Todos(TodoListSnapshot {
         items: vec![TodoItemView {

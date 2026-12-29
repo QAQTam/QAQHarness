@@ -347,6 +347,7 @@ mod tests {
             activity: ActivityState::Idle,
             created_at_ms: 1,
             updated_at_ms: 1,
+            roster: None,
         }
     }
 

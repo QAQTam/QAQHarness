@@ -502,6 +502,7 @@ mod tests {
             activity,
             created_at_ms: 0,
             updated_at_ms: 0,
+            roster: None,
         }
     }
 
