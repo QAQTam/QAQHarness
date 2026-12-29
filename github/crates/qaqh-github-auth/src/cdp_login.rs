@@ -2,6 +2,8 @@
 //! `Storage.getCookies` over loopback CDP WebSocket until GitHub `user_session` is issued,
 //! converts directly to [`WebSession`], closes the browser, and wipes the temporary profile.
 
+use std::fs::File;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::credential::{WebCookie, WebSession};
 use crate::error::AuthError;
@@ -19,6 +21,9 @@ pub const DEFAULT_GITHUB_LOGIN_URL: &str = "https://github.com/login";
 const DEFAULT_CDP_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_CDP_POLL_INTERVAL: Duration = Duration::from_millis(1200);
 const DEVTOOLS_PORT_WAIT: Duration = Duration::from_secs(15);
+const MAX_STDERR_SNIPPET_BYTES: usize = 1024;
+const PROFILE_CLEANUP_ATTEMPTS: usize = 10;
+const PROFILE_CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone)]
 pub struct CdpLoginConfig {
@@ -39,18 +44,72 @@ impl Default for CdpLoginConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildState {
+    Running,
+    /// Clean exit (code 0); on Windows Chromium/Edge this can indicate bootstrap handoff.
+    ExitedCleanly,
+    /// Non-zero exit code or terminated by signal.
+    ExitedFailed(Option<i32>),
+}
+
 struct ChildGuard {
     child: Child,
+    exited: Option<ChildState>,
+    stderr_log: Option<PathBuf>,
 }
 
 impl ChildGuard {
-    fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    fn new(child: Child, stderr_log: Option<PathBuf>) -> Self {
+        Self {
+            child,
+            exited: None,
+            stderr_log,
+        }
+    }
+
+    fn poll_state(&mut self) -> ChildState {
+        if let Some(state) = self.exited {
+            return state;
+        }
+        let state = match self.child.try_wait() {
+            Ok(None) => ChildState::Running,
+            Ok(Some(status)) => {
+                if status.success() {
+                    ChildState::ExitedCleanly
+                } else {
+                    ChildState::ExitedFailed(status.code())
+                }
+            }
+            Err(_) => ChildState::ExitedFailed(None),
+        };
+        if state != ChildState::Running {
+            self.exited = Some(state);
+        }
+        state
+    }
+
+    fn stderr_snippet(&self) -> Option<String> {
+        let path = self.stderr_log.as_deref()?;
+        let file = File::open(path).ok()?;
+        let mut buf = Vec::new();
+        let _ = file.take(MAX_STDERR_SNIPPET_BYTES as u64).read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf);
+        let compact = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        (!compact.is_empty()).then_some(compact)
     }
 
     fn kill_and_reap(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.exited.is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.exited = Some(ChildState::ExitedFailed(None));
+        }
     }
 }
 
@@ -162,6 +221,12 @@ pub async fn capture_github_web_session_via_cdp(
         .tempdir()
         .map_err(|e| AuthError::StoreIo(format!("create temp profile dir: {e}")))?;
 
+    let stderr_path = profile_dir.path().join("cdp-stderr.log");
+    let (stderr_stdio, stderr_log) = match File::create(&stderr_path) {
+        Ok(file) => (Stdio::from(file), Some(stderr_path)),
+        Err(_) => (Stdio::null(), None),
+    };
+
     let mut cmd = Command::new(&browser);
     cmd.arg("--remote-debugging-port=0")
         .arg("--remote-debugging-address=127.0.0.1")
@@ -170,31 +235,61 @@ pub async fn capture_github_web_session_via_cdp(
         .arg("--no-default-browser-check")
         .arg("--disable-extensions")
         .arg("--disable-sync")
+        .arg("--disable-background-mode")
         .arg(format!("--app={}", cfg.start_url))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr_stdio);
 
     let child = cmd
         .spawn()
         .map_err(|e| AuthError::Cdp(format!("spawn {}: {e}", browser.display())))?;
-    let mut guard = ChildGuard { child };
+    let mut guard = ChildGuard::new(child, stderr_log);
 
-    let ws_url = wait_for_devtools_ws_url(profile_dir.path(), &mut guard, cancel).await?;
-    let result = poll_cdp_for_web_session(
-        &ws_url,
-        cfg.timeout,
-        cfg.poll_interval,
-        cancel,
-        Some(&mut guard),
-    )
-    .await;
+    let result = match wait_for_devtools_ws_url(profile_dir.path(), &mut guard, cancel).await {
+        Ok(ws_url) => {
+            poll_cdp_for_web_session(
+                &ws_url,
+                cfg.timeout,
+                cfg.poll_interval,
+                cancel,
+                Some(&mut guard),
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    };
 
-    // Give Browser.close a brief moment before ChildGuard drop kills any leftover process.
+    // Give Browser.close time to exit cleanly and release Windows profile file locks.
     tokio::time::sleep(Duration::from_millis(200)).await;
     guard.kill_and_reap();
-    drop(profile_dir);
+    remove_profile_dir_with_retry(profile_dir).await;
     result
+}
+
+async fn remove_profile_dir_with_retry(profile_dir: tempfile::TempDir) {
+    let path = profile_dir.keep();
+    for attempt in 0..PROFILE_CLEANUP_ATTEMPTS {
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => return,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt + 1 < PROFILE_CLEANUP_ATTEMPTS => {
+                tokio::time::sleep(PROFILE_CLEANUP_RETRY_DELAY).await;
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn format_exit_failure(code: Option<i32>, stderr: Option<&str>) -> String {
+    let code_str = match code {
+        Some(c) => format!("code {c}"),
+        None => "signal".to_owned(),
+    };
+    match stderr {
+        Some(msg) => format!("{code_str}; stderr: {msg}"),
+        None => code_str,
+    }
 }
 
 async fn wait_for_devtools_ws_url(
@@ -204,25 +299,46 @@ async fn wait_for_devtools_ws_url(
 ) -> Result<String, AuthError> {
     let port_file = profile_dir.join("DevToolsActivePort");
     let deadline = Instant::now() + DEVTOOLS_PORT_WAIT;
+    let mut saw_clean_exit = false;
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
             return Err(AuthError::Cdp("CDP login cancelled".into()));
-        }
-        if !guard.is_running() {
-            return Err(AuthError::Cdp(
-                "browser exited before DevToolsActivePort appeared".into(),
-            ));
         }
         if let Ok(raw) = std::fs::read_to_string(&port_file)
             && let Some(ws_url) = parse_devtools_active_port(&raw)
         {
             return Ok(ws_url);
         }
+        match guard.poll_state() {
+            ChildState::Running => {}
+            ChildState::ExitedCleanly => {
+                // Windows Edge/Chrome bootstrap process can hand off and exit 0 before
+                // the long-lived browser process writes DevToolsActivePort.
+                saw_clean_exit = true;
+            }
+            ChildState::ExitedFailed(code) => {
+                let detail = format_exit_failure(code, guard.stderr_snippet().as_deref());
+                return Err(AuthError::Cdp(format!(
+                    "browser exited before DevToolsActivePort appeared ({detail})"
+                )));
+            }
+        }
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
-    Err(AuthError::Cdp(
-        "timed out waiting for browser DevToolsActivePort".into(),
-    ))
+    if let Ok(raw) = std::fs::read_to_string(&port_file)
+        && let Some(ws_url) = parse_devtools_active_port(&raw)
+    {
+        return Ok(ws_url);
+    }
+    let suffix = match (saw_clean_exit, guard.stderr_snippet()) {
+        (true, Some(err)) => format!(" (initial process exited with code 0; stderr: {err})"),
+        (true, None) => " (initial process exited with code 0)".into(),
+        (false, Some(err)) => format!(" (stderr: {err})"),
+        (false, None) => String::new(),
+    };
+    Err(AuthError::Cdp(format!(
+        "timed out waiting for browser DevToolsActivePort{suffix}"
+    )))
 }
 
 pub(crate) fn parse_devtools_active_port(raw: &str) -> Option<String> {
@@ -274,6 +390,11 @@ async fn poll_cdp_for_web_session(
         Err(_) => None,
     };
 
+    // If the initial bootstrap PID already handed off (exit 0), rely on CDP WebSocket liveness.
+    let initial_handed_off = guard
+        .as_deref_mut()
+        .is_some_and(|child| child.poll_state() == ChildState::ExitedCleanly);
+
     let deadline = Instant::now() + timeout;
     let mut use_network_fallback = false;
 
@@ -282,8 +403,9 @@ async fn poll_cdp_for_web_session(
             let _ = cdp_call(&mut ws, &mut next_id, "Browser.close", json!({})).await;
             return Err(AuthError::Cdp("CDP login cancelled".into()));
         }
-        if let Some(child) = guard.as_deref_mut()
-            && !child.is_running()
+        if !initial_handed_off
+            && let Some(child) = guard.as_deref_mut()
+            && child.poll_state() != ChildState::Running
         {
             return Err(AuthError::Cdp(
                 "browser window was closed before GitHub login completed".into(),
@@ -298,14 +420,21 @@ async fn poll_cdp_for_web_session(
 
         let result = match cdp_call(&mut ws, &mut next_id, method, json!({})).await {
             Ok(val) => val,
-            Err(err) if !use_network_fallback => {
+            Err(CdpCallError::Closed) => {
+                return Err(AuthError::Cdp(
+                    "browser window was closed before GitHub login completed".into(),
+                ));
+            }
+            Err(CdpCallError::Other(err)) if !use_network_fallback => {
                 if err.contains("wasn't found") || err.contains("-32601") {
                     use_network_fallback = true;
                     continue;
                 }
                 return Err(AuthError::Cdp(format!("CDP {method}: {err}")));
             }
-            Err(err) => return Err(AuthError::Cdp(format!("CDP {method}: {err}"))),
+            Err(CdpCallError::Other(err)) => {
+                return Err(AuthError::Cdp(format!("CDP {method}: {err}")));
+            }
         };
 
         if let Some(raw_cookies) = result.get("cookies")
@@ -352,12 +481,29 @@ async fn poll_cdp_for_web_session(
     ))
 }
 
+enum CdpCallError {
+    Closed,
+    Other(String),
+}
+
+fn map_ws_error(op: &str, err: WsError) -> CdpCallError {
+    match err {
+        WsError::ConnectionClosed
+        | WsError::AlreadyClosed
+        | WsError::Protocol(
+            tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+        )
+        | WsError::Io(_) => CdpCallError::Closed,
+        other => CdpCallError::Other(format!("{op}: {other}")),
+    }
+}
+
 async fn cdp_call<S>(
     ws: &mut tokio_tungstenite::WebSocketStream<S>,
     next_id: &mut u64,
     method: &str,
     params: Value,
-) -> Result<Value, String>
+) -> Result<Value, CdpCallError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -366,20 +512,22 @@ where
     let payload = json!({ "id": id, "method": method, "params": params }).to_string();
     ws.send(Message::Text(payload.into()))
         .await
-        .map_err(|e| format!("send: {e}"))?;
+        .map_err(|e| map_ws_error("send", e))?;
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let frame = tokio::time::timeout(remaining, ws.next())
             .await
-            .map_err(|_| format!("timeout waiting for CDP response to {method}"))?;
+            .map_err(|_| CdpCallError::Other(format!("timeout waiting for CDP response to {method}")))?;
         let Some(msg) = frame else {
-            return Err("CDP websocket closed".into());
+            return Err(CdpCallError::Closed);
         };
-        let msg = msg.map_err(|e| format!("recv: {e}"))?;
-        let Message::Text(text) = msg else {
-            continue;
+        let msg = msg.map_err(|e| map_ws_error("recv", e))?;
+        let text = match msg {
+            Message::Text(text) => text,
+            Message::Close(_) => return Err(CdpCallError::Closed),
+            _ => continue,
         };
         let Ok(val) = serde_json::from_str::<Value>(&text) else {
             continue;
@@ -388,11 +536,13 @@ where
             continue;
         }
         if let Some(err) = val.get("error") {
-            return Err(err.to_string());
+            return Err(CdpCallError::Other(err.to_string()));
         }
         return Ok(val.get("result").cloned().unwrap_or(Value::Null));
     }
-    Err(format!("timeout waiting for CDP response to {method}"))
+    Err(CdpCallError::Other(format!(
+        "timeout waiting for CDP response to {method}"
+    )))
 }
 
 #[cfg(test)]
@@ -478,5 +628,189 @@ mod tests {
         assert!(session.cookie_names().contains(&"dotcom_user"));
         assert!(!session.cookie_names().contains(&"unrelated"));
         assert!(saw_close.load(Ordering::SeqCst), "Browser.close must be called");
+    }
+
+    fn spawn_exiting_process(
+        code: i32,
+        stderr_text: Option<&str>,
+        stderr_file: Option<&Path>,
+    ) -> Child {
+        let stderr = match stderr_file {
+            Some(path) => Stdio::from(File::create(path).expect("create stderr file")),
+            None => Stdio::null(),
+        };
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("cmd");
+            let script = match stderr_text {
+                Some(msg) => format!("echo {msg} 1>&2 & exit /b {code}"),
+                None => format!("exit /b {code}"),
+            };
+            cmd.args(["/C", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(stderr)
+                .spawn()
+                .expect("spawn cmd")
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new("sh");
+            let script = match stderr_text {
+                Some(msg) => format!("printf '%s\\n' '{msg}' >&2; exit {code}"),
+                None => format!("exit {code}"),
+            };
+            cmd.args(["-c", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(stderr)
+                .spawn()
+                .expect("spawn sh")
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_for_devtools_accepts_zero_exit_handoff_when_port_appears() {
+        let dir = tempfile::Builder::new()
+            .prefix("qaqh-cdp-test-")
+            .tempdir()
+            .expect("tempdir");
+        let port_file = dir.path().join("DevToolsActivePort");
+        let mut guard = ChildGuard::new(spawn_exiting_process(0, None, None), None);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            std::fs::write(&port_file, "54321\n/devtools/browser/handoff-1\n")
+                .expect("write port file");
+        });
+
+        let cancel = AtomicBool::new(false);
+        let ws_url = wait_for_devtools_ws_url(dir.path(), &mut guard, &cancel)
+            .await
+            .expect("exit(0) handoff must keep waiting until DevToolsActivePort appears");
+        writer.await.expect("writer");
+        assert_eq!(ws_url, "ws://127.0.0.1:54321/devtools/browser/handoff-1");
+    }
+
+    #[tokio::test]
+    async fn wait_for_devtools_fails_closed_immediately_on_nonzero_exit_with_stderr() {
+        let dir = tempfile::Builder::new()
+            .prefix("qaqh-cdp-crash-")
+            .tempdir()
+            .expect("tempdir");
+        let stderr_path = dir.path().join("cdp-stderr.log");
+        let mut guard = ChildGuard::new(
+            spawn_exiting_process(7, Some("fatal-edge-crash"), Some(&stderr_path)),
+            Some(stderr_path),
+        );
+        let start = Instant::now();
+        let cancel = AtomicBool::new(false);
+        let err = wait_for_devtools_ws_url(dir.path(), &mut guard, &cancel)
+            .await
+            .expect_err("non-zero browser exit must fail closed");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "must fail fast without waiting full DEVTOOLS_PORT_WAIT"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("code 7"), "expected exit code in error: {msg}");
+        assert!(
+            msg.contains("fatal-edge-crash"),
+            "expected stderr snippet in error: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_cdp_survives_handed_off_initial_child() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut ws = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("accept ws");
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let req: Value = serde_json::from_str(&text).expect("req json");
+                let id = req["id"].as_u64().expect("id");
+                let method = req["method"].as_str().expect("method");
+                let result = match method {
+                    "Browser.getVersion" => json!({ "userAgent": "Mozilla/5.0 TestEdge/160.0" }),
+                    "Storage.getCookies" => json!({
+                        "cookies": [
+                            { "name": "user_session", "value": "handoff_sess_99", "domain": "github.com", "httpOnly": true },
+                            { "name": "logged_in", "value": "yes", "domain": ".github.com", "httpOnly": true }
+                        ]
+                    }),
+                    _ => json!({}),
+                };
+                let resp = json!({ "id": id, "result": result }).to_string();
+                let _ = ws.send(Message::Text(resp.into())).await;
+                if method == "Browser.close" {
+                    break;
+                }
+            }
+        });
+
+        let mut guard = ChildGuard::new(spawn_exiting_process(0, None, None), None);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let cancel = AtomicBool::new(false);
+        let ws_url = format!("ws://{addr}/devtools/browser/handoff");
+        let session = poll_cdp_for_web_session(
+            &ws_url,
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            &cancel,
+            Some(&mut guard),
+        )
+        .await
+        .expect("handed-off exit(0) child must not abort active CDP polling");
+        assert!(session.cookie_names().contains(&"user_session"));
+    }
+
+    #[tokio::test]
+    async fn poll_cdp_reports_window_closed_when_ws_closes_after_handoff() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut ws = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("accept ws");
+            if let Some(Ok(Message::Text(text))) = ws.next().await {
+                let req: Value = serde_json::from_str(&text).expect("req json");
+                let id = req["id"].as_u64().expect("id");
+                let resp = json!({ "id": id, "result": { "userAgent": "Mozilla/5.0" } }).to_string();
+                let _ = ws.send(Message::Text(resp.into())).await;
+            }
+            let _ = ws.close(None).await;
+        });
+
+        let mut guard = ChildGuard::new(spawn_exiting_process(0, None, None), None);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let cancel = AtomicBool::new(false);
+        let ws_url = format!("ws://{addr}/devtools/browser/closed");
+        let err = poll_cdp_for_web_session(
+            &ws_url,
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            &cancel,
+            Some(&mut guard),
+        )
+        .await
+        .expect_err("closing CDP websocket must abort login");
+        assert!(
+            err.to_string()
+                .contains("browser window was closed before GitHub login completed"),
+            "unexpected error: {err}"
+        );
     }
 }
