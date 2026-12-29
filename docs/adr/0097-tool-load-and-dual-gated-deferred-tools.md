@@ -69,6 +69,13 @@
   - 需修订 `ADR-0062` 中「`body["tools"]` 全程绝对冻结」的旧前提；
   - 首期落地仍不解决原生 `defer_loading` 在各家兼容层的差异，需靠双挂配置显式收口。
 - **待验项**：实测确认各官方端点（OpenAI / xAI / Anthropic / DeepSeek `flash` / 火山方舟）与常用中转站的真实线缆行为后，再逐项填入预设能力表；默认一律保持 `AppendTools`。
+- **实测记录（2026-12-29，本地 Magpie `http://127.0.0.1:3425/v1`，模型 `grok/grok-4.7-build-fast@500k`）**：
+  - `/v1/responses` + `tool_load` + `AppendTools`（3 轮，带 `prompt_cache_key`）：R1 `200`（`in=1462`, `cached=1152`）调用 `tool_load({"names":["worktree_list"]})` → R2 尾追加 `worktree_list` 后 `200`（`in=1683`, `cached=1152`）直接调用 `worktree_list({})` → R3 `200`（`in=1746`, `cached=1152`）正常收口，无鬼打墙；
+  - `/v1/chat/completions` + `tool_load` + `AppendTools`（2 轮）：R1 `200`（`1462`, `cached=1152`）调用 `tool_load({"names":["worktree_list"]})` → R2 `200`（`1686`, `cached=1152`）直接调用 `worktree_list({})`；
+  - `/v1/responses` + `tool_load({"query":"*"})`：`200`，模型正确发起轻量目录查询；
+  - `/v1/responses` + `ResponsesToolSearch`（`{"type":"tool_search","execution":"client"}` + `defer_loading: true`）：**HTTP 400**（上游 xAI HTTP 403：`The tool_search tool and defer_loading are only available for alpha users`），直接验证默认全保持 `AppendTools` 与 `provider ∩ model` 双挂的必要性；
+  - 对照：该非 alpha 账号端点上自定义函数名 `tool_search` 返回 `200`（保留名冲突仅在启用原生 `tool_search` 的账号/端点触发）。
+  - 结论：`grok/grok-4.7-build-fast@500k`（非 alpha xAI 账号）维持 `AppendTools`。
 
 ## 落地清单
 
