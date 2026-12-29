@@ -396,13 +396,6 @@ fn sorted_order(store: &SessionStore) -> Vec<usize> {
     order
 }
 
-fn session_tooltip(session: &ExecSessionSnapshot) -> SharedString {
-    match session.cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
-        Some(cwd) => SharedString::from(format!("{}\ncwd: {cwd}", session.command)),
-        None => SharedString::from(session.command.clone()),
-    }
-}
-
 /// 将可能包含换行的命令折叠为单行摘要，避免多行文本撑破固定高度行框。
 fn compact_command_line(command: &str) -> String {
     command
@@ -424,7 +417,6 @@ fn session_row(
     let (label, color) = state_view(&session.state, t);
     let active = matches!(session.state, ExecSessionStateView::Running);
     let id = session.exec_session_id.clone();
-    let tip = session_tooltip(session);
     let cmd_line = compact_command_line(&session.command);
     let selected_bg = t.selected;
     let hover_bg = t.hover;
@@ -442,7 +434,6 @@ fn session_row(
         .cursor_pointer()
         .when(selected, |el| el.bg(selected_bg))
         .when(!selected, |el| el.hover(move |style| style.bg(hover_bg)))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(live_dot(color, active))
         .child(
             div()
@@ -654,7 +645,6 @@ fn render_info_bar(
     let copy_id = id.clone();
     let running = matches!(session.state, ExecSessionStateView::Running);
     let stopping = matches!(session.state, ExecSessionStateView::Stopping { .. });
-    let tip = session_tooltip(session);
     let cmd_line = compact_command_line(&session.command);
 
     let copy_entity = entity.clone();
@@ -674,12 +664,10 @@ fn render_info_bar(
         .gap_2()
         .child(
             div()
-                .id(SharedString::from(format!("{prefix}-cmd-title")))
                 .flex()
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .child(
                     div()
                         .min_w_0()
