@@ -80,7 +80,6 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
                 tools: Some(ToolsSettingPatch::Custom {
                     tools: vec!["read".to_string()],
                 }),
-                team_mode: None,
             },
             row.settings_revision,
         )
@@ -114,7 +113,6 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
             SessionSettingsPatch {
                 model_selection: None,
                 tools: Some(ToolsSettingPatch::Standard),
-                team_mode: None,
             },
             rev2,
         )
@@ -139,7 +137,6 @@ async fn set_tool_mode_and_tools_patch_succeed_before_turn_and_freeze_after_firs
             SessionSettingsPatch {
                 model_selection: Some(qaqh_protocol::SettingOverride::Inherit),
                 tools: None,
-                team_mode: None,
             },
             rev2,
         )

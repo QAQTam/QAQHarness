@@ -1,8 +1,10 @@
 # ADR-0033 AgentTeam 2.0：同事=会话，一块任务板一条通道
 
-状态: `已采纳` · 决策日期 2026-11-20 · 决策人 仓库所有者（指示原话："全部落main吧"——
+状态: `已采纳（2026-12-30 修订：废除 team_mode 开关，已实施）` · 决策日期 2026-11-20 · 决策人 仓库所有者（指示原话："全部落main吧"——
 refreeze 落 main 版本位吸收，不取道 LTS-v4.1 分支；`subagent.spawn` wire 变体按草案
 倾向删除）· 决策人 QAQ agent 考据定稿
+
+> **2026-12-30 修订（已采纳·已实施）**：经仓库所有者确认，**废除 `team_mode` 根开关及其引发语义冲突的工具裁剪逻辑**（涉及决策 5、决策 6 的 `SessionSettingsPatch.team_mode`、决策 7 的按开关条件注入，以及实现层 `tool_hosts.rs` 的 `!is_child || !team_mode`）。原因与替代方案见文末 [2026-12-30 修订节](#2026-12-30-修订废除-team_mode-开关与语义冲突工具裁剪)。
 
 > 一句话：学 dsh（dpsk-harness）的 AgentTeam 演进结论，复用本仓 ADR-0014/0018 已收敛的
 > "子代理=会话"内核，把表面重立为——**同事（colleague）不是子代理，是模型拉起的新对话；
@@ -69,22 +71,22 @@ refreeze 落 main 版本位吸收，不取道 LTS-v4.1 分支；`subagent.spawn`
 4. **wait 单语义**：`wait_agent` 只保留 targets=终态等待（全部目标 settled 即返回，
    携带各自终态摘要）。mailbox 水位等待模式退役或改真实 canonical watermark
    （实施时定稿），50ms 内存轮询不留。
-5. **Team 根开关**：`team/mode` 落根会话设置（`SessionSettingsPatch` additive 字段），
-   后代继承存活根的模式；协作工具（task_* 五件）按根模式条件注册
-   （`ROOT_TOOL_REGISTRARS` vs `SESSION_TOOL_REGISTRARS` 挂点已在 `spawn.rs:11-22`）。
-   默认关（dsh 同律）。关闭时保留任务与同事，只是摘工具与 policy 段。
+5. ~~**Team 根开关**~~（**2026-12-30 修订移除**）：原决策将 `team/mode` 落根会话设置
+   （`SessionSettingsPatch` additive 字段），后代继承存活根的模式并按根模式条件注册
+   `task_*` 五件、默认关。该开关因命名误导、与 `tool_load`（ADR-0097）职责重复及实现层
+   `!is_child || !team_mode` 语义冲突而正式废除，详见文末修订节。
 6. **wire refreeze（一次吸收，per ADR-0031 版本位）**：
    - `TeamResponse` 删 `board` 字段；`TeamBoard*` 五型删除；
    - `TeamAgentSnapshot` 诚实化：status 读真话（Idle≠Running）、name 取 spawn 名
      （fallback id 派生）、`current_task_id` 接真数据或删字段、residency 接真或删；
    - `TaskView` additive：`write_scopes`/`ready`/`write_scope_warnings`；
-   - `SessionSettingsPatch` additive：`team_mode`；
+   - ~~`SessionSettingsPatch` additive：`team_mode`~~（**2026-12-30 修订移除**：随 `team_mode` 开关整体废除，已实施清理）；
    - `RingingCommand.subagent.spawn` 变体**删除**（wire 入口恒 fresh 无 fork，能力
      是工具面真子集；保留只会维持双入口双命名规则——工具面是唯一入口）；
    - `ToolEffectInfo::SubagentSpawned` 三字段冻结形状不动。
 7. **policy 段改写**：`[Team policy]` 按 dsh 语义重写（write scopes 记录在任务、
    CAS 认领、任务变更不通知、需要行动发消息、根等 wait 后再答），与协作工具声明
-   同进同退（现挂点 `session_agent/prompt.rs:50-71`）。
+   同进同退（现挂点 `session_agent/prompt.rs:50-71`）。（**2026-12-30 修订注**：不再以 `team_mode` 开关作为注入门槛，随任务板/队友协作工具面一致生效。）
 
 ## 被否选项
 
@@ -174,6 +176,27 @@ refreeze 落 main 版本位吸收，不取道 LTS-v4.1 分支；`subagent.spawn`
       （隔离 daemon + API key），留给有环境的会话执行；脚本本身的工具面
       断言更新随该会话一起落。
 - [ ] 并发留痕（规则 19）：实施期共享树同文件改动按既有纪律部分暂存。
+
+## 2026-12-30 修订：废除 `team_mode` 开关与语义冲突工具裁剪
+
+状态: `已采纳（已实施）` · 决策日期 2026-12-30 · 决策人 仓库所有者
+
+### 移除原因（语义冲突复盘）
+
+1. **命名与语义错位**：`team_mode` 实际并不控制“是否启用团队/队友”，只控制是否注册 `task_*` 任务板与 `[Team policy]`；在 [ADR-0053](0053-agent-teammate-peer-model.md) 将协作工具更名为 `*_teammate` 后，`team_mode=0` 必然被误解为“团队功能关闭”。
+2. **工具裁剪逻辑反演，与单通道原则正面打架**：历史四表复刻在 `tool_hosts.rs` 留下 `!is_child || !team_mode`，导致 `team_mode=1` 时非 lead 队友反被摘掉 `send_message` / `list_teammates` / `wait_teammate` / `interrupt_teammate` / `spawn_teammate`；同时 `[Team policy]` 又向持有 `task_create` 的所有成员宣称“任务变更不通知，必须调用 `send_message`”，提示词与工具面直接矛盾。
+3. **与延迟加载体系重复且前端零入口**：[ADR-0097](0097-tool-load-and-dual-gated-deferred-tools.md) 已建立 `tool_load` 按需延迟加载体系，不再需要用数据库布尔列隐藏 `task_*`；且 `desktop/` 与 `tui/` 从未接入 `team_mode` 切换 UI，且 `sessions.team_mode` 仍依赖旧 `parent_session_id` 爬树，与 ADR-0053 平等团队模型脱节。
+
+### 修订决策
+
+1. **彻底废除 `team_mode` 开关**：移除数据库 `sessions.team_mode` 列（亦不在 `teams` 表新增 `team_mode`）、移除协议 `SessionSettingsPatch.team_mode` 与 `SessionView.team_mode`、移除 `registry/spawn.rs` 爬父树读开关与 `service/providers/mod.rs` 的 root-only 开关校验。
+2. **统一协作工具面并交由 `tool_load` 按需激活**：`task_*` 与 `*_teammate` 不再由 `team_mode` 隐藏；所有队友按角色获得一致的协作与通信能力，**严禁剥夺非 lead 队友的 `send_message` / `list_teammates` 等通信工具**（若需防止非 lead 无限递归拉人，只可单独约束 `spawn_teammate`）。
+
+### 修订落地清单（已实施 · 2026-12-30）
+
+- [x] `qaqh-session`：移除 `sessions.team_mode` 列与 `session_team_mode` / `set_session_team_mode`（`SCHEMA_VERSION` / `MIN_SUPPORTED_SCHEMA` 27 → 28）。
+- [x] `qaqh-protocol`：移除 `SessionSettingsPatch.team_mode` 与 `SessionMetadataPatch.team_mode`（`PROTOCOL_REV` 28 → 29）。
+- [x] `qaqh-engine`：清理 `tool_hosts.rs` 的 `team_mode` 参数与 `!is_child || !team_mode` 逻辑、`registry/spawn.rs` 的爬父树读开关逻辑、`service/providers/mod.rs` 的 `team_mode` 分支，并将 `team_mode_switches_the_collaboration_surface` 更新为 `collaboration_surface_is_consistent_across_lead_and_teammates`（验证非 lead 队友同时保留 `send_message` 等通信工具与 `task_*` 任务板工具）。
 
 ## 参考
 

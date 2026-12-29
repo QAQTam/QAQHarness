@@ -43,8 +43,6 @@ pub struct SessionSettingsPatch {
     pub model_selection: Option<SettingOverride<ModelSelection>>,
     /// 工具模式与白名单补丁（`None` = 不修改）。
     pub tools: Option<ToolsSettingPatch>,
-    /// AgentTeam 协作总开关（`None` = 不修改）。
-    pub team_mode: Option<bool>,
 }
 
 /// 会话域请求。

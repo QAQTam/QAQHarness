@@ -88,7 +88,6 @@ impl SessionToolHosts {
     pub(crate) fn v2_tools(
         &self,
         is_child: bool,
-        team_mode: bool,
     ) -> Vec<qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool> {
         #[cfg(feature = "gitx")]
         let mut tools = qaqh_gitx::v2::v2_tools(Arc::clone(&self.gitx));
@@ -130,12 +129,10 @@ impl SessionToolHosts {
                         | "list_teammates"
                         | "interrupt_teammate"
                 );
-                if is_task {
-                    team_mode
+                if is_task || is_agent {
+                    true
                 } else if is_goal {
                     !is_child
-                } else if is_agent {
-                    !is_child || !team_mode
                 } else {
                     false
                 }
@@ -145,7 +142,7 @@ impl SessionToolHosts {
         }
         #[cfg(not(feature = "local-fs"))]
         {
-            let _ = (is_child, team_mode);
+            let _ = is_child;
         }
         tools.push(qaqh_tools::workspace::tool_core_v2::ErasedAsyncTool::erase(
             qaqh_tool_web::WebFetchTool::new(Arc::new(LocalWebOutputSink)),

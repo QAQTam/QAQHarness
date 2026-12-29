@@ -481,24 +481,6 @@ impl AgentRegistry {
         self.ensure_member_projection(session_id)?;
         let member = self.teams.by_head_session(session_id).cloned();
         let is_child = member.as_ref().is_some_and(|m| !m.is_lead());
-        let team_mode = self
-            .owners
-            .db()
-            .read_blocking({
-                let session = session_id.to_string();
-                move |conn| {
-                    let mut cursor = session;
-                    while let Some(parent) =
-                        qaqh_session::db::sessions::session_parent(conn, &cursor)?
-                    {
-                        cursor = parent;
-                    }
-                    Ok::<_, qaqh_session::db::DbError>(qaqh_session::db::sessions::session_team_mode(
-                        conn, &cursor,
-                    ))
-                }
-            })
-            .unwrap_or(false);
         input.sandbox = crate::session_agent::assembly::sandbox_for_policy(
             member.as_ref().map(|m| m.interaction_policy),
         );
@@ -508,7 +490,7 @@ impl AgentRegistry {
         let interaction_host = Arc::new(
             crate::tool_interaction_host::SessionToolInteractionHost::new(Arc::clone(&input.owner)),
         );
-        let mut extra_v2_tools = hosts.v2_tools(is_child, team_mode);
+        let mut extra_v2_tools = hosts.v2_tools(is_child);
         extra_v2_tools.extend(crate::host_tools::build_host_tools(Some(
             Arc::clone(&interaction_host) as Arc<dyn qaqh_tool_core::ToolInteractionHost>,
         )));
@@ -667,10 +649,10 @@ mod tests {
         }
     }
 
-    fn manager_for(is_child: bool, team_mode: bool) -> qaqh_tools::workspace::ToolManager {
+    fn manager_for(is_child: bool) -> qaqh_tools::workspace::ToolManager {
         let hosts = stub_hosts();
 
-        let tools = hosts.v2_tools(is_child, team_mode);
+        let tools = hosts.v2_tools(is_child);
         let registry = qaqh_tool_core::v2::NativeToolRegistry::build(tools)
             .expect("v2 registry names are unique across tool groups");
         let mut mgr = qaqh_tools::workspace::ToolManager::new();
@@ -679,35 +661,14 @@ mod tests {
     }
 
     #[test]
-    fn team_mode_switches_the_collaboration_surface() {
-        let agent = manager_for(true, false);
+    fn collaboration_surface_is_consistent_across_lead_and_teammates() {
+        let teammate = manager_for(true);
         for name in [
             "spawn_teammate",
             "send_message",
             "wait_teammate",
             "list_teammates",
             "interrupt_teammate",
-        ] {
-            assert!(agent.lookup(name).is_some(), "{name} must be callable");
-        }
-        for name in ["task_create", "task_list", "board_post", "board_list"] {
-            assert!(
-                agent.lookup(name).is_none(),
-                "{name} must be absent without team mode"
-            );
-        }
-        for name in [
-            "worktree_list",
-            "worktree_create",
-            "worktree_bind",
-            "worktree_unbind",
-            "worktree_remove",
-        ] {
-            assert!(agent.lookup(name).is_some(), "{name} must be callable");
-        }
-
-        let team = manager_for(true, true);
-        for name in [
             "task_create",
             "task_claim",
             "task_update",
@@ -719,19 +680,25 @@ mod tests {
             "worktree_unbind",
             "worktree_remove",
         ] {
-            assert!(team.lookup(name).is_some(), "{name} must be callable");
             assert!(
-                team.lookup("board_post").is_none() && team.lookup("board_list").is_none(),
-                "board_* must stay retired (ADR-0033)"
+                teammate.lookup(name).is_some(),
+                "{name} must be callable for teammates"
             );
         }
+        assert!(
+            teammate.lookup("board_post").is_none() && teammate.lookup("board_list").is_none(),
+            "board_* must stay retired (ADR-0033)"
+        );
+        assert!(
+            teammate.lookup("create_goal").is_none(),
+            "goal stays lead-only"
+        );
 
-        let root_team = manager_for(false, true);
-        assert!(root_team.lookup("create_goal").is_some(), "goal 仍只挂根");
-        let root = manager_for(false, false);
-        assert!(root.lookup("create_goal").is_some());
-        assert!(root.lookup("task_create").is_none());
-        assert!(root.lookup("spawn_teammate").is_some());
+        let lead = manager_for(false);
+        assert!(lead.lookup("create_goal").is_some(), "goal stays lead-only");
+        assert!(lead.lookup("task_create").is_some());
+        assert!(lead.lookup("spawn_teammate").is_some());
+        assert!(lead.lookup("send_message").is_some());
     }
 }
 

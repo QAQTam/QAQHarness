@@ -371,8 +371,6 @@ pub struct SessionMetadataPatch {
     pub requested_model_selection: Option<SettingOverride<ModelSelection>>,
     /// 是否归档。
     pub archived: Option<bool>,
-    /// 是否开启团队模式。
-    pub team_mode: Option<bool>,
     /// 交棒来源会话 id。
     pub handoff_from_session_id: Option<SessionId>,
     /// 交棒封板时刻（毫秒）。

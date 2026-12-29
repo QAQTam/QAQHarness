@@ -74,7 +74,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 28, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 29, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -483,7 +483,6 @@ fn every_session_dto_round_trips() {
             tools: Some(ToolsSettingPatch::Custom {
                 tools: vec!["bash".into()],
             }),
-            team_mode: Some(true),
         },
         expected_revision: 3,
     });
@@ -517,7 +516,6 @@ fn every_session_dto_round_trips() {
         patch: SessionSettingsPatch {
             model_selection: None,
             tools: Some(ToolsSettingPatch::Ptc),
-            team_mode: None,
         },
         expected_revision: 4,
     });

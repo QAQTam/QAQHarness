@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 27;
+pub const SCHEMA_VERSION: u32 = 28;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 27;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 28;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -21,7 +21,6 @@ CREATE TABLE sessions (
     frozen_annotation TEXT,
     settings_revision INTEGER NOT NULL DEFAULT 0,
     archived          INTEGER NOT NULL DEFAULT 0,
-    team_mode         INTEGER NOT NULL DEFAULT 0,
     ephemeral         INTEGER NOT NULL DEFAULT 0,
     -- ADR-0069: 会话执行后端（'native' | 'acp'）与外部 ACP 会话身份。
     backend_kind      TEXT NOT NULL DEFAULT 'native',

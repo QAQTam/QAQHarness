@@ -1,6 +1,8 @@
 # ADR-0053: Agent Teammate 平等队友管理体系（退役旧 parent-owned 子代理树，排期 `27.0.0-alpha.1`）
 
-状态: `已采纳（已实施 · 2026-12-06 于 27.0.0-alpha.4 落地，分支 feat/27.0-alpha.4-agent-teammate 切片 T1-0..T1-3；原排期 27.0.0-alpha.1，2026-12-06 重校准至 27.0.0-alpha.4）` · 2026-11-29 拍板 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12 条）、[ADR-0014](0014-subagent-as-session.md)、[ADR-0016](0016-handoff-kernel-fork.md)、[ADR-0018](0018-subagent-terminal-truth.md)、[ADR-0033](0033-agent-team-2-colleagues-over-sessions.md)、[ADR-0052](0052-subagent-collab-deadlock-fixes.md) · **决策人：仓库所有者**
+状态: `已采纳（已实施 · 2026-12-06 于 27.0.0-alpha.4 落地，分支 feat/27.0-alpha.4-agent-teammate 切片 T1-0..T1-3；原排期 27.0.0-alpha.1，2026-12-06 重校准至 27.0.0-alpha.4；2026-12-30 修订：废除 team_mode 开关，已实施）` · 2026-11-29 拍板 · 依据 [AGENTS.md](../../AGENTS.md)（《项目宪法 v2》第 1、2、3、5、10、12 条）、[ADR-0014](0014-subagent-as-session.md)、[ADR-0016](0016-handoff-kernel-fork.md)、[ADR-0018](0018-subagent-terminal-truth.md)、[ADR-0033](0033-agent-team-2-colleagues-over-sessions.md)、[ADR-0052](0052-subagent-collab-deadlock-fixes.md) · **决策人：仓库所有者**
+
+> **2026-12-30 修订（已采纳·已实施）**：同步 [ADR-0033 2026-12-30 修订](0033-agent-team-2-colleagues-over-sessions.md#2026-12-30-修订废除-team_mode-开关与语义冲突工具裁剪)，正式废除 `team_mode` 开关（§2.1 第 1 条 `teams.team_mode` 不再引入，旧 `sessions.team_mode` 与 `SessionSettingsPatch.team_mode` 一并移除；§2.1 第 6 条 `task_*` 不再按 `team_mode` 条件注册，统一纳入 [ADR-0097](0097-tool-load-and-dual-gated-deferred-tools.md) `tool_load` 延迟加载体系，且非 lead 队友始终保留 `send_message` / `list_teammates` 等通信能力）。
 
 > 一句话：将多代理协作范式从旧的「父权从属子代理树（`parent_session_id → child` + `AgentPath` + 父停连坐杀子 + 禁用户直聊）」升级为「**平等团队容器（`Team`）+ 稳定逻辑成员（`Teammate`）+ 会话链头指针（`head_session_id`）**」；保留本仓 70%+ 优质会话/任务板底座，于 `v4.12`–`v4.15` 清债收口后在 **`27.0.0-alpha.1`** 一次性物理替换落地，零兼容层、零二次返工。
 
@@ -25,7 +27,7 @@
 ### 2.1 一等公民模型：`Team` + `Teammate` + `Handoff Chain Head`
 
 1. **引入独立团队与成员持久化表（SQLite `schema = 21`）**：
-   - `teams(team_id, name, team_mode, workspace_root, created_at_ms, updated_at_ms)`：团队生命周期独立于某条会被 `handoff` 封箱的具体 `session_id`；
+   - `teams(team_id, name, workspace_root, created_at_ms, updated_at_ms)`：团队生命周期独立于某条会被 `handoff` 封箱的具体 `session_id`（**2026-12-30 修订移除原 `team_mode` 列**：不再保留团队模式开关列，实际建表亦未加该列）；
    - `team_members(team_id, member_id, name, role, head_session_id, interaction_policy, created_at_ms, archived_at_ms)`：`name` 在同一 `team_id` 内唯一（替代 `AgentPath`）；`head_session_id` 指向该成员当前活跃会话；
    - `team_tasks` 主分区键由 `root_session_id` 泛化为 `team_id`（完整复用现有 CAS `claim_epoch` / `depends_on` / `write_scopes` / `ready` / 游标分页）。
 2. **成员级 `handoff` 链头原子迁移**：
@@ -42,7 +44,7 @@
    - 将隐式 `SandboxMode::Subagent` 硬拒替换为显式成员策略 `InteractionPolicy::{Interactive, AutonomousSandbox}`：默认 `Interactive` 经 `InteractionBroker` 向用户界面上送 `PermissionChallenge` / `Ask`；仅当显式声明无人值守自主跑时切 `AutonomousSandbox`。
 6. **单通道通信 + 单共享任务板（承 `dpsk-harness` & `ADR-0033`）**：
    - 任务板变更**永不**自动推送、通知或唤醒空闲成员；需要谁行动必须显式 `send_message`；
-   - 模型工具面收敛为队友编排（`spawn_teammate` / `send_message` / `list_teammates` / `wait_teammate` / `interrupt_teammate`）+ 条件注册的共享任务板工具（`task_*`），彻底移除 `AgentPath` 词汇。
+   - 模型工具面收敛为队友编排（`spawn_teammate` / `send_message` / `list_teammates` / `wait_teammate` / `interrupt_teammate`）+ ~~条件注册的~~共享任务板工具（`task_*`），彻底移除 `AgentPath` 词汇（**2026-12-30 修订**：废除按 `team_mode` 条件注册，统一交由 [ADR-0097](0097-tool-load-and-dual-gated-deferred-tools.md) `tool_load` 按需激活；所有队友保持一致的通信与协作工具面，若需防递归拉人仅单独限制 `spawn_teammate`，严禁摘除 `send_message` / `list_teammates`）。
 
 ### 2.2 资产处置矩阵（复用 / 移除 / 强化）
 

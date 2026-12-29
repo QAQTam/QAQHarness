@@ -25,9 +25,8 @@ impl QaqhService {
         let SessionSettingsPatch {
             model_selection,
             tools,
-            team_mode,
         } = &patch;
-        if model_selection.is_none() && tools.is_none() && team_mode.is_none() {
+        if model_selection.is_none() && tools.is_none() {
             return Err(QaqhError::invalid(
                 "session.settings.patch: at least one setting is required",
             ));
@@ -59,31 +58,6 @@ impl QaqhService {
             self.ensure_tool_surface_mutable(session_id)
                 .map_err(|message| QaqhError::Conflict { message })?;
             apply_tools_patch(&mut meta, tools)?;
-        }
-
-        if let Some(flag) = team_mode {
-            if self
-                .owners
-                .session_parent(session_id)
-                .map_err(QaqhError::message)?
-                .is_some()
-            {
-                return Err(QaqhError::invalid(
-                    "session.settings.patch: team_mode is root-only; descendants inherit the root",
-                ));
-            }
-            let root = session_id.to_string();
-            let flag = *flag;
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_millis() as i64)
-                .unwrap_or_default();
-            self.owners
-                .db()
-                .write_blocking(move |conn| {
-                    qaqh_session::db::sessions::set_session_team_mode(&conn, &root, flag, now_ms)
-                })
-                .map_err(|error| QaqhError::context("team_mode write failed", error.to_string()))?;
         }
 
         let revision = crate::session_meta::patch_with_settings_revision(

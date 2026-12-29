@@ -475,28 +475,6 @@ pub fn patch_session_meta(
     Ok(())
 }
 
-pub fn set_session_team_mode(
-    conn: &Connection,
-    session_id: &str,
-    flag: bool,
-    now_ms: i64,
-) -> rusqlite::Result<usize> {
-    conn.execute(
-        "UPDATE sessions SET team_mode = ?2, updated_at_ms = ?3 WHERE session_id = ?1",
-        params![session_id, i64::from(flag), now_ms],
-    )
-}
-
-pub fn session_team_mode(conn: &Connection, session_id: &str) -> bool {
-    conn.query_row(
-        "SELECT team_mode FROM sessions WHERE session_id = ?1",
-        params![session_id],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|flag| flag != 0)
-    .unwrap_or(false)
-}
-
 pub fn timeline_epoch(conn: &Connection, session_id: &str) -> rusqlite::Result<u64> {
     conn.query_row(
         "SELECT timeline_epoch FROM sessions WHERE session_id = ?1",
