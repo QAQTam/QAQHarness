@@ -171,7 +171,7 @@ fn spawn_main_window(cx: &mut App) -> gpui_kit::Task<MainWindow> {
     }
     let daemon_slot: Rc<RefCell<Option<Entity<DaemonStore>>>> = Rc::new(RefCell::new(None));
     let daemon_slot_init = Rc::clone(&daemon_slot);
-    let open_task = cx.open_window(window_options, move |window, cx| {
+    let open_task = gpui_kit::open_window(window_options, cx, move |window, cx| {
         window.set_app_id("io.github.QAQTam.QAQHarness");
         let daemon =
             cx.new(|cx| DaemonStore::new(request_tx, workbench, load_error, window, cx));
@@ -185,29 +185,26 @@ fn spawn_main_window(cx: &mut App) -> gpui_kit::Task<MainWindow> {
             }
         });
         *daemon_slot_init.borrow_mut() = Some(daemon.clone());
+        // `gpui_kit::open_window` 自动以 `base::Root` 包裹返回视图并挂载 `driver` 钩子。
         cx.new(|cx| {
             // 系统亮/暗切换 → 重选色板并刷新窗口(M1)。
             cx.observe_window_appearance(window, |_, window, cx| {
                 qaqh_gpui_kit::theme::system_appearance_changed(window.appearance(), cx);
             })
             .detach();
-            // Root(gpui-base)承载组件库的 popover/menu/notification 窗口级层;
-            // RootShell 作为内容视图,保留原有的窗口几何记账。
-            let shell: Entity<RootShell> = cx.new(|_cx| RootShell {
+            RootShell {
                 daemon: daemon.clone(),
                 window_state: None,
-            });
-            gpui_kit::base::Root::new(shell, window, cx)
+            }
         })
     });
 
     cx.spawn(async move |cx| {
-        let window_handle = open_task.await.expect("open window");
+        let (any_window, _shell) = open_task.await.expect("open window");
         let daemon = daemon_slot
             .borrow_mut()
             .take()
             .expect("开窗回调必已构造 DaemonStore");
-        let any_window: AnyWindowHandle = window_handle.into();
 
         cx.update(|cx| {
             let saving = daemon.clone();
