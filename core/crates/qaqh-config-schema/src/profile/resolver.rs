@@ -141,7 +141,7 @@ pub fn resolve_model_selection(
         reasoning_effort: reasoning_effort.clone(),
         native_web_search,
         provider_routing: provider_routing.clone(),
-        capabilities: model.capabilities,
+        capabilities: model.capabilities.clone(),
         reasoning_levels: model.reasoning_levels.clone(),
         base_url: provider.base_url.clone(),
         wire: provider.wire,

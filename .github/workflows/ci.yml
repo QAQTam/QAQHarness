@@ -83,6 +83,20 @@ jobs:
           cargo test --locked -p qaqh-core --lib ringing_state::pairing:: -- --test-threads=1
           cargo test --locked -p qaqh-gitx -- --test-threads=1
 
+      - name: ADR-0097 deferred tools and tool_load regressions
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          cargo test --locked -p qaqh-config-schema --lib deferred_tools
+          cargo test --locked -p qaqh-skills --lib
+          cargo test --locked -p qaqh-llm --lib adapter::deferred_tools
+          cargo test --locked -p qaqh-llm --test integration deferred_tools_fail_closed -- --test-threads=1
+          cargo test --locked -p qaqh-engine --lib tool_discovery -- --test-threads=1
+          cargo test --locked -p qaqh-engine --lib tool_batch::tests::tool_load_ -- --test-threads=1
+          cargo test --locked -p qaqh-engine --lib session_agent::assembly::tests::provider_spec_dual_gates_deferred_tools -- --test-threads=1
+          cargo test --locked -p qaqh-engine --lib session_agent::prompt::tests::apply_patch_and_routing_prose_stay_out_of_system_prompt -- --test-threads=1
+          cargo test --locked -p qaqh-engine --test integration tool_surface_schema_shape -- --test-threads=1
+
   hard-standard-tests:
     name: HS-02/HS-03/HS-04/HS-06 硬标准测试 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
