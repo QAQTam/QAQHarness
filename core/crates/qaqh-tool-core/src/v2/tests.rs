@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::artifact::{
-    extern_text_if_large, project_audit, project_model, project_v3_view, ContentRef2,
+    extern_text_if_large, project_audit, project_model, ContentRef2,
     FoldPolicy, InMemoryBlobStore, ToolArtifact,
 };
+use super::artifact_view::project_v3_view;
 use super::failure::{
     project_model_failure, project_v3_failure, ErrorDetail, ErrorStage, ToolErrorCode, ToolFailure,
     V3ToolFailure,
