@@ -89,20 +89,25 @@ pub fn resolve_model_selection(
             maximum: model.max_output_tokens,
         });
     }
-    let reasoning_effort = selection
+    let reasoning_effort = match selection
         .options
         .reasoning_effort
         .clone()
-        .or(model.defaults.reasoning_effort.clone());
-    if let Some(effort) = &reasoning_effort
-        && (!model.capabilities.reasoning || !model.reasoning_levels.contains(effort))
+        .or(model.defaults.reasoning_effort.clone())
     {
-        return Err(ModelResolveError::InvalidEffort {
-            provider_id: selection.provider_id.clone(),
-            model_id: selection.model_id.clone(),
-            effort: effort.clone(),
-        });
-    }
+        Some(effort) => {
+            let Some(canonical) = super::effort::accepted_reasoning_effort(provider, model, &effort)
+            else {
+                return Err(ModelResolveError::InvalidEffort {
+                    provider_id: selection.provider_id.clone(),
+                    model_id: selection.model_id.clone(),
+                    effort,
+                });
+            };
+            Some(canonical.to_string())
+        }
+        None => None,
+    };
     let native_web_search = selection
         .options
         .native_web_search

@@ -276,8 +276,8 @@ pub struct EndpointCompat {
     #[serde(default = "default_true")]
     pub responses_send_include: bool,
 
-    #[serde(default = "default_effort_max")]
-    pub responses_effort_max: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_effort_max: Option<String>,
 
     #[serde(default = "default_true")]
     pub responses_supports_user: bool,
@@ -314,10 +314,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_effort_max() -> String {
-    "high".into()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialSource {
@@ -352,7 +348,7 @@ impl Default for EndpointCompat {
             responses_web_search: true,
             responses_echo_web_search_call: true,
             responses_send_include: true,
-            responses_effort_max: "high".into(),
+            responses_effort_max: None,
             responses_supports_user: true,
             responses_search_function_alias: None,
             responses_echo_reasoning_content: true,
@@ -448,7 +444,7 @@ mod tests {
     fn compat_needs_no_declaration_to_use_wire_defaults() {
         let compat: EndpointCompat = toml::from_str("").expect("empty table");
         assert!(compat.supports_thinking);
-        assert_eq!(compat.responses_effort_max, "high");
+        assert!(compat.responses_effort_max.is_none());
         assert_eq!(compat.path, None);
         assert!(compat.retry.is_none());
     }
@@ -471,7 +467,7 @@ idle_timeout_secs = 60
 
         let written = toml::to_string(&compat).expect("serialize");
         let back: EndpointCompat = toml::from_str(&written).expect("reparse");
-        assert_eq!(back.responses_effort_max, "max");
+        assert_eq!(back.responses_effort_max.as_deref(), Some("max"));
         assert_eq!(
             back.retry,
             Some(RetrySpec {

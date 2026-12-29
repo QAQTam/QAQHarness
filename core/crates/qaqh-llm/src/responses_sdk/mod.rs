@@ -80,8 +80,37 @@ pub(super) fn canonical_function_name(name: &str, compat: &ResponsesCompat) -> S
     }
 }
 
+fn request_effort(effort: Option<String>, ceiling: Option<&str>) -> ReasoningEffort {
+    match ceiling {
+        Some(max) => clamp_effort(effort, max),
+        None => effort
+            .as_deref()
+            .and_then(qaqh_config_schema::profile::canonical_reasoning_effort)
+            .map(effort_from_token)
+            .unwrap_or(ReasoningEffort::Medium),
+    }
+}
+
+fn effort_from_token(token: &str) -> ReasoningEffort {
+    match token {
+        "none" => ReasoningEffort::None,
+        "minimal" => ReasoningEffort::Minimal,
+        "low" => ReasoningEffort::Low,
+        "high" => ReasoningEffort::High,
+        "xhigh" => ReasoningEffort::XHigh,
+        "max" => ReasoningEffort::Max,
+        "ultra" => ReasoningEffort::Ultra,
+        _ => ReasoningEffort::Medium,
+    }
+}
+
 fn clamp_effort(effort: Option<String>, max: &str) -> ReasoningEffort {
-    let requested = effort
+    let folded = effort.as_deref().map(|raw| {
+        qaqh_config_schema::profile::canonical_reasoning_effort(raw)
+            .map(str::to_string)
+            .unwrap_or_else(|| raw.to_string())
+    });
+    let requested = folded
         .as_deref()
         .and_then(|e| normalize_reasoning_effort(Some(e)))
         .unwrap_or_else(|| "medium".into());
@@ -424,7 +453,7 @@ fn build_request(
     if include_reasoning {
         request.reasoning = Some(
             ReasoningConfig::new()
-                .effort(clamp_effort(effort, compat.effort_max.as_str()))
+                .effort(request_effort(effort, compat.effort_max.as_deref()))
                 .summary(ReasoningSummary::Auto),
         );
         if compat.send_include && !openrouter {

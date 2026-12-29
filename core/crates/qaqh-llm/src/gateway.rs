@@ -257,7 +257,7 @@ pub struct ResponsesCompat {
 
     pub send_include: bool,
 
-    pub effort_max: String,
+    pub effort_max: Option<String>,
 
     pub supports_user: bool,
 
@@ -280,7 +280,7 @@ impl Default for ResponsesCompat {
             web_search: true,
             echo_web_search_call: true,
             send_include: true,
-            effort_max: "high".into(),
+            effort_max: None,
             supports_user: true,
             search_function_alias: None,
             echo_reasoning_content: true,

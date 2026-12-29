@@ -118,6 +118,16 @@ pub fn provider_spec(
     {
         apply_bigmodel_responses_facts(&mut provider);
     }
+    if config.wire == qaqh_config_schema::provider::Wire::Responses {
+        provider.responses_compat.effort_max =
+            qaqh_config_schema::profile::transmitted_responses_ceiling(
+                &base_url,
+                config.wire,
+                config.credential,
+                config.compat.responses_effort_max.as_deref(),
+                &config.model_reasoning_levels,
+            );
+    }
     let mut spec = ProviderRequestSpec::new(provider, config.max_tokens)
         .with_credential(config.credential)
         .with_context(config.context_length, config.auto_compact_threshold)
@@ -201,14 +211,14 @@ fn apply_bigmodel_responses_facts(provider: &mut qaqh_llm::ProviderConfig) {
     let compat = &mut provider.responses_compat;
     // Live probe confirmed /api/v1/responses accepts effort=max and returns
     // plaintext reasoning content without encrypted_content.
-    compat.effort_max = "max".into();
+    compat.effort_max = Some("max".into());
     compat.send_include = false;
     provider.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Inclusive;
 }
 
 fn apply_deepseek_responses_facts(provider: &mut qaqh_llm::ProviderConfig, model: &str) {
     let compat = &mut provider.responses_compat;
-    compat.effort_max = "max".into();
+    compat.effort_max = Some("max".into());
     compat.send_include = false;
     compat.web_search &= model.starts_with("deepseek-v4-pro");
     compat.strip_prior_turn_reasoning = true;
@@ -222,17 +232,24 @@ fn apply_openrouter_responses_facts(
     let compat = &mut provider.responses_compat;
     compat.send_include = false;
     compat.supports_user = false;
-    if compat.effort_max == "high"
+    if compat.effort_max.as_deref() == Some("high")
         && (reasoning_levels.is_empty()
-            || reasoning_levels
-                .iter()
-                .any(|level| matches!(level.as_str(), "xhigh" | "max" | "ultra")))
+            || reasoning_levels.iter().any(|level| {
+                matches!(
+                    qaqh_config_schema::profile::canonical_reasoning_effort(level),
+                    Some("xhigh" | "max" | "ultra")
+                )
+            }))
     {
-        compat.effort_max = if reasoning_levels.iter().any(|level| level == "ultra") {
-            "ultra".into()
-        } else {
-            "max".into()
-        };
+        compat.effort_max = Some(
+            if reasoning_levels.iter().any(|level| {
+                qaqh_config_schema::profile::canonical_reasoning_effort(level) == Some("ultra")
+            }) {
+                "ultra".into()
+            } else {
+                "max".into()
+            },
+        );
     }
 }
 
@@ -492,7 +509,7 @@ mod tests {
         );
         let mut flash = apply_endpoint_compat(flash, &qaqh_config_schema::provider::EndpointCompat::default());
         apply_deepseek_responses_facts(&mut flash, "deepseek-flash");
-        assert_eq!(flash.responses_compat.effort_max, "max");
+        assert_eq!(flash.responses_compat.effort_max.as_deref(), Some("max"));
         assert!(!flash.responses_compat.send_include);
 
         assert!(!flash.responses_compat.web_search);
@@ -543,7 +560,7 @@ mod tests {
     #[test]
     fn compat_projection_carries_the_endpoint_knobs() {
         let mut compat = qaqh_config_schema::provider::EndpointCompat::default();
-        compat.responses_effort_max = "xhigh".into();
+        compat.responses_effort_max = Some("xhigh".into());
         compat.responses_send_include = false;
         compat.apply_patch_input_format = qaqh_config_schema::provider::ApplyPatchInputFormat::CodexCustom;
         compat.cache_usage_semantics = qaqh_config_schema::provider::CacheUsageSemantics::Inclusive;
@@ -551,7 +568,7 @@ mod tests {
             qaqh_llm::ProviderConfig::responses("https://example.com", "k", "m", None),
             &compat,
         );
-        assert_eq!(provider.responses_compat.effort_max, "xhigh");
+        assert_eq!(provider.responses_compat.effort_max.as_deref(), Some("xhigh"));
         assert!(!provider.responses_compat.send_include);
         assert!(provider.responses_compat.apply_patch_freeform);
         assert_eq!(
@@ -697,6 +714,7 @@ mod tests {
             ..Default::default()
         });
         config.compat.require_provider_parameters = true;
+        config.compat.responses_effort_max = Some("high".into());
         config.model_reasoning_levels = vec!["high".into(), "max".into()];
 
         let spec = provider_spec(&config, vec![]).expect("provider spec");
@@ -712,7 +730,7 @@ mod tests {
             Some(["tencent/fp8".to_string()].as_slice())
         );
         assert!(spec.provider.require_provider_parameters);
-        assert_eq!(spec.provider.responses_compat.effort_max, "max");
+        assert_eq!(spec.provider.responses_compat.effort_max.as_deref(), Some("max"));
         assert!(!spec.provider.responses_compat.send_include);
         assert!(!spec.provider.responses_compat.supports_user);
     }
@@ -767,7 +785,7 @@ mod tests {
 
         let spec = provider_spec(&config, vec![]).expect("bigmodel responses provider spec");
         assert_eq!(spec.provider.kind, qaqh_llm::ProviderKind::Responses);
-        assert_eq!(spec.provider.responses_compat.effort_max, "max");
+        assert_eq!(spec.provider.responses_compat.effort_max.as_deref(), Some("max"));
         assert!(!spec.provider.responses_compat.send_include);
         assert!(spec.provider.responses_compat.echo_reasoning_content);
         assert!(!spec.provider.responses_compat.strip_prior_turn_reasoning);

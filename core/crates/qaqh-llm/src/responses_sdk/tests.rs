@@ -560,6 +560,42 @@ fn effort_clamps_to_declared_bound() {
 }
 
 #[test]
+fn selected_xhigh_is_transmitted_when_the_provider_sets_no_ceiling() {
+    let request = build_request(
+        &provider(),
+        vec![WireMessage::user("hi")],
+        None,
+        128,
+        Some("xhigh".into()),
+        None,
+        true,
+    );
+    assert_eq!(
+        request.reasoning.and_then(|reasoning| reasoning.effort),
+        Some(ReasoningEffort::XHigh)
+    );
+}
+
+#[test]
+fn explicit_high_ceiling_still_clamps_above_it() {
+    let mut provider = provider();
+    provider.responses_compat.effort_max = Some("high".into());
+    let request = build_request(
+        &provider,
+        vec![WireMessage::user("hi")],
+        None,
+        128,
+        Some("xhigh".into()),
+        None,
+        true,
+    );
+    assert_eq!(
+        request.reasoning.and_then(|reasoning| reasoning.effort),
+        Some(ReasoningEffort::High)
+    );
+}
+
+#[test]
 fn siwc_plan_request_omits_every_forbidden_field() {
     let mut p = provider();
     p.responses_compat.siwc_plan = true;

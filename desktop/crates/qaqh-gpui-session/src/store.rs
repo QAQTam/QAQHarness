@@ -2050,26 +2050,18 @@ pub fn model_effort_levels(
     catalog: &qaqh_config_schema::profile::ProfilesDocument,
     model: &ModelSelection,
 ) -> Vec<String> {
-    catalog
-        .providers
-        .get(&model.provider_id)
-        .and_then(|provider| provider.models.get(&model.model_id))
-        .filter(|model| model.capabilities.reasoning)
-        .map(|model| model.reasoning_levels.clone())
-        .unwrap_or_default()
+    qaqh_config_schema::profile::selectable_model_efforts(
+        catalog,
+        &model.provider_id,
+        &model.model_id,
+    )
 }
 
 pub fn model_default_effort(
     catalog: &qaqh_config_schema::profile::ProfilesDocument,
     model: &ModelSelection,
 ) -> Option<String> {
-    catalog
-        .providers
-        .get(&model.provider_id)
-        .and_then(|provider| provider.models.get(&model.model_id))
-        .filter(|model| model.capabilities.reasoning)
-        .and_then(|model| model.defaults.reasoning_effort.clone())
-        .filter(|effort| !effort.is_empty())
+    qaqh_config_schema::profile::default_model_effort(catalog, &model.provider_id, &model.model_id)
 }
 
 impl SessionStore {
