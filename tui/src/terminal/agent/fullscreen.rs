@@ -1,10 +1,27 @@
 //! V2 fullscreen agent shell.
 //!
 //! Owns fullscreen view state, transcript cache, hit-testing, message menus and
-//! fullscreen rendering. Shared composer/status helpers remain in the parent
-//! `agent` module.
+//! fullscreen rendering. Composer / status helpers live in the parent `chrome`
+//! module and are re-exported by `super`.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use ratatui::Frame;
+use ratatui::crossterm::event::KeyCode;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::*;
+use crate::app::session::SessionState;
+use crate::app::transcript_view::TimelineBlockKind;
+use crate::app::{App, NoticeLevel};
+use crate::theme::Theme;
 use crate::ui::v2::adapter;
 use crate::ui::v2::chrome;
 use crate::ui::v2::fullscreen as ui_fullscreen;
@@ -15,6 +32,7 @@ use crate::ui::v2::hit::{
 };
 use crate::ui::v2::scrollbar::ScrollbarMetrics;
 use crate::ui::v2::sidebar;
+use crate::ui::v2::transcript::BlockState;
 use crate::ui::v2::transcript::{TodoBlock, compose_todo_panel};
 use ratatui::crossterm::event::MouseButton;
 
@@ -180,7 +198,15 @@ pub(super) fn draw_fullscreen_agent_inner(
     if header_h > 0
         && let Some(session) = app.active_session()
     {
-        chrome::draw_session_header(frame, app, session, header_area, theme, &view.pointer, hit_map);
+        chrome::draw_session_header(
+            frame,
+            app,
+            session,
+            header_area,
+            theme,
+            &view.pointer,
+            hit_map,
+        );
     }
     let rendered = render_fullscreen_agent(app, area.width, area.height, theme, view, rail > 0);
     frame.render_widget(Paragraph::new(rendered.lines), area);
@@ -625,12 +651,7 @@ fn fullscreen_layout(
         height: body_height - panel_height,
         ..body_rect
     };
-    let panel = Rect::new(
-        area.x,
-        body.bottom(),
-        area.width,
-        panel_height,
-    );
+    let panel = Rect::new(area.x, body.bottom(), area.width, panel_height);
     (body, bottom_rect, Some(panel))
 }
 
@@ -661,16 +682,9 @@ fn fullscreen_chrome_layout(
     let max_composer = usize::from(theme.spacing.composer_max_height.max(1)).max(min_composer);
     let preferred_composer = composer_visual_rows(session, width, theme)
         .clamp(min_composer.min(available), max_composer.min(available));
-    let a2ui_rows = chrome::compose_a2ui_panel(
-        app,
-        session,
-        width,
-        10,
-        &view.a2ui_ui,
-        theme,
-        &view.pointer,
-    )
-    .map_or(0, |d| d.lines.len());
+    let a2ui_rows =
+        chrome::compose_a2ui_panel(app, session, width, 10, &view.a2ui_ui, theme, &view.pointer)
+            .map_or(0, |d| d.lines.len());
     let mut layout = AgentLayout {
         live_rows: 0,
         slash_rows: slash_menu_rows(app),
@@ -1086,8 +1100,6 @@ impl FullscreenTranscriptCache {
         out
     }
 
-
-
     pub(super) fn sync(&mut self, session: &SessionState, width: u16, theme: &Theme) {
         let key = FullscreenTranscriptKey {
             session_id: session.session_id.clone(),
@@ -1376,8 +1388,6 @@ impl TranscriptCaches {
             .map(|cache| cache.total_lines)
             .unwrap_or(0)
     }
-
-
 }
 
 /// 普通启动的品牌首屏：品牌标识 + 输入框 + 一行状态提示。
@@ -1493,7 +1503,10 @@ fn home_recent_lines(
     let title_style = Style::new().fg(theme.text.secondary);
     let mut lines = vec![Line::default(), Line::from(Span::styled("  继续上次", dim))];
     for entry in recent {
-        let title = entry.title.clone().unwrap_or_else(|| entry.session_id.as_str().to_owned());
+        let title = entry
+            .title
+            .clone()
+            .unwrap_or_else(|| entry.session_id.as_str().to_owned());
         let time = chrome::relative_time(entry.updated_at_ms);
         // 布局：2 缩进 + "▸ " + 标题 + " · " + 时间；标题按剩余列数截断
         //（CJK 为主，字符预算按列数折半）。
@@ -1623,7 +1636,6 @@ fn centered_spans_line(text: &str, width: usize, spans: Vec<Span<'static>>) -> L
     Line::from(all)
 }
 
-
 // ───────────── 运行中 exec 尾窗面板（ADR-0087 阶段一）─────────────
 
 /// 面板高度规则：正文区 ≥10 行才划面板，高度 = clamp(正文/5, 4..=10)。
@@ -1651,7 +1663,10 @@ fn exec_panel_lines(
             Style::new().fg(theme.accent.running),
         ),
         Span::styled(" exec · ", Style::new().fg(theme.accent.system)),
-        Span::styled(entry.command.clone(), Style::new().fg(theme.semantic.command)),
+        Span::styled(
+            entry.command.clone(),
+            Style::new().fg(theme.semantic.command),
+        ),
     ];
     if entry.gap {
         header.push(Span::styled(" 断流", Style::new().fg(theme.accent.error)));
@@ -1742,12 +1757,20 @@ mod exec_panel_tests {
         let area = Rect::new(0, 0, 80, 40);
         let theme = theme();
 
-        let (plain_body, plain_bottom, plain_panel) =
-            fullscreen_layout(&app_with_exec_session(false), area, &theme, &FullscreenView::default());
+        let (plain_body, plain_bottom, plain_panel) = fullscreen_layout(
+            &app_with_exec_session(false),
+            area,
+            &theme,
+            &FullscreenView::default(),
+        );
         assert!(plain_panel.is_none(), "无运行中 exec 不得划面板");
 
-        let (body, bottom, panel) =
-            fullscreen_layout(&app_with_exec_session(true), area, &theme, &FullscreenView::default());
+        let (body, bottom, panel) = fullscreen_layout(
+            &app_with_exec_session(true),
+            area,
+            &theme,
+            &FullscreenView::default(),
+        );
         let panel = panel.expect("运行中 exec 必须划面板");
         assert_eq!(body.width, plain_body.width);
         assert!(body.height < plain_body.height, "正文让出面板行数");
