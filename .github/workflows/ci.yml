@@ -273,7 +273,7 @@ jobs:
       - name: Install Linux GPUI and software Vulkan libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config xvfb mesa-vulkan-drivers xauth
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev pkg-config xvfb mesa-vulkan-drivers xauth imagemagick
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop

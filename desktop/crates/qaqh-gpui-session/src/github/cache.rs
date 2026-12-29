@@ -59,13 +59,13 @@ pub fn request_on_hover(reference: GitHubRef, session: WeakEntity<SessionStore>,
     request_fetch(reference, false, true, session, cx);
 }
 
-fn request_fetch(
-    reference: GitHubRef,
+fn begin_fetch(
+    reference: &GitHubRef,
     force: bool,
     notify_now: bool,
-    session: WeakEntity<SessionStore>,
+    session: &WeakEntity<SessionStore>,
     cx: &mut App,
-) -> bool {
+) -> Option<GitHubCacheKey> {
     let key = reference.cache_key();
     let now = Instant::now();
     let should_fetch = {
@@ -82,7 +82,7 @@ fn request_fetch(
         }
     };
     if !should_fetch {
-        return false;
+        return None;
     }
 
     cx.default_global::<GitHubPreviewCache>()
@@ -91,6 +91,19 @@ fn request_fetch(
     if notify_now {
         let _ = session.update(cx, |_, cx| cx.notify());
     }
+    Some(key)
+}
+
+fn request_fetch(
+    reference: GitHubRef,
+    force: bool,
+    notify_now: bool,
+    session: WeakEntity<SessionStore>,
+    cx: &mut App,
+) -> bool {
+    let Some(key) = begin_fetch(&reference, force, notify_now, &session, cx) else {
+        return false;
+    };
 
     let reference_for_fetch = reference.clone();
     cx.spawn(async move |cx| {
@@ -160,8 +173,10 @@ mod tests {
                 let gh_ref = parse_url("https://github.com/openai/codex/pull/1")
                     .expect("valid github url");
                 store.update(cx, |_, cx| {
-                    let started = request_fetch(gh_ref, true, false, cx.weak_entity(), cx);
-                    assert!(started);
+                    // Use synchronous begin_fetch so no background tokio HTTP task wakes TestScheduler.
+                    let key = begin_fetch(&gh_ref, true, false, &cx.weak_entity(), cx);
+                    assert!(key.is_some());
+                    assert!(begin_fetch(&gh_ref, false, false, &cx.weak_entity(), cx).is_none());
                 });
                 ran = true;
             })

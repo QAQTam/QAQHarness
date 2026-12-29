@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""L3 real-window E2E runner using `gpui_kit::driver` (ADR-0096 Phase 3).
+"""L3 real-window E2E runner using `gpui_kit::driver` (ADR-0096 Phase 3-4).
 
 Runs `qaqh-gpui` built with `--features driver` (debug builds only) under an
-isolated temp config/data/state directory and verifies real window rendering,
+isolated temp config/data/state/home directory and verifies real window rendering,
 appearance switching, resize, and screenshot capture over `GPUI_KIT_DRIVER=stdin`.
+
+On platforms where `gpui 0.3.0`'s `render_to_image` is not implemented (Linux X11),
+captures the live X11 root framebuffer via ImageMagick `import` and records
+`screenshot_backend: "x11-import"` transparently in `driver-e2e.json`.
 """
 import argparse
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+UNIMPLEMENTED_SCREENSHOT = "render_to_image not implemented for this platform"
 
 
 def build_isolated_env(root: pathlib.Path) -> dict[str, str]:
@@ -42,65 +48,97 @@ def build_isolated_env(root: pathlib.Path) -> dict[str, str]:
     return env
 
 
+def send_cmd(proc: subprocess.Popen[str], cmd: str) -> dict:
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(cmd + "\n")
+    proc.stdin.flush()
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            raise AssertionError(f"driver EOF on {cmd!r}; stderr:\n{stderr}")
+        line = line.strip()
+        if not line:
+            continue
+        return json.loads(line)
+
+
+def capture_screenshot(proc: subprocess.Popen[str], path: pathlib.Path, env: dict[str, str]) -> str:
+    reply = send_cmd(proc, f"screenshot {path}")
+    if reply.get("ok"):
+        return "driver"
+    err = str(reply.get("error", ""))
+    if UNIMPLEMENTED_SCREENSHOT in err and shutil.which("import") and env.get("DISPLAY"):
+        subprocess.run(["import", "-window", "root", str(path)], env=env, check=True, timeout=30)
+        return "x11-import"
+    raise AssertionError(f"screenshot failed: {reply}")
+
+
+def validate_png(path: pathlib.Path) -> int:
+    raw = path.read_bytes()
+    if not raw.startswith(PNG_MAGIC) or len(raw) < 1024:
+        raise AssertionError(f"invalid screenshot output: {path} ({len(raw)} bytes)")
+    return len(raw)
+
+
 def run_driver(client: pathlib.Path, out_dir: pathlib.Path, timeout: int) -> dict:
     root = pathlib.Path(tempfile.mkdtemp(prefix="qaqh-driver-e2e-"))
     out_dir.mkdir(parents=True, exist_ok=True)
     shot_dark = (out_dir / "main-dark.png").resolve()
     shot_light = (out_dir / "main-light.png").resolve()
+    env = build_isolated_env(root)
 
-    commands = [
-        "windows",
-        "appearance dark",
-        "frame 2",
-        f"screenshot {shot_dark}",
-        "appearance light",
-        "frame 2",
-        f"screenshot {shot_light}",
-        "resize 1024 680",
-        "frame 2",
-        "quit",
-    ]
-    payload = "\n".join(commands) + "\n"
-
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [str(client.resolve())],
-        input=payload,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        capture_output=True,
-        env=build_isolated_env(root),
-        timeout=timeout,
+        env=env,
     )
     replies = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        reply = json.loads(line)
-        replies.append(reply)
+    backends = []
+    try:
+        r = send_cmd(proc, "windows")
+        assert r.get("ok") and r.get("windows"), f"windows failed: {r}"
+        win = r["windows"][0]
+        assert win.get("visible") is True, win
+        assert win.get("width") == 1240.0 and win.get("height") == 780.0, win
+        replies.append(r)
 
-    if proc.returncode != 0:
-        raise AssertionError(
-            f"qaqh-gpui exited {proc.returncode}\nstderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
-        )
-    if len(replies) != len(commands):
-        raise AssertionError(
-            f"expected {len(commands)} driver replies, got {len(replies)}: {replies}"
-        )
-    for cmd, reply in zip(commands, replies):
-        if not reply.get("ok"):
-            raise AssertionError(f"driver command failed: {cmd!r} -> {reply}")
+        for label, shot in (("dark", shot_dark), ("light", shot_light)):
+            for cmd in (f"appearance {label}", "frame 3"):
+                r = send_cmd(proc, cmd)
+                assert r.get("ok"), f"{cmd!r} failed: {r}"
+                replies.append(r)
+            backend = capture_screenshot(proc, shot, env)
+            backends.append(backend)
+            validate_png(shot)
 
-    for shot in (shot_dark, shot_light):
-        raw = shot.read_bytes()
-        if not raw.startswith(PNG_MAGIC) or len(raw) < 1024:
-            raise AssertionError(f"invalid screenshot output: {shot} ({len(raw)} bytes)")
+        for cmd in ("resize 1024 680", "frame 2", "quit"):
+            r = send_cmd(proc, cmd)
+            assert r.get("ok"), f"{cmd!r} failed: {r}"
+            replies.append(r)
 
+        rc = proc.wait(timeout=timeout)
+        stderr = proc.stderr.read() if proc.stderr else ""
+        if rc != 0:
+            raise AssertionError(f"qaqh-gpui exited {rc}\nstderr:\n{stderr}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+    screenshot_backend = backends[0] if len(set(backends)) == 1 else ",".join(backends)
     report = {
         "passed": True,
         "client": str(client.resolve()),
         "root": str(root),
-        "commands": len(commands),
-        "screenshots": [str(shot_dark), str(shot_light)],
+        "screenshot_backend": screenshot_backend,
+        "screenshots": [
+            {"path": str(shot_dark), "bytes": shot_dark.stat().st_size},
+            {"path": str(shot_light), "bytes": shot_light.stat().st_size},
+        ],
         "replies": replies,
     }
     report_path = out_dir / "driver-e2e.json"
@@ -119,7 +157,10 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
     report = run_driver(args.client, args.out_dir, args.timeout)
-    print(f"driver E2E passed: {report['commands']} commands, screenshots={report['screenshots']}")
+    print(
+        f"driver E2E passed: backend={report['screenshot_backend']}, "
+        f"screenshots={len(report['screenshots'])}"
+    )
     return 0
 
 
