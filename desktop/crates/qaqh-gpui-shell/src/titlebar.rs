@@ -11,6 +11,7 @@ use qaqh_gpui_kit::kit::soft;
 use qaqh_gpui_kit::primitives::titlebar_pill;
 use qaqh_gpui_kit::settings;
 use qaqh_gpui_kit::theme::{Palette, ThemeMode};
+use qaqh_gpui_session::github::GitHubStatusIndicator;
 
 use crate::daemon::{DaemonStore, PrimarySection};
 
@@ -145,7 +146,7 @@ pub(crate) fn render(
         && !daemon.new_session_open
         && daemon.current.is_some();
 
-    let (overview_active, github_active, overview_badge) = daemon
+    let (overview_active, github_active, overview_badge, github_status) = daemon
         .current
         .as_ref()
         .map(|current| {
@@ -161,9 +162,10 @@ pub(crate) fn render(
                 }
             });
             let (overview_active, github_active) = drawer_flags(store);
-            (overview_active, github_active, badge)
+            let github_status = store.github_status_indicator();
+            (overview_active, github_active, badge, github_status)
         })
-        .unwrap_or((false, false, None));
+        .unwrap_or((false, false, None, None));
     let overview_btn = in_session.then(|| {
         titlebar_pill(
             "tb-overview",
@@ -179,18 +181,43 @@ pub(crate) fn render(
         )
     });
     let github_btn = in_session.then(|| {
-        titlebar_pill(
-            "tb-github",
-            IconName::Github,
-            None,
-            None,
-            github_active,
-            "GitHub：当前分支的 PR 与检查",
-            t,
-            cx.listener(|daemon, _, _, cx| {
-                toggle_github(daemon, cx);
-            }),
-        )
+        let tip = match github_status {
+            Some(GitHubStatusIndicator::Running) => "GitHub · CI 运行中（点击查看实时流）",
+            Some(GitHubStatusIndicator::Failed) => "GitHub · CI 存在失败检查（点击查看日志）",
+            Some(GitHubStatusIndicator::Passed) => "GitHub · CI 已全部通过",
+            None => "GitHub：当前分支的 PR 与检查",
+        };
+        let dot_color = match github_status {
+            Some(GitHubStatusIndicator::Running) => Some(t.warn),
+            Some(GitHubStatusIndicator::Failed) => Some(t.bad),
+            Some(GitHubStatusIndicator::Passed) => Some(t.ok),
+            None => None,
+        };
+        div()
+            .relative()
+            .child(titlebar_pill(
+                "tb-github",
+                IconName::Github,
+                None,
+                None,
+                github_active,
+                tip,
+                t,
+                cx.listener(|daemon, _, _, cx| {
+                    toggle_github(daemon, cx);
+                }),
+            ))
+            .children(dot_color.map(|color| {
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(color)
+                    .border_1()
+                    .border_color(t.stage)
+            }))
     });
 
     let team_btn = (in_session && team_counts.is_some()).then(|| {

@@ -18,6 +18,7 @@ pub fn open(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
             .git_state
             .refresh_status(&store.session_id, &store.requests);
     }
+    store.on_github_drawer_opened(cx);
     if !overview_was {
         cx.emit(crate::store::SessionNavEvent::SidePanelOpenChanged { open: true });
     }

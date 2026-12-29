@@ -15,6 +15,43 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_WEB_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BLOB_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ETAG_ENTRIES: usize = 128;
+const MAX_JOB_HANDLE_ENTRIES: usize = 64;
+
+#[derive(Clone)]
+pub(crate) struct CachedJobHandle {
+    pub steps_endpoint: String,
+    pub channel_tokens: Vec<String>,
+}
+
+#[derive(Default)]
+struct BoundedJobHandleCache {
+    entries: HashMap<String, CachedJobHandle>,
+    order: VecDeque<String>,
+}
+
+impl BoundedJobHandleCache {
+    fn get(&self, key: &str) -> Option<CachedJobHandle> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: String, val: CachedJobHandle) {
+        if !self.entries.contains_key(&key) {
+            while self.order.len() >= MAX_JOB_HANDLE_ENTRIES {
+                if let Some(evict) = self.order.pop_front() {
+                    self.entries.remove(&evict);
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, val);
+    }
+
+    fn remove(&mut self, key: &str) {
+        if self.entries.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct GetOptions {
@@ -88,6 +125,7 @@ pub struct WebHttpClient {
     session: WebSession,
     base_url: String,
     cache: Arc<Mutex<BoundedEtagCache>>,
+    job_handles: Arc<Mutex<BoundedJobHandleCache>>,
 }
 
 impl WebHttpClient {
@@ -118,7 +156,29 @@ impl WebHttpClient {
             session,
             base_url: trimmed.to_owned(),
             cache: Arc::new(Mutex::new(BoundedEtagCache::default())),
+            job_handles: Arc::new(Mutex::new(BoundedJobHandleCache::default())),
         })
+    }
+
+    pub(crate) fn cached_job_handle(&self, key: &str) -> Option<CachedJobHandle> {
+        self.job_handles
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+    }
+
+    pub(crate) fn store_job_handle(&self, key: String, handle: CachedJobHandle) {
+        self.job_handles
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, handle);
+    }
+
+    pub(crate) fn evict_job_handle(&self, key: &str) {
+        self.job_handles
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
     }
 
     pub fn base_url(&self) -> &str {

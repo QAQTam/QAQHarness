@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 
 use qaqh_github_api::{DEFAULT_API_BASE_URL, GitHubApiClient};
@@ -46,16 +46,33 @@ pub struct ChecksReport {
     pub degradation: Option<DegradationNotice>,
 }
 
+#[derive(Default)]
+struct ClientPools {
+    api: Option<GitHubApiClient>,
+    live: Option<WebHttpClient>,
+}
+
 /// Shared façade consumed on demand by `core/` (OAuth/MCP/Agent) and `desktop/` (UI/Live CI).
 #[derive(Clone)]
 pub struct GitHubClient {
     store: Arc<dyn CredentialStore>,
     config: GitHubClientConfig,
+    pools: Arc<Mutex<ClientPools>>,
 }
 
 impl GitHubClient {
     pub fn new(store: Arc<dyn CredentialStore>, config: GitHubClientConfig) -> Self {
-        Self { store, config }
+        Self {
+            store,
+            config,
+            pools: Arc::new(Mutex::new(ClientPools::default())),
+        }
+    }
+
+    fn clear_pools(&self) {
+        let mut guard = self.pools.lock().unwrap_or_else(|p| p.into_inner());
+        guard.api = None;
+        guard.live = None;
     }
 
     pub fn auth_snapshot(&self) -> Result<AuthSnapshot, GitHubError> {
@@ -72,6 +89,7 @@ impl GitHubClient {
 
     pub fn save_web_session(&self, session: WebSession) -> Result<(), GitHubError> {
         self.store.save_web_session(session)?;
+        self.pools.lock().unwrap_or_else(|p| p.into_inner()).live = None;
         Ok(())
     }
 
@@ -84,11 +102,13 @@ impl GitHubClient {
     ) -> Result<AuthSnapshot, GitHubError> {
         let session = capture_github_web_session_via_cdp(cfg, cancel).await?;
         self.store.save_web_session(session)?;
+        self.pools.lock().unwrap_or_else(|p| p.into_inner()).live = None;
         self.auth_snapshot()
     }
 
     pub fn clear_all_credentials(&self) -> Result<(), GitHubError> {
         self.store.clear()?;
+        self.clear_pools();
         Ok(())
     }
 
@@ -120,15 +140,21 @@ impl GitHubClient {
             token = token.with_login(Some(viewer.login));
         }
         self.store.save_oauth(token)?;
+        self.pools.lock().unwrap_or_else(|p| p.into_inner()).api = None;
         self.auth_snapshot()
     }
 
     pub fn api_client(&self) -> Result<GitHubApiClient, GitHubError> {
         let token = self.oauth_token()?;
-        Ok(GitHubApiClient::with_base_url(
-            token,
-            self.config.api_base_url.clone(),
-        )?)
+        let mut guard = self.pools.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = &guard.api
+            && cached.token() == &token
+        {
+            return Ok(cached.clone());
+        }
+        let fresh = GitHubApiClient::with_base_url(token, self.config.api_base_url.clone())?;
+        guard.api = Some(fresh.clone());
+        Ok(fresh)
     }
 
     pub fn live_client(&self) -> Result<WebHttpClient, GitHubError> {
@@ -137,10 +163,15 @@ impl GitHubClient {
             .load()?
             .web
             .ok_or(GitHubError::WebSessionRequired)?;
-        Ok(WebHttpClient::with_base_url(
-            session,
-            self.config.web_base_url.clone(),
-        )?)
+        let mut guard = self.pools.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = &guard.live
+            && cached.session() == &session
+        {
+            return Ok(cached.clone());
+        }
+        let fresh = WebHttpClient::with_base_url(session, self.config.web_base_url.clone())?;
+        guard.live = Some(fresh.clone());
+        Ok(fresh)
     }
 
     /// Prefers `page_data/status_checks` (carries `isRequired`), degrades explicitly to official REST on drift/expiry.

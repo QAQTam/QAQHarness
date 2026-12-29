@@ -8,6 +8,7 @@ pub mod live_tail;
 pub mod page;
 pub mod parser;
 pub mod pulse;
+pub mod pulse_cache;
 mod pulse_map;
 pub mod runner;
 pub mod tracker;
@@ -16,6 +17,7 @@ pub mod types;
 pub use cache::{request_on_hover, snapshot};
 pub use card::render_github_pill;
 pub use parser::parse_url;
+pub use pulse_cache::{GitHubStatusIndicator, PulseMode};
 pub use runner::GhAuthStatus;
 pub use tracker::GitHubSessionState;
 pub use types::{

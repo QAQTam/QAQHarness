@@ -1,3 +1,5 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qaqh_github_auth::OAuthToken;
@@ -7,7 +9,7 @@ use qaqh_github_types::{
     validate_git_sha,
 };
 use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue, LOCATION};
+use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, HeaderMap, HeaderValue, IF_NONE_MATCH, LOCATION};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -21,6 +23,52 @@ const GET_RETRY_DELAY: Duration = Duration::from_millis(350);
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOG_REDIRECTS: usize = 4;
+const MAX_ETAG_ENTRIES: usize = 128;
+const MAX_ETAG_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone)]
+struct CachedJsonEntry {
+    etag: String,
+    bytes: Vec<u8>,
+    headers: HeaderMap,
+}
+
+#[derive(Default)]
+struct BoundedEtagCache {
+    entries: HashMap<String, CachedJsonEntry>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl BoundedEtagCache {
+    fn get(&self, key: &str) -> Option<CachedJsonEntry> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: String, entry: CachedJsonEntry) {
+        let entry_bytes = entry.bytes.len();
+        if entry_bytes > MAX_ETAG_TOTAL_BYTES {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
+            self.order.retain(|k| k != &key);
+        }
+        while self.order.len() >= MAX_ETAG_ENTRIES
+            || self.total_bytes.saturating_add(entry_bytes) > MAX_ETAG_TOTAL_BYTES
+        {
+            let Some(evicted_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&evicted_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, entry);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewerIdentity {
@@ -33,6 +81,7 @@ pub struct GitHubApiClient {
     http: reqwest::Client,
     token: OAuthToken,
     api_base_url: String,
+    etag_cache: Arc<Mutex<BoundedEtagCache>>,
 }
 
 impl GitHubApiClient {
@@ -64,7 +113,12 @@ impl GitHubApiClient {
             http,
             token,
             api_base_url: trimmed.to_owned(),
+            etag_cache: Arc::new(Mutex::new(BoundedEtagCache::default())),
         })
+    }
+
+    pub fn token(&self) -> &OAuthToken {
+        &self.token
     }
 
     fn auth_headers(&self) -> Result<HeaderMap, ApiError> {
@@ -91,8 +145,19 @@ impl GitHubApiClient {
         &self,
         path: &str,
     ) -> Result<(T, HeaderMap), ApiError> {
-        let headers_req = self.auth_headers()?;
+        let mut headers_req = self.auth_headers()?;
         let url = self.url(path);
+        let cached = self
+            .etag_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&url);
+        if let Some(entry) = &cached
+            && let Ok(val) = HeaderValue::from_str(&entry.etag)
+        {
+            headers_req.insert(IF_NONE_MATCH, val);
+        }
+
         let resp = match self
             .http
             .get(&url)
@@ -122,12 +187,37 @@ impl GitHubApiClient {
 
         let status = resp.status();
         let headers = resp.headers().clone();
+        if status == StatusCode::NOT_MODIFIED
+            && let Some(entry) = cached
+        {
+            let parsed = serde_json::from_slice(&entry.bytes)
+                .map_err(|e| ApiError::Decode(format!("GET {path} (304 cache): {e}")))?;
+            return Ok((parsed, entry.headers));
+        }
+
         let bytes = read_capped_bytes(resp, MAX_JSON_BYTES).await?;
         if !status.is_success() {
             return Err(classify_error(status, &headers, &bytes, path));
         }
         let parsed = serde_json::from_slice(&bytes)
             .map_err(|e| ApiError::Decode(format!("GET {path}: {e}")))?;
+        if let Some(etag) = headers
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned)
+        {
+            self.etag_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    url,
+                    CachedJsonEntry {
+                        etag,
+                        bytes,
+                        headers: headers.clone(),
+                    },
+                );
+        }
         Ok((parsed, headers))
     }
 
@@ -788,5 +878,52 @@ mod tests {
                 reset_unix: Some(1_800_000_000)
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn reuses_etag_304_without_redownloading_payload() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            for idx in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default())
+                    .to_ascii_lowercase();
+                let resp = if idx == 0 {
+                    let body = r#"{"workflow_runs":[{"id":888,"run_number":2,"name":"CI","display_title":"cached","status":"in_progress","conclusion":null,"head_branch":"main","head_sha":"79678f39","html_url":"https://github.com/QAQTam/QAQHarness/actions/runs/888","actor":{"login":"QAQTam"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nETag: W/\"runs-v1\"\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    assert!(
+                        req.contains("if-none-match: w/\"runs-v1\""),
+                        "expected If-None-Match header on second poll, got: {req}"
+                    );
+                    "HTTP/1.1 304 Not Modified\r\nETag: W/\"runs-v1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client =
+            GitHubApiClient::with_base_url(test_token(), format!("http://{addr}")).expect("cli");
+        let slug = RepoSlug::parse("QAQTam/QAQHarness").expect("slug");
+        let first = client
+            .list_workflow_runs(&slug, Some("79678f39"), 10)
+            .await
+            .expect("first");
+        let second = client
+            .list_workflow_runs(&slug, Some("79678f39"), 10)
+            .await
+            .expect("second via 304");
+        assert_eq!(first, second);
+        assert_eq!(second[0].id, 888);
     }
 }

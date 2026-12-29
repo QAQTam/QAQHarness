@@ -3,9 +3,20 @@
 
 use std::ops::Range;
 
-use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla, StyledText, UnderlineStyle, px, rgba};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, Hsla, ScrollHandle, SharedString,
+    StyledText, UnderlineStyle, div, px, rgba,
+};
+use qaqh_gpui_kit::kit::RADIUS_CONTROL;
 use qaqh_gpui_kit::settings::TerminalScheme;
 use qaqh_gpui_kit::theme::{Palette, terminal_palette};
+
+use super::card::spin_icon;
 
 pub(super) struct ParsedAnsiLog {
     pub plain: String,
@@ -108,6 +119,106 @@ pub(super) fn parse_ansi_log(raw: &str, t: &Palette) -> ParsedAnsiLog {
     }
 
     ParsedAnsiLog { plain, highlights }
+}
+
+/// 渲染 GitHub Actions 日志块（支持 ANSI SGR 着色、纯文本复制与可选 `ScrollHandle` 智能贴底）。
+pub(super) fn append_log_block(
+    pane: Div,
+    id: &'static str,
+    title: &str,
+    log: String,
+    spinning: bool,
+    wrap: bool,
+    scroll_handle: Option<&ScrollHandle>,
+    t: &Palette,
+) -> Div {
+    let parsed = parse_ansi_log(&log, t);
+    let copy = parsed.plain.clone();
+    let styled = parsed.into_styled_text();
+
+    let copy_btn = div()
+        .id(SharedString::from(format!("{id}-copy")))
+        .size(px(22.))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|style| style.bg(t.hover))
+        .tooltip(|window, cx| Tooltip::new("复制日志").build(window, cx))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+        })
+        .child(Icon::new(IconName::Copy).with_size(Size::XSmall).text_color(t.dim));
+
+    let header = div()
+        .h(px(24.))
+        .px_2()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1p5()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(spinning, |row| {
+                    row.child(spin_icon(SharedString::from(format!("{id}-spin")), t.ok, true))
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(t.dim)
+                        .child(SharedString::from(title.to_owned())),
+                ),
+        )
+        .child(copy_btn);
+
+    let body = if let Some(handle) = scroll_handle {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .vertical_scrollbar(handle)
+            .child(
+                div()
+                    .id(id)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(handle)
+                    .px_2()
+                    .pb_2()
+                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                    .text_xs()
+                    .text_color(t.text)
+                    .when(!wrap, |block| block.whitespace_nowrap())
+                    .child(styled),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .pb_2()
+            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+            .text_xs()
+            .text_color(t.text)
+            .when(!wrap, |block| block.whitespace_nowrap())
+            .overflow_y_scrollbar()
+            .child(styled)
+            .into_any_element()
+    };
+
+    pane.child(header).child(body)
 }
 
 fn parse_line_ansi(

@@ -8,7 +8,7 @@ use qaqh_github_types::{
 use serde::Deserialize;
 
 use crate::error::LiveError;
-use crate::http::{GetOptions, WebHttpClient};
+use crate::http::{CachedJobHandle, GetOptions, WebHttpClient};
 
 const MAX_LOG_REDIRECTS: usize = 4;
 
@@ -174,6 +174,12 @@ pub async fn resolve_job_handle(
         slug.owner(),
         slug.repo()
     );
+    if let Some(cached) = client.cached_job_handle(&path) {
+        return Ok(JobHandle {
+            steps_endpoint: cached.steps_endpoint,
+            channel_tokens: cached.channel_tokens,
+        });
+    }
     let page = client.get(&path, GetOptions::html_page()).await?;
     if page.status == 404 {
         return Err(LiveError::NotFound(path));
@@ -188,10 +194,26 @@ pub async fn resolve_job_handle(
         )
     })?;
     let channel_tokens = channel_tokens_from_html(&page.text);
+    client.store_job_handle(
+        path,
+        CachedJobHandle {
+            steps_endpoint: steps_endpoint.clone(),
+            channel_tokens: channel_tokens.clone(),
+        },
+    );
     Ok(JobHandle {
         steps_endpoint,
         channel_tokens,
     })
+}
+
+pub(crate) fn evict_job_handle(client: &WebHttpClient, slug: &RepoSlug, run_id: u64, job_id: u64) {
+    let path = format!(
+        "/{}/{}/actions/runs/{run_id}/job/{job_id}",
+        slug.owner(),
+        slug.repo()
+    );
+    client.evict_job_handle(&path);
 }
 
 pub async fn collect_run_channel_tokens(

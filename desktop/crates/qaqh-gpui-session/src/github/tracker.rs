@@ -55,8 +55,8 @@ impl SessionStore {
             let _ = weak.update(cx, |store, cx| {
                 store.github.auth_checking = false;
                 store.github.auth_status = Some(status);
+                store.ensure_pulse_fetch(cx);
                 if store.github.drawer_open {
-                    store.ensure_pulse_fetch(cx);
                     store.sync_github_live_tail(cx);
                 }
                 cx.notify();
@@ -193,6 +193,7 @@ impl SessionStore {
                         store.github.pulse.detail = None;
                         store.github.pulse.selected_job = None;
                         store.github.pulse.job_log = None;
+                        store.github.pulse.cache.clear();
                         store.github.action_notice = None;
                     }
                     Err(err) => {
@@ -247,6 +248,7 @@ impl SessionStore {
                         } else {
                             "已发送取消运行请求".into()
                         });
+                        store.github.pulse.trigger_burst();
                         store.refresh_github_pulse(cx);
                     }
                     Err(err) => {

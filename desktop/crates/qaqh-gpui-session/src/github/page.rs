@@ -14,7 +14,7 @@ use qaqh_gpui_kit::theme::Palette;
 
 use crate::store::SessionStore;
 
-use super::ansi_log::parse_ansi_log;
+use super::ansi_log::append_log_block;
 use super::card::{action_visual, spin_icon, status_icon};
 use super::live_tail::LiveTailState;
 use super::parser::format_duration;
@@ -616,6 +616,7 @@ fn detail_pane(
             body,
             live_matches_job && live_tail.active,
             wrap,
+            Some(&live_tail.log_scroll),
             t,
         );
     }
@@ -634,7 +635,16 @@ fn detail_pane(
                 } else {
                     format!("Job 日志 · {}", job.name)
                 };
-                return append_log_block(pane, "gh-pulse-log", &title, text.clone(), false, wrap, t);
+                return append_log_block(
+                    pane,
+                    "gh-pulse-log",
+                    &title,
+                    text.clone(),
+                    false,
+                    wrap,
+                    None,
+                    t,
+                );
             }
         }
         pane = pane.child(message("点击左侧或上方 Job 可查看日志", t));
@@ -903,73 +913,6 @@ fn steps_panel(
     }
 
     box_div
-}
-
-fn append_log_block(
-    pane: Div,
-    id: &'static str,
-    title: &str,
-    log: String,
-    spinning: bool,
-    wrap: bool,
-    t: &Palette,
-) -> Div {
-    let parsed = parse_ansi_log(&log, t);
-    let copy = parsed.plain.clone();
-    let styled = parsed.into_styled_text();
-    pane.child(
-        div()
-            .h(px(24.))
-            .px_2()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_1p5()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .when(spinning, |row| {
-                        row.child(spin_icon(SharedString::from(format!("{id}-spin")), t.ok, true))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(t.dim)
-                            .child(SharedString::from(title.to_owned())),
-                    ),
-            )
-            .child(icon_button(
-                SharedString::from(format!("{id}-copy")),
-                IconName::Copy,
-                "复制日志",
-                t.dim,
-                t,
-                move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                },
-            )),
-    )
-    .child(
-        div()
-            .id(id)
-            .flex_1()
-            .min_h_0()
-            .px_2()
-            .pb_2()
-            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-            .text_xs()
-            .text_color(t.text)
-            .when(!wrap, |block| block.whitespace_nowrap())
-            .overflow_y_scrollbar()
-            .child(styled),
-    )
 }
 
 fn job_row(
