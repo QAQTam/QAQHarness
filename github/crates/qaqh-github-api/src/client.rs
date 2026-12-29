@@ -141,7 +141,7 @@ impl GitHubApiClient {
         format!("{}{}", self.api_base_url, path)
     }
 
-    async fn get_json<T: for<'de> Deserialize<'de>>(
+    pub(crate) async fn get_json<T: for<'de> Deserialize<'de>>(
         &self,
         path: &str,
     ) -> Result<(T, HeaderMap), ApiError> {
@@ -219,6 +219,33 @@ impl GitHubApiClient {
                 );
         }
         Ok((parsed, headers))
+    }
+
+    pub(crate) async fn send_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Value,
+    ) -> Result<T, ApiError> {
+        let method_label = method.as_str().to_owned();
+        let resp = self
+            .http
+            .request(method, self.url(path))
+            .headers(self.auth_headers()?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                ApiError::Http(format!("{method_label} {path}: {}", format_reqwest_error(&e)))
+            })?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = read_capped_bytes(resp, MAX_JSON_BYTES).await?;
+        if !status.is_success() {
+            return Err(classify_error(status, &headers, &bytes, path));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| ApiError::Decode(format!("{method_label} {path}: {e}")))
     }
 
     async fn post_empty(&self, path: &str, body: Option<Value>) -> Result<(), ApiError> {
@@ -663,22 +690,9 @@ impl GitHubApiClient {
             slug.owner(),
             slug.repo()
         );
-        let resp = self
-            .http
-            .post(self.url(&path))
-            .headers(self.auth_headers()?)
-            .json(&json!({ "body": body }))
-            .send()
-            .await
-            .map_err(|e| ApiError::Http(format!("POST {path}: {}", format_reqwest_error(&e))))?;
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let bytes = read_capped_bytes(resp, MAX_JSON_BYTES).await?;
-        if !status.is_success() {
-            return Err(classify_error(status, &headers, &bytes, &path));
-        }
-        let wire: CommentWire = serde_json::from_slice(&bytes)
-            .map_err(|e| ApiError::Decode(format!("POST {path}: {e}")))?;
+        let wire: CommentWire = self
+            .send_json(reqwest::Method::POST, &path, json!({ "body": body }))
+            .await?;
         Ok(wire.html_url)
     }
 }

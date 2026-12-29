@@ -3,6 +3,7 @@
 pub mod domain;
 pub mod slug;
 pub mod url_ref;
+pub mod workbench;
 
 pub use domain::{
     AuthCapabilities, AuthSnapshot, BackscrollLine, CheckSummary, DecodedChannelToken,
@@ -12,3 +13,8 @@ pub use domain::{
 };
 pub use slug::{RepoSlug, SlugError, validate_git_branch, validate_git_sha};
 pub use url_ref::{GitHubKind, GitHubRef, GitHubTarget, parse_github_url};
+pub use workbench::{
+    IssueComment, IssueDetail, IssueFilter, IssueLabel, IssueState, IssueSummary, PullDetail,
+    PullFile, PullFilter, PullListItem, PullReview, ReleaseAsset, ReleaseDetail, ReviewState,
+    parse_review_state,
+};
