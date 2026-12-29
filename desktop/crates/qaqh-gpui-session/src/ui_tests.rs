@@ -15,7 +15,6 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Render, Role, SharedString, TestAppContext, Window,
     WindowHandle, div, prelude::*, px, size,
 };
-use qaqh_gpui_kit::theme::ActiveTheme as _;
 use qaqh_gpui_wire::delivery::DeliveryState;
 use qaqh_protocol::a2ui::{
     A2uiAction, A2uiButtonVariant, A2uiComponent, A2uiComponentKind, A2uiSurfaceOp, A2uiTabItem,
@@ -28,7 +27,6 @@ use qaqh_protocol::{
 
 use crate::a2ui::{A2uiEvent, A2uiEventHandler, SurfaceEntityCache, render_surface};
 use crate::blob_cache::SharedBlobCache;
-use crate::composer;
 use crate::persist::Draft;
 use crate::store::{SessionStore, StreamState};
 use crate::terminal_view::TerminalView;
@@ -62,16 +60,16 @@ struct ComposerHarness {
 
 impl Render for ComposerHarness {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *cx.colors();
-        let rendered = self
-            .store
-            .update(cx, |store, cx| composer::render(store, cx, &t));
+        let composer = self.store.update(cx, |store, cx| {
+            store.sync_composer_props(cx);
+            store.composer.clone()
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .justify_end()
-            .child(rendered)
+            .child(composer)
     }
 }
 
@@ -114,16 +112,16 @@ fn composer_click_send_button_clears_input_and_emits_optimistic_bubble(cx: &mut 
             assert!(send.bounds().size.width > px(0.));
 
             store.update(cx, |store, cx| {
-                store.composer.update(cx, |field, cx| {
-                    field.focus(window, cx);
+                store.composer.update(cx, |composer, cx| {
+                    composer.focus(window, cx);
                 });
             });
             window.render_frame(cx);
             window.input("中文测试消息", cx);
-            assert_eq!(store.read(cx).composer.read(cx).value(), "中文测试消息");
+            assert_eq!(store.read(cx).composer_text(cx), "中文测试消息");
 
             window.click("composer-send", cx);
-            assert_eq!(store.read(cx).composer.read(cx).value(), "");
+            assert_eq!(store.read(cx).composer_text(cx), "");
             assert_eq!(
                 store.read(cx).outbox.as_ref().map(|o| o.state),
                 Some(DeliveryState::Sending)
@@ -173,9 +171,7 @@ fn session_optimistic_bubble_resolves_after_authoritative_frame_and_render(
         let store = cx.update(|cx| harness.read(cx).store.clone());
         cx.update_window(window.into(), |_, window, cx| {
             store.update(cx, |store, cx| {
-                store
-                    .composer
-                    .update(cx, |c, cx| c.set_value("确认回执", window, cx));
+                store.set_composer_text("确认回执", window, cx);
                 assert_eq!(store.composer_send(window, cx), None);
                 if let Some(outbox) = &mut store.outbox {
                     outbox.state = DeliveryState::Accepted;

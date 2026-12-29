@@ -43,13 +43,16 @@ impl SharedBlobCache {
     }
 
     pub fn put(&self, hash: ContentHash, bytes: Vec<u8>) {
+        self.put_arc(hash, Arc::from(bytes.into_boxed_slice()));
+    }
+
+    pub fn put_arc(&self, hash: ContentHash, bytes: Arc<[u8]>) {
         let mut inner = self.inner();
         inner.pending.remove(&hash);
         if inner.cache.get(&hash).is_some() {
             return;
         }
         let len = bytes.len();
-        let bytes: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
         inner.cache.insert(hash, bytes, len);
     }
 

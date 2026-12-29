@@ -6,24 +6,22 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::input::Textarea;
 use gpui_kit::component::popover::{Popover, PopoverState};
-use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use qaqh_gpui_kit::kit::{
-    BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, RADIUS_POPOVER, button,
-    card, pill, shadow_composer, shadow_popover, soft,
+    BtnKind, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, button, card, pill,
+    shadow_popover, soft,
 };
 use qaqh_gpui_kit::motion::{effective_motion, live_dot, shimmer_label, stagger_enter};
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_gpui_session::store::{SettingsEditor, model_default_effort, model_effort_levels};
+use qaqh_gpui_session::store::SettingsEditor;
 use qaqh_gpui_wire::bridge::{BridgeRequest, ConnectionState};
-use qaqh_protocol::{ModelSelection, ToolMode};
 use qaqh_protocol::{TaskState, TeamAgentStatus};
 
 use crate::daemon::{DaemonStore, clean_session_title};
@@ -37,23 +35,6 @@ pub enum ToolsTab {
     Mcp,
     Hooks,
     Catalog,
-}
-
-fn token_badge(tokens: u32) -> String {
-    if tokens >= 1_000_000 {
-        format!("{}M", tokens / 1_000_000)
-    } else {
-        format!("{}k", tokens / 1_000)
-    }
-}
-
-fn tools_mode_label(mode: Option<ToolMode>) -> &'static str {
-    match mode {
-        Some(ToolMode::Core) => "精简",
-        Some(ToolMode::Custom) => "自定义",
-        Some(ToolMode::Ptc) => "PTC 模式",
-        Some(ToolMode::Standard) | None => "标准模式",
-    }
 }
 
 pub(crate) fn popover_trigger(
@@ -373,9 +354,9 @@ pub(crate) fn startup_page(
             .cursor_pointer()
             .hover(|s| s.bg(t.hover))
             .on_click(cx.listener(move |daemon, _, window, cx| {
-                daemon.startup_input.update(cx, |field, cx| {
-                    field.set_value(prompt, window, cx);
-                    field.focus(window, cx);
+                daemon.startup_composer.update(cx, |composer, cx| {
+                    composer.set_text(prompt, window, cx);
+                    composer.focus(window, cx);
                 });
                 cx.notify();
             }))
@@ -400,639 +381,69 @@ pub(crate) fn startup_page(
         ));
     }
 
-    let composer_island = startup_composer_island(daemon, cx, t);
+    crate::startup_composer::sync_props(daemon, cx);
+    let lightbox = daemon.startup_lightbox.as_ref().map(|(image, display_name)| {
+        let bytes = daemon.blobs.get(&image.hash);
+        let weak = cx.weak_entity();
+        qaqh_gpui_session::attachments::render_lightbox(
+            image,
+            bytes,
+            display_name.as_deref(),
+            move |_, cx| {
+                let _ = weak.update(cx, |daemon, cx| {
+                    if daemon.startup_lightbox.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            },
+            t,
+        )
+    });
 
     div()
-        .id("startup-scroll")
+        .id("startup-stage")
+        .relative()
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .overflow_y_scroll()
-        .px_6()
-        .py_8()
         .flex()
         .flex_col()
-        .items_center()
-        .justify_center()
+        .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
+            |daemon, paths: &gpui_kit::ExternalPaths, window, cx| {
+                crate::startup_composer::sync_props(daemon, cx);
+                daemon.startup_composer.update(cx, |composer, cx| {
+                    composer.handle_external_paths(&paths.0, window, cx);
+                });
+            },
+        ))
         .child(
             div()
-                .w_full()
-                .max_w(px(720.))
-                .flex()
-                .flex_col()
-                .gap_5()
-                .children(conn_banner)
-                .child(hero)
-                .child(div().flex().flex_col().gap_0p5().children(suggestion_rows))
-                .child(composer_island),
-        )
-        .into_any_element()
-}
-
-fn daemon_selected_acp(backend: &qaqh_protocol::MemberBackend) -> bool {
-    matches!(backend, qaqh_protocol::MemberBackend::Acp { .. })
-}
-
-fn hosted_hint_element(daemon: &DaemonStore, t: &Palette) -> AnyElement {
-    let agent_id = match &daemon.selected_backend {
-        qaqh_protocol::MemberBackend::Acp { agent_id } => agent_id.as_str(),
-        qaqh_protocol::MemberBackend::NativeSession => "",
-    };
-    crate::backend_picker::hosted_hint(agent_id, &daemon.acp_agents, t)
-}
-
-fn startup_composer_island(
-    daemon: &DaemonStore,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> Div {
-    let weak = cx.entity().downgrade();
-    let t_copy = *t;
-
-    // 1) 工作区选择器 Popover
-    let active_ws_idx = daemon.new_workspace;
-    let ws_label = daemon
-        .workspaces
-        .get(active_ws_idx)
-        .map(|w| w.title.clone())
-        .unwrap_or_else(|| "默认工作区".to_owned());
-    let ws_short: String = ws_label.chars().take(28).collect();
-    let ws_entries: Vec<(usize, String, String)> = daemon
-        .workspaces
-        .iter()
-        .enumerate()
-        .map(|(idx, w)| (idx, w.title.clone(), w.path.clone()))
-        .collect();
-    let ws_weak = weak.clone();
-    let ws_popover = Popover::new("startup-ws-popover")
-        .anchor(Anchor::BottomLeft)
-        .appearance(false)
-        .trigger(popover_trigger(
-            cx,
-            "startup-ws-btn",
-            IconName::Folder,
-            ws_short,
-            "选择新会话归属的工作区目录",
-            t,
-        ))
-        .content(move |_state, _window, cx| {
-            let popover: WeakEntity<PopoverState> = cx.entity().downgrade();
-            let mut card_box = popover_card(&t_copy, 290.);
-            card_box = card_box.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t_copy.faint)
-                    .child("工作区目录"),
-            );
-            let mut scroll = div()
-                .id("startup-ws-list")
-                .max_h(px(260.))
+                .id("startup-scroll")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
                 .overflow_y_scroll()
+                .px_6()
+                .py_8()
                 .flex()
                 .flex_col()
-                .gap_0p5();
-            for (idx, title, path) in &ws_entries {
-                let idx = *idx;
-                let selected = active_ws_idx == idx;
-                let w = ws_weak.clone();
-                let pop = popover.clone();
-                scroll = scroll.child(popover_option_row(
-                    SharedString::from(format!("startup-ws-opt-{idx}")),
-                    SharedString::from(title.clone()),
-                    Some(SharedString::from(path.clone())),
-                    selected,
-                    &t_copy,
-                    move |window, cx| {
-                        let _ = w.update(cx, |daemon, cx| {
-                            daemon.new_workspace = idx;
-                            cx.notify();
-                        });
-                        let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
-                    },
-                ));
-            }
-            let default_selected = active_ws_idx >= ws_entries.len();
-            let w_default = ws_weak.clone();
-            let pop_default = popover.clone();
-            scroll = scroll.child(popover_option_row(
-                "startup-ws-opt-default".into(),
-                "默认工作区".into(),
-                Some("使用 daemon 默认工作目录".into()),
-                default_selected,
-                &t_copy,
-                move |window, cx| {
-                    let _ = w_default.update(cx, |daemon, cx| {
-                        daemon.new_workspace = usize::MAX;
-                        cx.notify();
-                    });
-                    let _ = pop_default.update(cx, |state, cx| state.dismiss(window, cx));
-                },
-            ));
-            let w_manage = ws_weak.clone();
-            let pop_manage = popover.clone();
-            card_box
-                .child(scroll)
-                .child(div().my_1().h(px(1.)).bg(t_copy.border_subtle))
-                .child(popover_option_row(
-                    "startup-ws-manage".into(),
-                    "管理工作区…".into(),
-                    None,
-                    false,
-                    &t_copy,
-                    move |window, cx| {
-                        let _ = pop_manage.update(cx, |state, cx| state.dismiss(window, cx));
-                        let _ = w_manage.update(cx, |daemon, cx| {
-                            daemon.open_settings(SettingsEditor::Workspaces, window, cx);
-                        });
-                    },
-                ))
-        })
-        .into_any_element();
-
-    // 2) 模型选择器 Popover
-    let current_model = daemon.new_model.clone();
-    let model_label = match (&daemon.providers, &current_model) {
-        (Some(catalog), Some(sel)) => catalog
-            .providers
-            .get(&sel.provider_id)
-            .and_then(|p| p.models.get(&sel.model_id))
-            .and_then(|m| m.display_name.as_deref())
-            .filter(|name| !name.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| sel.model_id.clone()),
-        (_, Some(sel)) => sel.model_id.clone(),
-        (_, None) => "默认模型".to_owned(),
-    };
-    let model_short: String = model_label.chars().take(24).collect();
-    #[derive(Clone)]
-    struct ModelGroup {
-        provider_name: String,
-        unauthenticated: bool,
-        items: Vec<(ModelSelection, String, String)>,
-    }
-    let model_groups: Vec<ModelGroup> = daemon
-        .providers
-        .as_ref()
-        .map(|catalog| {
-            catalog
-                .providers
-                .iter()
-                .filter_map(|(pid, provider)| {
-                    let mut items = Vec::new();
-                    for (mid, model) in &provider.models {
-                        let selection = ModelSelection {
-                            provider_id: pid.clone(),
-                            model_id: mid.clone(),
-                            options: Default::default(),
-                        };
-                        if qaqh_config_schema::profile::resolve_model_selection(
-                            catalog,
-                            &qaqh_gpui_session::store::profile_selection(&selection),
-                        )
-                        .is_ok()
-                        {
-                            let display = model
-                                .display_name
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(mid)
-                                .to_owned();
-                            let ctx = format!("{} ctx", token_badge(model.context_window));
-                            items.push((selection, display, ctx));
-                        }
-                    }
-                    let unauthenticated =
-                        match qaqh_gpui_wire::profile_vocab::credential_kind(provider) {
-                            qaqh_protocol::CredentialSource::ApiKey => false,
-                            qaqh_protocol::CredentialSource::ChatgptPlan => !daemon.siwc_ready(),
-                            qaqh_protocol::CredentialSource::DeepseekAccount => {
-                                !daemon.dsaccount_signed_in()
-                            }
-                        };
-                    (!items.is_empty()).then(|| ModelGroup {
-                        provider_name: if provider.name.is_empty() {
-                            pid.clone()
-                        } else {
-                            provider.name.clone()
-                        },
-                        unauthenticated,
-                        items,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let m_weak = weak.clone();
-    let m_current = current_model.clone();
-    let model_popover = Popover::new("startup-model-popover")
-        .anchor(Anchor::BottomLeft)
-        .appearance(false)
-        .trigger(popover_trigger(
-            cx,
-            "startup-model-btn",
-            IconName::Cpu,
-            model_short,
-            "选择新会话初始模型",
-            t,
-        ))
-        .content(move |_state, _window, cx| {
-            let popover: WeakEntity<PopoverState> = cx.entity().downgrade();
-            let mut card_box = popover_card(&t_copy, 280.);
-            let mut list = div()
-                .id("startup-model-list")
-                .max_h(px(280.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_1();
-            let w_inherit = m_weak.clone();
-            let pop_inherit = popover.clone();
-            list = list.child(popover_option_row(
-                "startup-model-inherit".into(),
-                "跟随全局默认".into(),
-                Some("继承 daemon 默认配置".into()),
-                m_current.is_none(),
-                &t_copy,
-                move |window, cx| {
-                    let _ = w_inherit.update(cx, |daemon, cx| {
-                        daemon.new_model = None;
-                        cx.notify();
-                    });
-                    let _ = pop_inherit.update(cx, |state, cx| state.dismiss(window, cx));
-                },
-            ));
-            for group in &model_groups {
-                list = list
-                    .child(
-                        div()
-                            .px_2()
-                            .pt_1()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t_copy.faint)
-                                    .child(group.provider_name.clone()),
-                            )
-                            .children(group.unauthenticated.then(|| {
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(t_copy.warn)
-                                    .child("未登录")
-                            })),
-                    )
-                    .children(group.items.iter().map(|(selection, display, ctx)| {
-                        let unauthenticated = group.unauthenticated;
-                        let is_selected = m_current.as_ref().is_some_and(|cur| {
-                            cur.provider_id == selection.provider_id
-                                && cur.model_id == selection.model_id
-                        });
-                        let subtitle = if unauthenticated {
-                            "需先登录对应账号".to_owned()
-                        } else {
-                            ctx.clone()
-                        };
-                        let sel = selection.clone();
-                        let w = m_weak.clone();
-                        let pop = popover.clone();
-                        popover_option_row(
-                            SharedString::from(format!(
-                                "startup-model-{}-{}",
-                                sel.provider_id, sel.model_id
-                            )),
-                            SharedString::from(display.clone()),
-                            Some(SharedString::from(subtitle)),
-                            is_selected,
-                            &t_copy,
-                            move |window, cx| {
-                                let sel = sel.clone();
-                                let _ = w.update(cx, |daemon, cx| {
-                                    if unauthenticated {
-                                        daemon.navigate(
-                                            crate::daemon::PrimarySection::Access,
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        daemon.new_model = Some(sel);
-                                        cx.notify();
-                                    }
-                                });
-                                let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
-                            },
-                        )
-                    }));
-            }
-            let w_cfg = m_weak.clone();
-            let pop_cfg = popover.clone();
-            card_box = card_box
-                .child(list)
-                .child(div().my_1().h(px(1.)).bg(t_copy.border_subtle))
-                .child(popover_option_row(
-                    "startup-model-manage".into(),
-                    "配置服务商与模型…".into(),
-                    None,
-                    false,
-                    &t_copy,
-                    move |window, cx| {
-                        let _ = pop_cfg.update(cx, |state, cx| state.dismiss(window, cx));
-                        let _ = w_cfg.update(cx, |daemon, cx| {
-                            daemon.open_settings(SettingsEditor::Catalog, window, cx);
-                        });
-                    },
-                ));
-            card_box
-        })
-        .into_any_element();
-
-    // 3) 推理强度 Popover(仅当前所选模型或继承的全局默认模型支持推理档位时显示)
-    let effective_model: Option<ModelSelection> = daemon.new_model.clone().or_else(|| {
-        daemon
-            .providers
-            .as_deref()
-            .and_then(|catalog| catalog.default_model_selection.as_ref())
-            .map(qaqh_gpui_session::store::selection_from_profile)
-    });
-    let levels = daemon
-        .providers
-        .as_deref()
-        .zip(effective_model.as_ref())
-        .map(|(catalog, model)| model_effort_levels(catalog, model))
-        .unwrap_or_default();
-    let default_effort = daemon
-        .providers
-        .as_deref()
-        .zip(effective_model.as_ref())
-        .and_then(|(catalog, model)| model_default_effort(catalog, model));
-    let effort_popover = (!levels.is_empty()).then(|| {
-        let current_effort = effective_model
-            .as_ref()
-            .and_then(|m| m.options.reasoning_effort.clone());
-        let effort_label = match (&current_effort, &default_effort) {
-            (Some(effort), _) => effort.clone(),
-            (None, Some(def)) => format!("默认 · {def}"),
-            (None, None) => "默认".to_owned(),
-        };
-        let e_weak = weak.clone();
-        let base_model = effective_model.clone();
-        Popover::new("startup-effort-popover")
-            .anchor(Anchor::BottomLeft)
-            .appearance(false)
-            .trigger(popover_trigger(
-                cx,
-                "startup-effort-btn",
-                IconName::SlidersHorizontal,
-                effort_label,
-                "选择推理思考深度",
-                t,
-            ))
-            .content(move |_state, _window, cx| {
-                let popover: WeakEntity<PopoverState> = cx.entity().downgrade();
-                let mut card_box = popover_card(&t_copy, 180.);
-                card_box = card_box.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t_copy.faint)
-                        .child("推理强度"),
-                );
-                let default_sub = default_effort
-                    .as_deref()
-                    .map(|def| format!("模型默认 ({def})"));
-                let mut opts: Vec<(Option<String>, String, Option<String>)> =
-                    vec![(None, "默认".to_owned(), default_sub)];
-                for lvl in &levels {
-                    opts.push((Some(lvl.clone()), lvl.clone(), None));
-                }
-                for (val, text, subtitle) in opts {
-                    let selected = current_effort == val;
-                    let w = e_weak.clone();
-                    let pop = popover.clone();
-                    let fallback = base_model.clone();
-                    card_box = card_box.child(popover_option_row(
-                        SharedString::from(format!("startup-effort-{text}")),
-                        SharedString::from(text),
-                        subtitle.map(SharedString::from),
-                        selected,
-                        &t_copy,
-                        move |window, cx| {
-                            let val = val.clone();
-                            let fallback = fallback.clone();
-                            let _ = w.update(cx, |daemon, cx| {
-                                if let Some(model) = &mut daemon.new_model {
-                                    model.options.reasoning_effort = val;
-                                    cx.notify();
-                                } else if let Some(mut model) = fallback {
-                                    model.options.reasoning_effort = val;
-                                    daemon.new_model = Some(model);
-                                    cx.notify();
-                                }
-                            });
-                            let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
-                        },
-                    ));
-                }
-                card_box
-            })
-            .into_any_element()
-    });
-
-    // 4) 工具档位 Popover
-    let cur_mode = daemon.startup_tool_mode;
-    let mode_weak = weak;
-    let tools_popover = Popover::new("startup-tools-popover")
-        .anchor(Anchor::BottomLeft)
-        .appearance(false)
-        .trigger(popover_trigger(
-            cx,
-            "startup-tools-btn",
-            IconName::Wrench,
-            tools_mode_label(cur_mode),
-            "选择新会话工具预设",
-            t,
-        ))
-        .content(move |_state, _window, cx| {
-            let popover: WeakEntity<PopoverState> = cx.entity().downgrade();
-            let presets: [(Option<ToolMode>, &'static str, &'static str); 2] = [
-                (None, "标准模式", "常规逐项调用工程工具"),
-                (Some(ToolMode::Ptc), "PTC 模式", "沙箱代码编排批量工具调用"),
-            ];
-            let mut card_box = popover_card(&t_copy, 224.);
-            card_box = card_box.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t_copy.faint)
-                    .child("工具模式"),
-            );
-            for (val, label, desc) in presets {
-                let selected = cur_mode == val;
-                let w = mode_weak.clone();
-                let pop = popover.clone();
-                card_box = card_box.child(popover_option_row(
-                    SharedString::from(format!("startup-mode-{label}")),
-                    label.into(),
-                    Some(desc.into()),
-                    selected,
-                    &t_copy,
-                    move |window, cx| {
-                        let _ = w.update(cx, |daemon, cx| {
-                            daemon.startup_tool_mode = val;
-                            cx.notify();
-                        });
-                        let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
-                    },
-                ));
-            }
-            card_box
-        })
-        .into_any_element();
-
-    let empty_input = daemon.startup_input.read(cx).value().trim().is_empty();
-    let send_disabled = empty_input || daemon.creating_session;
-    let send_btn = Button::new("startup-send")
-        .with_size(Size::Medium)
-        .rounded(ButtonRounded::Size(px(999.)))
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(t.accent)
-                .foreground(t.on_accent)
-                .hover(t.accent_hover)
-                .active(t.accent_hover),
-        )
-        .icon(
-            Icon::new(if daemon.creating_session {
-                IconName::LoaderCircle
-            } else {
-                IconName::ArrowUp
-            })
-            .text_color(t.on_accent),
-        )
-        .tooltip("发送首条消息并创建对话")
-        .when(send_disabled, |b| b.disabled(true))
-        .on_click(cx.listener(|daemon, _, _, cx| {
-            daemon.submit_startup(cx);
-        }));
-
-    let backend_picker = crate::backend_picker::render(daemon, cx.entity().downgrade(), cx, t);
-    div()
-        .w_full()
-        .rounded(px(RADIUS_COMPOSER))
-        .bg(t.card)
-        .border_1()
-        .border_color(t.border)
-        .shadow(shadow_composer(t, daemon.creating_session))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        // 第一层:顶部上下文条(工作区选择 + 建空会话)
-        .child(
-            div()
-                .px_3()
-                .py_1p5()
-                .bg(t.surface_subtle)
-                .border_b_1()
-                .border_color(t.border_subtle)
-                .flex()
                 .items_center()
-                .justify_between()
-                .gap_2()
-                .child(ws_popover)
+                .justify_center()
                 .child(
                     div()
-                        .id("startup-blank-session")
-                        .px_2()
-                        .py_1()
-                        .rounded(px(RADIUS_CHIP))
+                        .w_full()
+                        .max_w(px(720.))
                         .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(t.dim)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover).text_color(t.text))
-                        .on_click(cx.listener(|daemon, _, _, cx| {
-                            daemon.create_session();
-                            cx.notify();
-                        }))
-                        .child(Icon::new(IconName::Plus).with_size(Size::XSmall))
-                        .child(if daemon.creating_session {
-                            "创建中…"
-                        } else {
-                            "仅建空会话"
-                        }),
+                        .flex_col()
+                        .gap_5()
+                        .children(conn_banner)
+                        .child(hero)
+                        .child(div().flex().flex_col().gap_0p5().children(suggestion_rows))
+                        .child(daemon.startup_composer.clone()),
                 ),
         )
-        // 第二层:无框文本域 + 底部控制栏
-        .child(
-            div()
-                .px_3()
-                .pt_2p5()
-                .pb_1()
-                .child(Textarea::new(&daemon.startup_input).appearance(false)),
-        )
-        .child(
-            div()
-                .px_2p5()
-                .pb_2p5()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .children(
-                            daemon_selected_acp(&daemon.selected_backend)
-                                .then(|| hosted_hint_element(daemon, t)),
-                        )
-                        .child(backend_picker)
-                        .children(
-                            if matches!(
-                                daemon.selected_backend,
-                                qaqh_protocol::MemberBackend::Acp { .. }
-                            ) {
-                                None
-                            } else {
-                                Some(model_popover)
-                            },
-                        )
-                        .children(
-                            if matches!(
-                                daemon.selected_backend,
-                                qaqh_protocol::MemberBackend::Acp { .. }
-                            ) {
-                                None
-                            } else {
-                                effort_popover
-                            },
-                        )
-                        .children(
-                            if matches!(
-                                daemon.selected_backend,
-                                qaqh_protocol::MemberBackend::Acp { .. }
-                            ) {
-                                None
-                            } else {
-                                Some(tools_popover)
-                            },
-                        ),
-                )
-                .child(send_btn),
-        )
+        .children(lightbox)
+        .into_any_element()
 }
 
 // ============================================================================

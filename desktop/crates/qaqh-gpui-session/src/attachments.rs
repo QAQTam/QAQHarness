@@ -6,12 +6,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::{
-    AnyElement, App, ClipboardEntry, ClipboardItem, Context, ExternalPaths, ImageFormat,
-    KeyDownEvent, MouseButton, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, ImageFormat, KeyDownEvent, MouseButton, SharedString,
+    Window, div, prelude::*, px,
 };
 use qaqh_gpui_kit::kit::RADIUS_CONTROL;
 use qaqh_gpui_kit::theme::Palette;
@@ -55,6 +56,10 @@ impl AttachmentState {
         self.draft_names.get(hash).map(String::as_str)
     }
 
+    pub fn draft_names(&self) -> &HashMap<ContentHash, String> {
+        &self.draft_names
+    }
+
     pub fn open_lightbox(&mut self, image: ImageRefView) {
         self.lightbox = Some(image);
     }
@@ -75,7 +80,7 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
         })
 }
 
-fn image_ext(format: ImageFormat) -> &'static str {
+pub(crate) fn image_ext(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg => "jpeg",
@@ -133,16 +138,6 @@ pub(crate) fn append_paths_with_spacing(existing: &str, tokens: &[String]) -> St
     format!("{existing}{sep}{joined} ")
 }
 
-fn workspace_root(store: &SessionStore) -> Option<PathBuf> {
-    store
-        .settings
-        .as_ref()
-        .and_then(|s| s.cwd.as_deref())
-        .filter(|cwd| !cwd.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| store.code_panel.local_root())
-}
-
 pub(crate) fn enqueue_file_upload(store: &mut SessionStore, path: PathBuf) {
     store.attachment_state.begin_upload();
     if store
@@ -158,7 +153,11 @@ pub(crate) fn enqueue_file_upload(store: &mut SessionStore, path: PathBuf) {
     }
 }
 
-fn enqueue_bytes_upload(store: &mut SessionStore, bytes: Vec<u8>, display_name: Option<String>) {
+pub(crate) fn enqueue_bytes_upload(
+    store: &mut SessionStore,
+    bytes: Arc<[u8]>,
+    display_name: Option<String>,
+) {
     store.attachment_state.begin_upload();
     if store
         .requests()
@@ -174,74 +173,22 @@ fn enqueue_bytes_upload(store: &mut SessionStore, bytes: Vec<u8>, display_name: 
     }
 }
 
-/// 外部拖入/复制文件统一分流：图片上传真字节，文本与目录插入路径引用。
-pub(crate) fn handle_external_paths(
-    store: &mut SessionStore,
-    paths: &[PathBuf],
-    window: &mut Window,
-    cx: &mut Context<SessionStore>,
-) {
-    let root = workspace_root(store);
-    let mut path_tokens = Vec::new();
-    for path in paths {
-        if !path.is_dir() && is_image_path(path) {
-            enqueue_file_upload(store, path.clone());
-        } else {
-            path_tokens.push(format_dropped_path(path, root.as_deref()));
-        }
-    }
-    if !path_tokens.is_empty() {
-        let current = store.composer.read(cx).value().to_string();
-        let next = append_paths_with_spacing(&current, &path_tokens);
-        store
-            .composer
-            .update(cx, |composer, cx| composer.set_value(&next, window, cx));
-    }
-    cx.notify();
-}
-
-/// 拦截 composer 粘贴：图片直传字节、复制文件复用拖入分流、纯文本放行默认粘贴。
-pub(crate) fn handle_paste(
-    store: &mut SessionStore,
-    item: &ClipboardItem,
-    window: &mut Window,
-    cx: &mut Context<SessionStore>,
-) -> bool {
-    let mut handled = false;
-    for entry in item.entries() {
-        match entry {
-            ClipboardEntry::Image(image) => {
-                let ext = image_ext(image.format());
-                let name = format!("clipboard.{ext}");
-                enqueue_bytes_upload(store, image.bytes().to_vec(), Some(name));
-                handled = true;
-            }
-            ClipboardEntry::ExternalPaths(ExternalPaths(paths)) if !paths.is_empty() => {
-                handle_external_paths(store, paths, window, cx);
-                handled = true;
-            }
-            _ => {}
-        }
-    }
-    if handled {
-        cx.notify();
-    }
-    handled
-}
-
-/// 计算 composer 文件 chip 标签：优先显示本地登记的原始文件名。
-pub(crate) fn file_chip_label(store: &SessionStore, reference: &ContentRef) -> String {
+/// 计算 composer / 时间线文件 chip 标签：优先显示本地登记的原始文件名。
+pub(crate) fn file_chip_label(
+    reference: &ContentRef,
+    names: &HashMap<ContentHash, String>,
+) -> String {
     match reference {
         ContentRef::Inline { text } => text.chars().take(16).collect(),
         ContentRef::Windowed { total_bytes, .. } => format!("尾窗 {total_bytes} B"),
-        ContentRef::Blob { hash, len } => match store.attachment_state.display_name(hash) {
+        ContentRef::Blob { hash, len } => match names.get(hash).map(String::as_str) {
             Some(name) => format!("{name} · {}", format_bytes(*len)),
             None => format!("{}… · {}", &hash.to_hex()[..10], format_bytes(*len)),
         },
     }
 }
 
-fn format_bytes(len: u64) -> String {
+pub(crate) fn format_bytes(len: u64) -> String {
     if len >= 1024 * 1024 {
         format!("{:.1} MiB", len as f64 / (1024.0 * 1024.0))
     } else if len >= 1024 {
@@ -249,6 +196,111 @@ fn format_bytes(len: u64) -> String {
     } else {
         format!("{len} B")
     }
+}
+
+/// 无宿主依赖的图片放大灯箱（会话页与主页共用；Esc 或点击背景关闭）。
+pub fn render_lightbox(
+    image: &ImageRefView,
+    bytes: Option<Arc<[u8]>>,
+    display_name: Option<&str>,
+    on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    t: &Palette,
+) -> AnyElement {
+    let label = display_name
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("{} · {}", image.mime_type, format_bytes(image.len)));
+    let copy_hash = image.hash.to_hex();
+    let on_esc = on_close.clone();
+    let on_backdrop = on_close.clone();
+    div()
+        .id("image-lightbox-overlay")
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_6()
+        .bg(t.scrim)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                on_esc(window, cx);
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(window, cx);
+        })
+        .child(
+            div()
+                .id("image-lightbox-card")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(RADIUS_CONTROL))
+                .bg(t.card)
+                .border_1()
+                .border_color(t.border_subtle)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(qaqh_gpui_render::media::lightbox(image, bytes))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.dim)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(SharedString::from(label)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("image-lightbox-copy-hash")
+                                        .p_1()
+                                        .rounded(px(RADIUS_CONTROL))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover))
+                                        .on_click(move |_, _, cx: &mut App| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_hash.clone(),
+                                            ));
+                                        })
+                                        .child(
+                                            Icon::new(IconName::Copy)
+                                                .with_size(Size::XSmall)
+                                                .text_color(t.dim),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("image-lightbox-close")
+                                        .p_1()
+                                        .rounded(px(RADIUS_CONTROL))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.hover))
+                                        .on_click(move |_, window, cx| {
+                                            on_close(window, cx);
+                                        })
+                                        .child(
+                                            Icon::new(IconName::X)
+                                                .with_size(Size::XSmall)
+                                                .text_color(t.dim),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 时间线图片点击放大灯箱（Esc 或点击背景关闭）。
@@ -259,110 +311,21 @@ pub(crate) fn image_lightbox(
 ) -> Option<AnyElement> {
     let image = store.attachment_state.lightbox.as_ref()?;
     let bytes = store.blobs.get(&image.hash);
-    let label = store
-        .attachment_state
-        .display_name(&image.hash)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("{} · {}", image.mime_type, format_bytes(image.len)));
-    let copy_hash = image.hash.to_hex();
-    Some(
-        div()
-            .id("image-lightbox-overlay")
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .bg(t.scrim)
-            .on_key_down(cx.listener(|store, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && store.attachment_state.close_lightbox() {
+    let display_name = store.attachment_state.display_name(&image.hash);
+    let weak = cx.weak_entity();
+    Some(render_lightbox(
+        image,
+        bytes,
+        display_name,
+        move |_, cx| {
+            let _ = weak.update(cx, |store, cx| {
+                if store.attachment_state.close_lightbox() {
                     cx.notify();
                 }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|store, _, _, cx| {
-                    if store.attachment_state.close_lightbox() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                div()
-                    .id("image-lightbox-card")
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(t.card)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(qaqh_gpui_render::media::lightbox(image, bytes))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.dim)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(SharedString::from(label)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .id("image-lightbox-copy-hash")
-                                            .p_1()
-                                            .rounded(px(RADIUS_CONTROL))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(t.hover))
-                                            .on_click(move |_, _, cx: &mut App| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    copy_hash.clone(),
-                                                ));
-                                            })
-                                            .child(
-                                                Icon::new(IconName::Copy)
-                                                    .with_size(Size::XSmall)
-                                                    .text_color(t.dim),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("image-lightbox-close")
-                                            .p_1()
-                                            .rounded(px(RADIUS_CONTROL))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(t.hover))
-                                            .on_click(cx.listener(|store, _, _, cx| {
-                                                if store.attachment_state.close_lightbox() {
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(
-                                                Icon::new(IconName::X)
-                                                    .with_size(Size::XSmall)
-                                                    .text_color(t.dim),
-                                            ),
-                                    ),
-                            ),
-                    ),
-            )
-            .into_any_element(),
-    )
+            });
+        },
+        t,
+    ))
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! `bridge.rs` 只做 `pub use` 薄接线，外部路径 `bridge::BridgeMsg` 不变。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use qaqh_protocol::{
     AccountRequest, AccountResponse, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
@@ -150,10 +151,10 @@ pub enum BridgeRequest {
     FetchBlob(ContentHash),
     /// 附件落盘读取 → `upload_blob`。
     AttachFile { session_id: SessionId, path: PathBuf },
-    /// 内存字节直传 → `upload_blob`（剪贴板截图免落临时文件）。
+    /// 内存字节直传 → `upload_blob`（剪贴板截图与本地暂存附件免落临时文件）。
     AttachBytes {
         session_id: SessionId,
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
         display_name: Option<String>,
     },
     /// 逐个内容引用取全文。

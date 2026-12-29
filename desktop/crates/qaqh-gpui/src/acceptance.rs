@@ -115,7 +115,7 @@ pub fn poll(
         let store = store.read(cx);
         json!({
             "id": store.session_id,
-            "draft": store.composer.read(cx).value().to_string(),
+            "draft": store.composer_text(cx),
             "entries": store.entries.len(),
             "snapshot_pending": store.snapshot_pending,
             "stream_open": matches!(store.stream, StreamState::Open),

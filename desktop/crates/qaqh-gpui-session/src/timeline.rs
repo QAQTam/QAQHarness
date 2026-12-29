@@ -2604,7 +2604,7 @@ fn timeline_entry(
                                         .text_color(t.dim),
                                 )
                                 .child(div().text_xs().text_color(t.dim).child(SharedString::from(
-                                    crate::attachments::file_chip_label(store, reference),
+                                    crate::attachments::file_chip_label(reference, store.attachment_state.draft_names()),
                                 )))
                         }),
                     ));
@@ -3504,15 +3504,13 @@ impl Render for SessionStore {
                 .children(pending_interactions)
         });
 
+        self.sync_composer_props(cx);
         let bottom_dock = div()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
+            .w_full().flex_shrink_0().flex().flex_col()
             .children(provider_retry_banner(self, &t))
             .children(crate::code_panel::review_button(self, &t, cx))
             .children(interactions_box)
-            .child(self.dock.clone());
+            .child(self.composer.clone());
 
         let conversation = qaqh_gpui_kit::kit::stage_surface(&t)
             .flex_1()
@@ -3539,11 +3537,10 @@ impl Render for SessionStore {
             .on_drop::<crate::overview_panel::OverviewDrag>(cx.listener(|store, _, _, cx| {
                 store.finish_overview_drag(cx);
             }))
-            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
-                |store, paths: &gpui_kit::ExternalPaths, window, cx| {
-                    crate::attachments::handle_external_paths(store, &paths.0, window, cx);
-                },
-            ))
+            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(|store, paths: &gpui_kit::ExternalPaths, window, cx| {
+                store.sync_composer_props(cx);
+                store.composer.update(cx, |c, cx| c.handle_external_paths(&paths.0, window, cx));
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|store, _, _, cx| {

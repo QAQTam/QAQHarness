@@ -20,7 +20,7 @@ use qaqh_protocol::{
     SkillsCatalogView, TeamOverview, TranscriptPage,
 };
 
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use qaqh_gpui_session::nav_projection::SessionProjection;
 use qaqh_gpui_session::store::{
     AccountService, AccountSignIn, SessionRow, SessionStore, SettingsEditor, StreamState, TodoRow,
@@ -142,8 +142,9 @@ pub struct DaemonStore {
     pub team_page_snapshot: Option<(SessionId, TeamOverview)>,
     pub team_page_loading: bool,
     pub github_workbench_view: Option<Entity<qaqh_gpui_session::github::GitHubWorkbenchView>>,
-    /// 内联启动页(StartupView)双层 Composer 输入状态与预检工具档位。
-    pub startup_input: Entity<TextareaState>,
+    /// 主页与工作态共享的唯一独立 Composer 实体及其灯箱状态。
+    pub startup_composer: Entity<qaqh_gpui_session::composer::Composer>,
+    pub startup_lightbox: Option<(qaqh_protocol::ImageRefView, Option<String>)>,
     pub startup_tool_mode: Option<ToolMode>,
     /// 新建会话/内联启动页激活状态 + 选择(workspace 下标)。
     pub new_session_open: bool,
@@ -278,19 +279,8 @@ impl DaemonStore {
             goal_budget: cx.new(|cx| InputState::new(window, cx).placeholder("留空 = 不限")),
             seeded: false,
         };
-        let startup_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 7)
-                .submit_on_enter(true)
-                .placeholder("输入你的任务需求，或直接提问…")
-        });
-        cx.subscribe(&startup_input, |this, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                this.submit_startup(cx);
-            }
-            cx.notify();
-        })
-        .detach();
+        let blobs = qaqh_gpui_session::blob_cache::SharedBlobCache::default();
+        let startup_composer = crate::startup_composer::new_composer(&blobs, window, cx);
         Self {
             last_operation: None,
             connection: qaqh_gpui_wire::bridge::ConnectionState::Connecting,
@@ -325,7 +315,8 @@ impl DaemonStore {
             team_page_snapshot: None,
             team_page_loading: false,
             github_workbench_view: None,
-            startup_input,
+            startup_composer,
+            startup_lightbox: None,
             startup_tool_mode: None,
             new_session_open: true,
             startup_routed: false,
@@ -347,7 +338,7 @@ impl DaemonStore {
             account_line: None,
             stores: Vec::new(),
             current: None,
-            blobs: qaqh_gpui_session::blob_cache::SharedBlobCache::default(),
+            blobs,
             projection: SessionProjection::default(),
             todos: None,
             team: None,
@@ -475,7 +466,8 @@ impl DaemonStore {
         match section {
             PrimarySection::Home => {
                 self.refresh_providers();
-                self.startup_input.update(cx, |field, cx| field.focus(window, cx));
+                self.startup_composer
+                    .update(cx, |composer, cx| composer.focus(window, cx));
             }
             PrimarySection::Tools => { self.refresh_config(); self.refresh_skills(); }
             PrimarySection::Team => {
@@ -513,8 +505,8 @@ impl DaemonStore {
         self.settings_open = false;
         self.settings_form = None;
         self.refresh_providers();
-        self.startup_input
-            .update(cx, |field, cx| field.focus(window, cx));
+        self.startup_composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
         self.sync_sidebar_for_side_panel(cx);
         cx.notify();
     }
@@ -850,37 +842,7 @@ impl DaemonStore {
                 cx.notify();
             }
             BridgeMsg::Attachment { session_id, result } => {
-                if let Some(store) = self
-                    .stores
-                    .iter()
-                    .find(|store| store.read(cx).session_id == session_id)
-                {
-                    store.update(cx, |store, cx| {
-                        store.attachment_state.finish_upload();
-                        match result {
-                            Ok(prepared) => {
-                                if let Some(name) = prepared.display_name {
-                                    store.attachment_state.record_name(prepared.hash, name);
-                                }
-                                if prepared.mime.starts_with("image/") {
-                                    store.images.push(qaqh_protocol::ImageRefView {
-                                        hash: prepared.hash,
-                                        len: prepared.len,
-                                        mime_type: prepared.mime,
-                                    });
-                                } else {
-                                    store.attachments.push(qaqh_protocol::ContentRef::Blob {
-                                        hash: prepared.hash,
-                                        len: prepared.len,
-                                    });
-                                }
-                                store.prefetch_blobs();
-                            }
-                            Err(error) => store.operation_error = Some(error),
-                        }
-                        cx.notify();
-                    });
-                }
+                crate::startup_composer::on_attachment(self, session_id, result, window, cx);
             }
             BridgeMsg::Blob { hash, bytes } => {
                 for store in &self.stores {
@@ -1224,19 +1186,22 @@ impl DaemonStore {
                 self.creating_session = false;
                 self.section = PrimarySection::Home;
                 self.new_session_open = false;
-                self.startup_input
-                    .update(cx, |field, cx| field.set_value("", window, cx));
+                self.startup_lightbox = None;
+                self.startup_composer
+                    .update(cx, |composer, cx| composer.clear_draft(window, cx));
                 self.lines
                     .push(format!("会话已创建:{}", summary.session_id.as_str()));
                 self.upsert_session_summary(summary.clone(), cx);
                 let pending = self.pending_first_message.take();
                 self.select(summary.session_id.clone(), window, cx);
-                if let Some(store) = &self.current {
-                    let first = pending.clone();
+                if let Some(store) = self.current.clone() {
+                    let blobs = self.blobs.clone();
                     store.update(cx, |store, cx| {
-                        store.pending_first_message = first;
-                        let cwd = summary.cwd.clone();
-                        store.code_panel.cwd = cwd.map(Into::into);
+                        store.pending_first_message = pending;
+                        store.code_panel.cwd = summary.cwd.clone().map(Into::into);
+                        crate::startup_composer::dispatch_staged_first_uploads(
+                            store, &blobs, window, cx,
+                        );
                         cx.notify();
                     });
                 }
@@ -1742,6 +1707,15 @@ impl DaemonStore {
     }
 
     pub fn create_session_with_prompt(&mut self, first_message: Option<String>) {
+        self.create_session_with_first_message(
+            first_message.map(qaqh_gpui_session::store::PendingFirstMessage::user_prompt),
+        );
+    }
+
+    pub(crate) fn create_session_with_first_message(
+        &mut self,
+        first_message: Option<qaqh_gpui_session::store::PendingFirstMessage>,
+    ) {
         if self.creating_session {
             return;
         }
@@ -1749,8 +1723,7 @@ impl DaemonStore {
             .workspaces
             .get(self.new_workspace)
             .map(|workspace| workspace.path.clone());
-        self.pending_first_message =
-            first_message.map(qaqh_gpui_session::store::PendingFirstMessage::UserPrompt);
+        self.pending_first_message = first_message;
         self.creating_session = self
             .requests
             .unbounded_send(BridgeRequest::Session(SessionRequest::Create {
@@ -1769,12 +1742,11 @@ impl DaemonStore {
     }
 
     pub fn submit_startup(&mut self, cx: &mut Context<Self>) {
-        let text = self.startup_input.read(cx).value().trim().to_string();
-        if text.is_empty() || self.creating_session {
-            return;
-        }
-        self.create_session_with_prompt(Some(text));
-        cx.notify();
+        let (text, local_uploads) = {
+            let composer = self.startup_composer.read(cx);
+            (composer.text(cx), composer.local_uploads().to_vec())
+        };
+        crate::startup_composer::submit_draft(self, text, local_uploads, cx);
     }
 
     /// 交接分叉:建会话 → 快照落定后把交接文档以权威 `handoff-doc:` 指纹直发（不经输入框）。

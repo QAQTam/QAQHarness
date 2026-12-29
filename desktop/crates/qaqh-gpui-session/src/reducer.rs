@@ -283,8 +283,7 @@ fn apply_event(
         }
         SessionEvent::ContextUsageObserved { model, usage, .. } => {
             store.telemetry_state.observe_request(model, usage);
-            let dock = store.dock.clone();
-            let _ = dock.update(cx, |_, cx| cx.notify());
+            crate::session_composer::notify_props(store, cx);
         }
         SessionEvent::AnswerDelta { block_id, text, .. } => {
             append_stream(store, block_id.clone(), BlockKind::Answer, &text);

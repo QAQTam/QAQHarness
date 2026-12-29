@@ -20,7 +20,7 @@ pub(crate) fn composer_send(
     if let Some(reason) = store.send_block_reason() {
         return Some(reason);
     }
-    let text = store.composer.read(cx).value().trim().to_string();
+    let text = store.composer_text(cx).trim().to_string();
     if text.is_empty() && store.images.is_empty() && store.attachments.is_empty() {
         return None;
     }
@@ -39,16 +39,12 @@ pub(crate) fn composer_send(
         images: std::mem::take(&mut store.images),
     });
     store.outbox = Some(Outbox::new(command_id));
-    store
-        .composer
-        .update(cx, |composer, cx| composer.set_value("", window, cx));
+    store.set_composer_text("", window, cx);
     if let Err(error) = store.persist_draft(cx) {
         store.operation_error = Some(format!("发送前保存失败：{error}"));
         store.outbox = None;
         if let Some(pending) = store.pending_send.take() {
-            store.composer.update(cx, |composer, cx| {
-                composer.set_value(pending.text.as_str(), window, cx)
-            });
+            store.set_composer_text(pending.text.as_str(), window, cx);
             store.images = pending.images;
             store.attachments = pending.attachments;
         }
@@ -198,12 +194,10 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         with_store(cx, |store, window, cx| {
-            store.composer.update(cx, |composer, cx| {
-                composer.set_value("检查一下", window, cx)
-            });
+            store.set_composer_text("检查一下", window, cx);
             assert_eq!(store.composer_send(window, cx), None);
             assert_eq!(
-                store.composer.read(cx).value(),
+                store.composer_text(cx),
                 "",
                 "发送同帧输入框必须清空"
             );
@@ -229,9 +223,7 @@ mod tests {
     #[gpui_kit::test]
     fn authoritative_user_block_clears_optimistic_bubble(cx: &mut gpui_kit::TestAppContext) {
         with_store(cx, |store, window, cx| {
-            store.composer.update(cx, |composer, cx| {
-                composer.set_value("检查一下", window, cx)
-            });
+            store.set_composer_text("检查一下", window, cx);
             assert_eq!(store.composer_send(window, cx), None);
             if let Some(outbox) = &mut store.outbox {
                 outbox.state = DeliveryState::Accepted;
@@ -276,9 +268,7 @@ mod tests {
             store.attachments.push(ContentRef::Inline {
                 text: "附件".into(),
             });
-            store.composer.update(cx, |composer, cx| {
-                composer.set_value("检查一下", window, cx)
-            });
+            store.set_composer_text("检查一下", window, cx);
             assert_eq!(store.composer_send(window, cx), None);
             assert!(
                 store.attachments.is_empty(),
@@ -292,7 +282,7 @@ mod tests {
             assert!(store.outbox.is_none());
             assert!(store.pending_send.is_none());
             assert_eq!(
-                store.composer.read(cx).value(),
+                store.composer_text(cx),
                 "检查一下",
                 "被拒后必须恢复草稿文本"
             );

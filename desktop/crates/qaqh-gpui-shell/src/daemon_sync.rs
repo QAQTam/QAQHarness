@@ -655,7 +655,7 @@ mod tests {
                 "被拒后 pending_send 必须归还草稿"
             );
             assert_eq!(
-                store.composer.read(cx).value(),
+                store.composer_text(cx),
                 "被拒消息",
                 "被拒消息必须同帧恢复回输入框"
             );

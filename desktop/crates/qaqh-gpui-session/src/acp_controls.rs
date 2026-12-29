@@ -6,18 +6,16 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Div, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_POPOVER, shadow_popover, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{
     AcpConfigOptionView, AcpConfigValue, AcpOptionCategory, AcpOptionKindView,
     AcpSessionOptionsView, MemberBackend,
 };
-
-use crate::store::SessionStore;
 
 fn popover_trigger(
     cx: &App,
@@ -127,12 +125,10 @@ fn acp_label(agent_id: &str) -> String {
 }
 
 fn select_popover(
-    _store: &SessionStore,
-    entity: WeakEntity<SessionStore>,
-    pop_scope: Option<WeakEntity<PopoverState>>,
     option: &AcpConfigOptionView,
     current_value: &str,
     choices: &[qaqh_protocol::AcpSelectChoiceView],
+    on_set_option: impl Fn(String, AcpConfigValue, &mut Window, &mut App) + Clone + 'static,
     cx: &gpui_kit::App,
     t: &Palette,
 ) -> AnyElement {
@@ -159,8 +155,6 @@ fn select_popover(
     let option_id = option.id.clone();
     let choices = choices.to_vec();
     let current_value = current_value.to_string();
-    let entity = entity.clone();
-    let _ = &pop_scope;
     let palette = *t;
     Popover::new(popover_id)
         .anchor(gpui_kit::Anchor::BottomLeft)
@@ -173,9 +167,8 @@ fn select_popover(
             "ACP 会话配置",
             t,
         ))
-        .content(move |state, window, cx| {
+        .content(move |_state, _window, cx| {
             let pop = cx.entity().downgrade();
-            let _ = state;
             let mut card = popover_card(&palette, 240.);
             card = card.child(
                 div()
@@ -188,7 +181,7 @@ fn select_popover(
             );
             for choice in &choices {
                 let selected = choice.value == current_value;
-                let w = entity.clone();
+                let on_set_option = on_set_option.clone();
                 let pop = pop.clone();
                 let config_id = option_id.clone();
                 let value = choice.value.clone();
@@ -205,31 +198,24 @@ fn select_popover(
                     selected,
                     &palette,
                     move |window, cx| {
-                        let config_id = config_id.clone();
-                        let value = value.clone();
-                        let _ = w.update(cx, |store, cx| {
-                            store.send_set_acp_config_option(
-                                config_id,
-                                AcpConfigValue::Select(value),
-                            );
-                            cx.notify();
-                        });
+                        on_set_option(
+                            config_id.clone(),
+                            AcpConfigValue::Select(value.clone()),
+                            window,
+                            cx,
+                        );
                         let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
-                        let _ = window;
                     },
                 ));
             }
-            let _ = window;
             card
         })
         .into_any_element()
 }
 
 fn mode_popover(
-    store: &SessionStore,
-    entity: WeakEntity<SessionStore>,
-    pop_scope: Option<WeakEntity<PopoverState>>,
     mode_state: &qaqh_protocol::AcpModeStateView,
+    on_set_mode: impl Fn(String, &mut Window, &mut App) + Clone + 'static,
     cx: &gpui_kit::App,
     t: &Palette,
 ) -> AnyElement {
@@ -242,10 +228,7 @@ fn mode_popover(
     let short: String = current.chars().take(18).collect();
     let modes = mode_state.available_modes.clone();
     let current_id = mode_state.current_mode_id.clone();
-    let _ = store;
     let palette = *t;
-    let modes = modes.clone();
-    let current_id = current_id.clone();
     Popover::new("composer-acp-mode-popover")
         .anchor(gpui_kit::Anchor::BottomLeft)
         .appearance(false)
@@ -271,7 +254,7 @@ fn mode_popover(
             );
             for mode in &modes {
                 let selected = mode.id == current_id;
-                let w = entity.clone();
+                let on_set_mode = on_set_mode.clone();
                 let pop = pop.clone();
                 let value = mode.id.clone();
                 card = card.child(popover_option_row(
@@ -281,27 +264,20 @@ fn mode_popover(
                     selected,
                     &palette,
                     move |window, cx| {
-                        let value = value.clone();
-                        let _ = w.update(cx, |store, cx| {
-                            store.send_set_acp_mode(value);
-                            cx.notify();
-                        });
+                        on_set_mode(value.clone(), window, cx);
                         let _ = pop.update(cx, |state, cx| state.dismiss(window, cx));
-                        let _ = window;
                     },
                 ));
             }
-            let _ = pop_scope;
             card
         })
         .into_any_element()
 }
 
 fn boolean_toggle(
-    store: &SessionStore,
-    entity: WeakEntity<SessionStore>,
     option: &AcpConfigOptionView,
     value: bool,
+    on_set_option: impl Fn(String, AcpConfigValue, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
     t: &Palette,
 ) -> AnyElement {
@@ -309,8 +285,6 @@ fn boolean_toggle(
     let short: String = label.chars().take(20).collect();
     let id = SharedString::from(format!("acp-bool-{}", option.id));
     let config_id = option.id.clone();
-    let entity = entity.clone();
-    let _ = store;
     Button::new(id)
         .with_size(Size::XSmall)
         .rounded(ButtonRounded::Size(px(RADIUS_CHIP)))
@@ -328,13 +302,12 @@ fn boolean_toggle(
         )
         .label(short)
         .on_click(move |_, window, cx| {
-            let config_id = config_id.clone();
-            let next = !value;
-            let _ = entity.update(cx, |store, cx| {
-                store.send_set_acp_config_option(config_id, AcpConfigValue::Boolean(next));
-                cx.notify();
-            });
-            let _ = window;
+            on_set_option(
+                config_id.clone(),
+                AcpConfigValue::Boolean(!value),
+                window,
+                cx,
+            );
         })
         .into_any_element()
 }
@@ -343,16 +316,18 @@ fn boolean_toggle(
 /// - `acp_options` 含 `modes` / `config_options` 时按类别渲染下拉或开关；
 /// - 为空时显示只读胶囊 `ACP · <agent>（外部托管）`。
 pub fn render(
-    store: &SessionStore,
-    entity: WeakEntity<SessionStore>,
+    backend: &MemberBackend,
+    acp_options: Option<&AcpSessionOptionsView>,
+    on_set_mode: impl Fn(String, &mut Window, &mut App) + Clone + 'static,
+    on_set_option: impl Fn(String, AcpConfigValue, &mut Window, &mut App) + Clone + 'static,
     cx: &mut App,
     t: &Palette,
 ) -> AnyElement {
-    let agent_label = match &store.backend {
+    let agent_label = match backend {
         MemberBackend::Acp { agent_id } => acp_label(agent_id),
         MemberBackend::NativeSession => "ACP".to_owned(),
     };
-    let Some(options) = store.acp_options.as_ref().filter(|o| !o.is_empty()) else {
+    let Some(options) = acp_options.filter(|o| !o.is_empty()) else {
         return div()
             .px_2()
             .py_0p5()
@@ -371,22 +346,19 @@ pub fn render(
                 options: choices,
             } => {
                 controls = controls.child(select_popover(
-                    store,
-                    entity.clone(),
-                    None,
                     option,
                     current_value,
                     choices,
+                    on_set_option.clone(),
                     cx,
                     t,
                 ));
             }
             AcpOptionKindView::Boolean { current_value } => {
                 controls = controls.child(boolean_toggle(
-                    store,
-                    entity.clone(),
                     option,
                     *current_value,
+                    on_set_option.clone(),
                     cx,
                     t,
                 ));
@@ -394,7 +366,7 @@ pub fn render(
         }
     }
     if let Some(modes) = &options.modes {
-        controls = controls.child(mode_popover(store, entity.clone(), None, modes, cx, t));
+        controls = controls.child(mode_popover(modes, on_set_mode, cx, t));
     }
     controls.into_any_element()
 }

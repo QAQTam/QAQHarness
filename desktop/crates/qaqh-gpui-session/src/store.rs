@@ -17,7 +17,7 @@ use gpui_kit::Focusable;
 use gpui_kit::ScrollHandle;
 use gpui_kit::Subscription;
 use gpui_kit::Window;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{ListAlignment, ListState, px};
 use qaqh_config_schema::profile::ProfilesDocument;
 use qaqh_gpui_wire::bridge::BridgeRequest;
@@ -188,17 +188,7 @@ pub struct PendingSend {
     pub images: Vec<ImageRefView>,
 }
 
-/// 新建会话后等待快照落定再投递的首条消息。
-#[derive(Debug, Clone)]
-pub enum PendingFirstMessage {
-    /// 启动页用户输入:经 composer 走普通 `inp_*` 投递。
-    UserPrompt(String),
-    /// 手动交接分叉文档:直发权威指纹 `handoff-doc:<来源会话>:manual`,绝不经过用户输入框。
-    HandoffDoc {
-        from_session_id: SessionId,
-        doc: String,
-    },
-}
+pub use crate::session_composer::PendingFirstMessage;
 
 pub struct SessionStore {
     /// 会话执行后端（由快照权威填充；默认原生）。
@@ -329,8 +319,8 @@ pub struct SessionStore {
     pub timeline_list: ListState,
     /// 时间线覆盖层(滚动处理器宿主 + 回到底部浮标):滚动帧只更新它。
     pub overlay: Entity<crate::timeline_overlay::TimelineOverlay>,
-    /// 底部输入坞实体:Composer 岛的独立宿主(打字只重绘它)。
-    pub dock: Entity<crate::composer_dock::ComposerDock>,
+    /// 独立 Composer 实体（与主页共享唯一实现；打字只重绘自身，不连坐时间线）。
+    pub composer: Entity<crate::composer::Composer>,
     pub(crate) timeline_items: Arc<Vec<crate::timeline::TimelineItem>>,
     pub(crate) timeline_cache: Option<crate::timeline_cache::TimelineProjectionCache>,
     pub settings: Option<SessionSummary>,
@@ -345,8 +335,6 @@ pub struct SessionStore {
     pub catalog: Option<Arc<ProfilesDocument>>,
     pub siwc_ready: bool,
     pub dsaccount_signed_in: bool,
-    /// composer 状态(M2):组件库 Textarea(auto_grow,Enter 提交,Shift+Enter 换行)。
-    pub composer: Entity<TextareaState>,
     /// 重命名草稿(Some = 重命名模式)。
     /// ask 卡草稿,按 interaction_id。
     pub ask_drafts: Vec<(InteractionId, AskDraft)>,
@@ -398,32 +386,19 @@ impl SessionStore {
         cx: &mut Context<Self>,
     ) -> Self {
         let weak_store = cx.weak_entity();
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 8)
-                .submit_on_enter(true)
-                .placeholder("输入消息…")
-        });
-        // Enter/变更订阅归 `ComposerDock`:打字不再写脏本 store 与时间线。
+        let composer =
+            crate::session_composer::new_composer(&blobs, draft.text.as_str(), window, cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索消息…"));
         // 搜索结果随输入实时过滤,Change 驱动父视图重渲染。
         // 事件类型需显式标注:InputState 同时发 InputEvent/InputEditsEvent/NumberInputEvent。
         cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
-        if !draft.text.is_empty() {
-            composer.update(cx, |state, cx| {
-                state.set_value(draft.text.as_str(), window, cx)
-            });
-        }
         // 滚动条跟随滚动位置重绘:滚动帧经 defer 通知实体(gpui list 的内部
         // 借用释放后再 update,MessageScroller 同款防借用模式)。
         let overlay = cx.new(|overlay_cx| {
             crate::timeline_overlay::TimelineOverlay::new(weak_store.clone(), overlay_cx)
         });
         let rail = cx.new(|rail_cx| crate::turn_rail::TurnRail::new(weak_store.clone(), rail_cx));
-        let dock = cx.new(|dock_cx| {
-            crate::composer_dock::ComposerDock::new(weak_store.clone(), &composer, window, dock_cx)
-        });
         let timeline_list = ListState::new(1, ListAlignment::Top, px(200.));
         // 滚动帧只把「是否远离底部」这一布尔延迟推给覆盖层;布尔不翻转则零重绘。
         crate::timeline_scroll::bind_scroll_handler(&timeline_list, &overlay);
@@ -502,7 +477,7 @@ impl SessionStore {
             stream_pacer: crate::stream_pacer::StreamPacer::default(),
             timeline_list,
             overlay,
-            dock,
+            composer,
             timeline_items: Arc::new(Vec::new()),
             timeline_cache: None,
             terminal_panel: crate::terminal_panel::TerminalPanel::new(cx),
@@ -515,7 +490,6 @@ impl SessionStore {
             catalog: None,
             siwc_ready: false,
             dsaccount_signed_in: false,
-            composer,
             ask_drafts: Vec::new(),
             ask_hint: None,
             goal_draft: None,
@@ -707,9 +681,22 @@ impl SessionStore {
         None
     }
 
+    pub fn composer_text(&self, cx: &App) -> String {
+        self.composer.read(cx).text(cx)
+    }
+
+    pub fn set_composer_text(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.set_text(text, window, cx));
+    }
+
+    pub fn sync_composer_props(&self, cx: &mut Context<Self>) {
+        crate::session_composer::sync_props(self, cx);
+    }
+
     pub fn draft(&self, cx: &App) -> crate::persist::Draft {
         crate::persist::Draft {
-            text: self.composer.read(cx).value().to_string(),
+            text: self.composer_text(cx),
             images: self.images.clone(),
             attachments: self.attachments.clone(),
             pending_send: self.pending_send.clone(),
@@ -776,9 +763,7 @@ impl SessionStore {
     pub fn restore_outbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.outbox = None;
         if let Some(pending) = self.pending_send.take() {
-            self.composer.update(cx, |composer, cx| {
-                composer.set_value(pending.text.as_str(), window, cx)
-            });
+            self.set_composer_text(pending.text.as_str(), window, cx);
             self.images = pending.images;
             self.attachments = pending.attachments;
         }
@@ -822,7 +807,7 @@ impl SessionStore {
             }));
         if let Some(text) = prefill_text {
             self.composer.update(cx, |composer, cx| {
-                composer.set_value(text.as_str(), window, cx);
+                composer.set_text(text.as_str(), window, cx);
                 composer.focus(window, cx);
             });
         }

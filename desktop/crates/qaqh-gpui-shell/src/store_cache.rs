@@ -11,24 +11,25 @@ use crate::daemon::{DaemonStore, PrimarySection};
 /// 仅保留当前可视会话(切走即淘汰旧实体并释放其全部文本与面板状态)。
 const MAX_CACHED_SESSIONS: usize = 1;
 
-/// 新建会话/手动分叉的首条消息只在「权威快照已落定且事件流已开启」时才消费并投递；
-/// 若任一条件尚未就绪则原地保留，待另一条消息到达时再触发，避免时序反转静默丢单。
+/// 新建会话/手动分叉的首条消息只在「权威快照已落定、事件流已开启且暂存附件全部上传完成」时才消费并投递；
+/// 若任一条件尚未就绪则原地保留，待另一条消息到达时再触发，避免时序反转静默丢单或丢图。
 pub(crate) fn flush_pending_first_message(
     store: &mut SessionStore,
     window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) {
-    if store.snapshot_pending || !matches!(store.stream, StreamState::Open) {
+    if store.snapshot_pending
+        || !matches!(store.stream, StreamState::Open)
+        || store.attachment_state.is_pending()
+    {
         return;
     }
     let Some(first) = store.pending_first_message.take() else {
         return;
     };
     match first {
-        PendingFirstMessage::UserPrompt(text) => {
-            store.composer.update(cx, |composer, cx| {
-                composer.set_value(text.as_str(), window, cx)
-            });
+        PendingFirstMessage::UserPrompt { text, .. } => {
+            store.set_composer_text(text.as_str(), window, cx);
             if let Some(reason) = store.composer_send(window, cx) {
                 store.operation_error = Some(reason.into());
             }
@@ -74,7 +75,7 @@ impl DaemonStore {
             let (evicted_id, pending_prompt) = {
                 let store = evicted.read(cx);
                 let pending_prompt = match &store.pending_first_message {
-                    Some(PendingFirstMessage::UserPrompt(text)) => Some(text.clone()),
+                    Some(PendingFirstMessage::UserPrompt { text, .. }) => Some(text.clone()),
                     _ => None,
                 };
                 (store.session_id.clone(), pending_prompt)
@@ -405,8 +406,8 @@ mod tests {
             // 场景 A: 欢迎页首条消息，且 Snapshot 先于 Stream(Open) 到达（8628d642 故障序）
             daemon.update(cx, |daemon, cx| {
                 daemon
-                    .startup_input
-                    .update(cx, |field, cx| field.set_value("nihao", window, cx));
+                    .startup_composer
+                    .update(cx, |composer, cx| composer.set_text("nihao", window, cx));
                 daemon.submit_startup(cx);
 
                 let sid1 = SessionId::new("ses_first_msg_1").expect("sid1");
@@ -420,7 +421,7 @@ mod tests {
                 let store = daemon.current.clone().expect("store created");
                 assert!(matches!(
                     store.read(cx).pending_first_message,
-                    Some(PendingFirstMessage::UserPrompt(ref text)) if text == "nihao"
+                    Some(PendingFirstMessage::UserPrompt { ref text, .. }) if text == "nihao"
                 ));
 
                 // 1) Snapshot 先到，此时 stream 仍是 Connecting：严禁提前消费或拒发丢弃！
@@ -432,7 +433,7 @@ mod tests {
                 assert!(
                     matches!(
                         store.read(cx).pending_first_message,
-                        Some(PendingFirstMessage::UserPrompt(_))
+                        Some(PendingFirstMessage::UserPrompt { .. })
                     ),
                     "Snapshot 先到达且流未 Open 时必须保留 pending_first_message"
                 );
@@ -521,7 +522,7 @@ mod tests {
                 let store_read = store.read(cx);
                 assert!(store_read.pending_first_message.is_none());
                 assert!(store_read.outbox.is_some());
-                assert!(store_read.composer.read(cx).value().is_empty());
+                assert!(store_read.composer_text(cx).is_empty());
             });
 
             let mut sent_handoff = false;
@@ -573,9 +574,7 @@ mod tests {
                     let store_a = daemon.current.clone().expect("store_a");
                     let weak_a = store_a.downgrade();
                     store_a.update(cx, |store, cx| {
-                        store
-                            .composer
-                            .update(cx, |field, cx| field.set_value("draft-a", window, cx));
+                        store.set_composer_text("draft-a", window, cx);
                     });
                     drop(store_a);
 
@@ -615,9 +614,7 @@ mod tests {
                             .as_ref()
                             .expect("store_a reloaded")
                             .read(cx)
-                            .composer
-                            .read(cx)
-                            .value(),
+                            .composer_text(cx),
                         "draft-a",
                         "切回 A 必须恢复已保存草稿"
                     );
@@ -628,7 +625,7 @@ mod tests {
                     let weak_c = store_c.downgrade();
                     store_c.update(cx, |store, _| {
                         store.pending_first_message =
-                            Some(PendingFirstMessage::UserPrompt("first-c".into()));
+                            Some(PendingFirstMessage::user_prompt("first-c".into()));
                     });
                     drop(store_c);
 

@@ -45,7 +45,7 @@ pub(crate) fn start_session_with_prompt(
                 .map(|w| w.path.clone())
         });
     daemon.pending_first_message =
-        Some(qaqh_gpui_session::store::PendingFirstMessage::UserPrompt(prompt));
+        Some(qaqh_gpui_session::store::PendingFirstMessage::user_prompt(prompt));
     daemon.creating_session = daemon
         .requests
         .unbounded_send(qaqh_gpui_wire::bridge::BridgeRequest::Session(

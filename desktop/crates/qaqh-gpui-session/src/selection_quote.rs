@@ -152,14 +152,14 @@ impl SessionStore {
         let Some(block) = format_quote(source, context_label, snippet, ask_now) else {
             return;
         };
-        let existing = self.composer.read(cx).value().to_string();
+        let existing = self.composer_text(cx);
         let next = if existing.trim().is_empty() {
             block
         } else {
             format!("{}\n\n{block}", existing.trim_end())
         };
         self.composer.update(cx, |composer, cx| {
-            composer.set_value(&next, window, cx);
+            composer.set_text(&next, window, cx);
             composer.focus(window, cx);
         });
         if ask_now {

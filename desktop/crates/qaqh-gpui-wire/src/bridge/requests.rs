@@ -164,7 +164,7 @@ pub(super) async fn handle_request(
                     if prepared.mime.starts_with("image/") {
                         let _ = to_ui.unbounded_send(BridgeMsg::Blob {
                             hash: prepared.hash,
-                            bytes,
+                            bytes: bytes.to_vec(),
                         });
                     }
                     Ok(prepared)

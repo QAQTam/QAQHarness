@@ -17,6 +17,9 @@ mod messages;
 mod requests;
 mod streams;
 
+pub use attach::{
+    MAX_ATTACHMENT_BYTES, detect_attachment_mime, read_attachment_file, validate_attachment_bytes,
+};
 pub use messages::{BridgeMsg, BridgeRequest};
 
 use std::collections::HashMap;
