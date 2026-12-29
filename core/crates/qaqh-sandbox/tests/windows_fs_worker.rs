@@ -28,14 +28,12 @@ fn windows_mxc_fs_worker_enforces_workspace_and_protected_boundaries() {
 
     // Canary inside %USERPROFILE% must not be readable from the sandboxed worker.
     let user_profile = PathBuf::from(std::env::var("USERPROFILE").expect("USERPROFILE"));
-    let canary = user_profile.join(format!(
-        ".qaqh-fs-worker-canary-{}.txt",
-        std::process::id()
-    ));
+    let canary = user_profile.join(format!(".qaqh-fs-worker-canary-{}.txt", std::process::id()));
     std::fs::write(&canary, "HOST-CANARY-SECRET").expect("seed canary");
 
     let spec = SandboxSpec::workspace_write(ws.clone());
-    let mut worker = SandboxedFsWorker::spawn(&spec, ws.to_str()).expect("spawn MXC fs-worker");
+    let mut worker =
+        SandboxedFsWorker::spawn(&spec, ws.to_str(), &[]).expect("spawn MXC fs-worker");
     assert_eq!(worker.backend(), SandboxBackend::WindowsProcessContainer);
 
     // 1. Positive: write + read + walk inside workspace succeed.

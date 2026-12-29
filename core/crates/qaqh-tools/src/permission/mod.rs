@@ -3,6 +3,7 @@
 pub mod command_class;
 pub mod conflict;
 pub mod exec_admission;
+pub(crate) mod exec_log_read;
 pub(crate) mod exec_risk;
 pub mod permission;
 pub mod trust_roots;
@@ -47,6 +48,8 @@ pub fn display_path(abs_path: &str, workspace: &str) -> String {
     norm_str.replace('\\', "/")
 }
 
+#[cfg(test)]
+mod exec_log_read_tests;
 #[cfg(test)]
 mod permission_collab_tests;
 #[cfg(test)]

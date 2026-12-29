@@ -6,9 +6,9 @@ use std::process::{Child, Command, Stdio};
 
 use super::protocol::{FsError, FsErrorKind, FsRequest, FsResponse};
 use super::{FS_WORKER_PROTOCOL_VERSION, FS_WORKER_SUBCOMMAND, read_frame, write_frame};
-use crate::{SandboxBackend, SandboxSpec, helper_exe_path};
 #[cfg(not(windows))]
 use crate::prepare_pty_launch;
+use crate::{SandboxBackend, SandboxSpec, helper_exe_path};
 
 pub struct FsWorkerClient<R, W> {
     reader: R,
@@ -53,7 +53,12 @@ pub struct SandboxedFsWorker {
 }
 
 impl SandboxedFsWorker {
-    pub fn spawn(spec: &SandboxSpec, cwd: Option<&str>) -> Result<Self, String> {
+    pub fn spawn(
+        spec: &SandboxSpec,
+        cwd: Option<&str>,
+        readonly_roots: &[PathBuf],
+    ) -> Result<Self, String> {
+        let readonly_roots = readonly_outside_writable(spec, readonly_roots)?;
         let helper = helper_exe_path().ok_or_else(|| {
             "sandbox helper executable not configured (call set_helper_path first)".to_owned()
         })?;
@@ -72,7 +77,7 @@ impl SandboxedFsWorker {
             #[cfg(windows)]
             {
                 let (mxc_child, scratch, stdout, stdin) =
-                    spawn_windows_mxc(&helper, &target_argv, spec, cwd)?;
+                    spawn_windows_mxc(&helper, &target_argv, spec, cwd, &readonly_roots)?;
                 (
                     SandboxBackend::WindowsProcessContainer,
                     None,
@@ -87,14 +92,16 @@ impl SandboxedFsWorker {
             #[cfg(not(windows))]
             {
                 let env = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
-                let launch = prepare_pty_launch(&target_argv, cwd, &env, spec)?;
+                let mut launch = prepare_pty_launch(&target_argv, cwd, &env, spec)?;
+                inject_bwrap_readonly(&mut launch, &readonly_roots)?;
                 let mut cmd = Command::new(&launch.argv[0]);
                 cmd.args(&launch.argv[1..]);
                 if let Some(wrapper_env) = launch.wrapper_env {
                     cmd.env_clear();
                     cmd.envs(wrapper_env);
                 }
-                let (std_child, stdout, stdin) = spawn_std_child(cmd, launch.payload_path.as_ref())?;
+                let (std_child, stdout, stdin) =
+                    spawn_std_child(cmd, launch.payload_path.as_ref())?;
                 (
                     launch.backend,
                     launch.payload_path,
@@ -136,7 +143,9 @@ impl SandboxedFsWorker {
             Ok(FsResponse::Pong { protocol_version }) => Err(format!(
                 "fs-worker protocol mismatch: expected {FS_WORKER_PROTOCOL_VERSION}, got {protocol_version}"
             )),
-            Ok(other) => Err(format!("unexpected fs-worker handshake response: {other:?}")),
+            Ok(other) => Err(format!(
+                "unexpected fs-worker handshake response: {other:?}"
+            )),
             Err(err) => Err(format!("fs-worker handshake failed: {err}")),
         }
     }
@@ -159,6 +168,87 @@ impl SandboxedFsWorker {
             Ok(resp)
         }
     }
+}
+
+fn readonly_outside_writable(
+    spec: &SandboxSpec,
+    roots: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for root in roots {
+        let meta = std::fs::symlink_metadata(root)
+            .map_err(|error| format!("inspect exec log mount {}: {error}", root.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "exec log mount {} is not a real directory",
+                root.display()
+            ));
+        }
+        let covered = spec
+            .writable_roots
+            .iter()
+            .any(|writable| path_key_within(root, writable));
+        if !covered {
+            out.push(root.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn path_key_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    let path = path_key(path);
+    let dir = path_key(dir);
+    if dir.is_empty() {
+        return false;
+    }
+    if path == dir {
+        return true;
+    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    path.starts_with(&dir) && path[dir.len()..].starts_with(sep)
+}
+
+fn path_key(path: &std::path::Path) -> String {
+    let mut text = path
+        .to_string_lossy()
+        .trim_end_matches(['/', '\\'])
+        .to_owned();
+    if cfg!(windows) {
+        text = text.replace('/', "\\").to_ascii_lowercase();
+    }
+    text
+}
+
+#[cfg(not(windows))]
+fn inject_bwrap_readonly(
+    launch: &mut crate::PtySandboxLaunch,
+    roots: &[PathBuf],
+) -> Result<(), String> {
+    if roots.is_empty() || launch.backend != SandboxBackend::LinuxBubblewrap {
+        return Ok(());
+    }
+    let sep = launch
+        .argv
+        .iter()
+        .position(|arg| arg == "--")
+        .ok_or_else(|| {
+            "bwrap fs-worker argv has no -- separator; refusing to drop the exec-log mount"
+                .to_owned()
+        })?;
+    let mut binds = Vec::with_capacity(roots.len() * 3);
+    for root in roots {
+        let text = root
+            .to_str()
+            .ok_or_else(|| format!("exec log mount {} is not utf-8", root.display()))?
+            .to_owned();
+        binds.push("--ro-bind".to_owned());
+        binds.push(text.clone());
+        binds.push(text);
+    }
+    for (offset, arg) in binds.into_iter().enumerate() {
+        launch.argv.insert(sep + offset, arg);
+    }
+    Ok(())
 }
 
 fn spawn_std_child(
@@ -195,6 +285,7 @@ fn spawn_windows_mxc(
     target_argv: &[String],
     spec: &SandboxSpec,
     cwd: Option<&str>,
+    readonly_roots: &[PathBuf],
 ) -> Result<
     (
         crate::mxc::MxcChild,
@@ -212,10 +303,7 @@ fn spawn_windows_mxc(
     static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
     let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
-    let scratch = std::env::temp_dir().join(format!(
-        "qaqh-fs-worker-{}-{seq}",
-        std::process::id()
-    ));
+    let scratch = std::env::temp_dir().join(format!("qaqh-fs-worker-{}-{seq}", std::process::id()));
     std::fs::create_dir_all(&scratch)
         .map_err(|err| format!("create fs-worker scratch dir: {err}"))?;
 
@@ -253,21 +341,18 @@ fn spawn_windows_mxc(
             .iter()
             .any(|rw| helper_verified.is_within(rw) || rw.is_within(&helper_verified))
             || readonly_paths.iter().any(|ro| {
-                VerifiedAbsPath::from_path_native(ro)
-                    .is_ok_and(|ro_v| helper_verified.is_within(&ro_v) || ro_v.is_within(&helper_verified))
+                VerifiedAbsPath::from_path_native(ro).is_ok_and(|ro_v| {
+                    helper_verified.is_within(&ro_v) || ro_v.is_within(&helper_verified)
+                })
             });
         if !helper_covered {
             readonly_paths.push(helper_verified.as_path().to_path_buf());
         }
+        readonly_paths.extend(readonly_roots.iter().cloned());
 
-        let req = MxcRunRequest::new(
-            spec.clone(),
-            target_argv.to_vec(),
-            resolved_cwd,
-            env,
-        )
-        .with_scratch(scratch.clone())
-        .with_readonly(readonly_paths);
+        let req = MxcRunRequest::new(spec.clone(), target_argv.to_vec(), resolved_cwd, env)
+            .with_scratch(scratch.clone())
+            .with_readonly(readonly_paths);
 
         crate::mxc::spawn(req).map_err(|err| format!("spawn sandboxed fs-worker via MXC: {err}"))
     })();

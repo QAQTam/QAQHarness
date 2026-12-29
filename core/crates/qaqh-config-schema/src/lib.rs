@@ -2,6 +2,7 @@
 
 pub mod acp;
 pub mod error;
+pub mod exec_log_path;
 pub mod hooks;
 pub mod image_store;
 pub mod persistent;

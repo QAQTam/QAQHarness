@@ -1,10 +1,9 @@
-
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn exec_output_log_dir(data_dir: &Path, session_id: &str) -> PathBuf {
-    data_dir.join("sessions").join(session_id).join("exec")
+    qaqh_config_schema::exec_log_path::exec_output_log_dir(data_dir, session_id)
 }
 
 pub fn exec_output_log_path_in(
@@ -12,7 +11,7 @@ pub fn exec_output_log_path_in(
     session_id: &str,
     exec_session_id: &str,
 ) -> PathBuf {
-    exec_output_log_dir(data_dir, session_id).join(format!("{exec_session_id}.log"))
+    qaqh_config_schema::exec_log_path::exec_output_log_path(data_dir, session_id, exec_session_id)
 }
 
 pub(crate) fn append_exec_log(path: &Path, text: &str) -> std::io::Result<()> {
