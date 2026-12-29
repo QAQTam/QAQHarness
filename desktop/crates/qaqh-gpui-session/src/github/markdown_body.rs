@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::base::text::MarkdownExtensions;
+use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, SharedString, WeakEntity, div};
 use qaqh_gpui_kit::settings::Typography;
 use qaqh_gpui_kit::theme::Palette;
