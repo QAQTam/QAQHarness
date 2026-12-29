@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::{Context, Entity, Window};
+use gpui_kit::{AppContext as _, Context, Entity, Window};
 use qaqh_github::types::{
     IssueComment, IssueDetail, IssueFilter, IssueSummary, PullDetail, PullFile, PullFilter,
     PullListItem, PullReview, ReleaseDetail, RepoSlug,

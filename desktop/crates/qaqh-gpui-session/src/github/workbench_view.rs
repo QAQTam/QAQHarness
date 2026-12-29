@@ -65,7 +65,7 @@ impl Render for GitHubWorkbenchView {
                 .repo_slug
                 .as_ref()
                 .map(|s| s.name_with_owner())
-                != slug_label.as_deref();
+                != slug_label;
             if slug_changed && slug_label.is_some() {
                 store.ensure_github_repo_tab_loaded(cx);
             }

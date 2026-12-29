@@ -265,7 +265,7 @@ impl SessionStore {
         self.github.repo.pulls_loading = true;
         self.github.repo.pulls_fault = None;
         self.github.repo.pulls_gen = self.github.repo.pulls_gen.wrapping_add(1);
-        let gen = self.github.repo.pulls_gen;
+        let generation = self.github.repo.pulls_gen;
         let filter = self.github.repo.pull_filter;
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
@@ -278,7 +278,7 @@ impl SessionStore {
             .await
             .and_then(|inner| inner);
             let _ = weak.update(cx, |store, cx| {
-                if store.github.repo.pulls_gen != gen {
+                if store.github.repo.pulls_gen != generation {
                     return;
                 }
                 store.github.repo.pulls_loading = false;
@@ -310,7 +310,7 @@ impl SessionStore {
         self.github.repo.pull_detail_loading = true;
         self.github.repo.pull_detail_fault = None;
         self.github.repo.pull_detail_gen = self.github.repo.pull_detail_gen.wrapping_add(1);
-        let gen = self.github.repo.pull_detail_gen;
+        let generation = self.github.repo.pull_detail_gen;
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             let res = run_on_tokio(async move {
@@ -329,7 +329,7 @@ impl SessionStore {
             .await
             .and_then(|inner| inner);
             let _ = weak.update(cx, |store, cx| {
-                if store.github.repo.pull_detail_gen != gen {
+                if store.github.repo.pull_detail_gen != generation {
                     return;
                 }
                 store.github.repo.pull_detail_loading = false;
@@ -351,7 +351,7 @@ impl SessionStore {
         self.github.repo.issues_loading = true;
         self.github.repo.issues_fault = None;
         self.github.repo.issues_gen = self.github.repo.issues_gen.wrapping_add(1);
-        let gen = self.github.repo.issues_gen;
+        let generation = self.github.repo.issues_gen;
         let filter = self.github.repo.issue_filter;
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
@@ -364,7 +364,7 @@ impl SessionStore {
             .await
             .and_then(|inner| inner);
             let _ = weak.update(cx, |store, cx| {
-                if store.github.repo.issues_gen != gen {
+                if store.github.repo.issues_gen != generation {
                     return;
                 }
                 store.github.repo.issues_loading = false;
@@ -397,7 +397,7 @@ impl SessionStore {
         self.github.repo.issue_detail_loading = true;
         self.github.repo.issue_detail_fault = None;
         self.github.repo.issue_detail_gen = self.github.repo.issue_detail_gen.wrapping_add(1);
-        let gen = self.github.repo.issue_detail_gen;
+        let generation = self.github.repo.issue_detail_gen;
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             let res = run_on_tokio(async move {
@@ -412,7 +412,7 @@ impl SessionStore {
             .await
             .and_then(|inner| inner);
             let _ = weak.update(cx, |store, cx| {
-                if store.github.repo.issue_detail_gen != gen {
+                if store.github.repo.issue_detail_gen != generation {
                     return;
                 }
                 store.github.repo.issue_detail_loading = false;
@@ -433,7 +433,7 @@ impl SessionStore {
         self.github.repo.releases_loading = true;
         self.github.repo.releases_fault = None;
         self.github.repo.releases_gen = self.github.repo.releases_gen.wrapping_add(1);
-        let gen = self.github.repo.releases_gen;
+        let generation = self.github.repo.releases_gen;
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             let res = run_on_tokio(async move {
@@ -445,7 +445,7 @@ impl SessionStore {
             .await
             .and_then(|inner| inner);
             let _ = weak.update(cx, |store, cx| {
-                if store.github.repo.releases_gen != gen {
+                if store.github.repo.releases_gen != generation {
                     return;
                 }
                 store.github.repo.releases_loading = false;
