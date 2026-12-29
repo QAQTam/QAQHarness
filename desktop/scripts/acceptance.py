@@ -64,6 +64,11 @@ def send_cmd(proc: subprocess.Popen[str], cmd: str) -> dict:
 
 
 def capture_screenshot(proc: subprocess.Popen[str], path: pathlib.Path, env: dict[str, str]) -> str:
+    # `gpui 0.3.0` / `gpui-fast 0.1.25` do not implement `render_to_image` on Linux,
+    # and issuing `screenshot` there latches `gpui_kit::driver`'s exit code to 1 on quit.
+    if sys.platform.startswith("linux") and shutil.which("import") and env.get("DISPLAY"):
+        subprocess.run(["import", "-window", "root", str(path)], env=env, check=True, timeout=30)
+        return "x11-import"
     reply = send_cmd(proc, f"screenshot {path}")
     if reply.get("ok"):
         return "driver"
