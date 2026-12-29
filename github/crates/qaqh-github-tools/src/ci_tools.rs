@@ -21,7 +21,7 @@ const MAX_LOG_CHARS: usize = 16 * 1024;
 const DEFAULT_LOG_LINES: usize = 120;
 const MAX_LOG_LINES: usize = 400;
 
-const READ_NET_CAPS: ToolCapabilities = ToolCapabilities {
+pub(crate) const READ_NET_CAPS: ToolCapabilities = ToolCapabilities {
     concurrency: Concurrency::Parallel,
     streaming: false,
     cancel_grace: Duration::from_secs(2),
@@ -486,7 +486,7 @@ impl AsyncTool for GitHubCiControlTool {
     }
 }
 
-fn resolve_repo_slug(
+pub(crate) fn resolve_repo_slug(
     explicit: Option<&str>,
     workspace_root: &Path,
 ) -> Result<RepoSlug, qaqh_tool_core::v2::ToolFailure> {
