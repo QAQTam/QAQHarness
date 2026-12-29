@@ -112,7 +112,7 @@ fn bundled_qaqh_a2ui_skill_example_compiles_cleanly() {
 }
 
 #[test]
-fn a2ui_is_direct_in_standard_mode_and_discoverable_via_semantic_tool_search() {
+fn a2ui_is_direct_in_standard_mode_and_discoverable_via_semantic_tool_load() {
     let host = std::sync::Arc::new(crate::workspace::todo::MemoryTodoHost::default());
     let manager = crate::workspace::registration::build_tool_manager(host);
     let mut guard = manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -127,7 +127,7 @@ fn a2ui_is_direct_in_standard_mode_and_discoverable_via_semantic_tool_search() {
         let hits = guard.search_tools(query, 5);
         assert!(
             hits.iter().any(|hit| hit.name == "a2ui" && hit.exposure == "direct"),
-            "tool_search({query:?}) must discover direct `a2ui` tool, got: {:?}",
+            "tool_load({query:?}) must discover direct `a2ui` tool, got: {:?}",
             hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>()
         );
     }

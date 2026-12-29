@@ -10,7 +10,7 @@ use qaqh_tool_core::v2::{
 use qaqh_tool_core::{ToolCallContext, ToolExecutionError, ToolRisk};
 
 use crate::workspace::ask_user::AskTool;
-use crate::workspace::manager::{TOOL_SEARCH_NAME, ToolManager, ToolSearchArgs};
+use crate::workspace::manager::{TOOL_LOAD_NAME, ToolLoadArgs, ToolManager};
 use crate::workspace::skill::SkillListTool;
 use crate::workspace::todo::typed::{TodoUpdateTool, TodoWriteTool};
 use crate::workspace::a2ui::tool::A2uiTool;
@@ -304,18 +304,18 @@ impl AsyncTool for SkillListTool {
     }
 }
 
-pub struct ToolSearchToolV2 {
+pub struct ToolLoadToolV2 {
     pub manager: Weak<Mutex<ToolManager>>,
 }
 
-impl AsyncTool for ToolSearchToolV2 {
-    type Args = ToolSearchArgs;
+impl AsyncTool for ToolLoadToolV2 {
+    type Args = ToolLoadArgs;
 
     fn spec(&self) -> ToolSpec {
         spec_of(
-            TOOL_SEARCH_NAME,
+            TOOL_LOAD_NAME,
             ToolDomain::ControlPlane,
-            "Search deferred tools and parameter schemas by keyword or `*`; call hits directly.",
+            "Search or load deferred tools into the next request by keyword, exact names, or `*` catalog.",
             ToolCategory::Read,
             ToolRisk::ReadOnly,
             READ_ONLY,
@@ -338,8 +338,6 @@ impl AsyncTool for ToolSearchToolV2 {
         let manager = Weak::clone(&self.manager);
         let _ = ctx;
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
-            let query = args.query.clone();
-            let max_results = args.max_results.max(1) as usize;
             match manager.upgrade() {
                 None => Err(qaqh_tool_core::v2::ToolFailure::new(
                     qaqh_tool_core::v2::ErrorStage::Execution,
@@ -352,15 +350,29 @@ impl AsyncTool for ToolSearchToolV2 {
                     let manager = manager_arc
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let hits = manager.search_tools(&query, max_results);
+                    let resolution = manager.resolve_load(&args).map_err(|reason| {
+                        qaqh_tool_core::v2::ToolFailure::new(
+                            qaqh_tool_core::v2::ErrorStage::ArgsDecode,
+                            qaqh_tool_core::v2::ToolErrorCode::field_violation(),
+                            qaqh_tool_core::v2::ErrorDetail::PolicyDenied { reason },
+                        )
+                    })?;
+                    let usage = if resolution.catalog_only {
+                        "Call `tool_load` with `names` or a keyword `query` to activate specific tools."
+                    } else {
+                        "Loaded tools are declared on the next request; call them directly by exact name."
+                    };
                     let response = serde_json::json!({
                         "status": "ok",
-                        "query": query,
-                        "hits": hits,
-                        "usage": "Call any listed tool directly by its exact name using the parameters schema above.",
+                        "catalog_only": resolution.catalog_only,
+                        "loaded": resolution.loaded,
+                        "already_direct": resolution.already_direct,
+                        "not_found": resolution.not_found,
+                        "hits": resolution.hits,
+                        "usage": usage,
                     });
                     Ok(ToolArtifact::ControlAck {
-                        tool: TOOL_SEARCH_NAME.to_string(),
+                        tool: TOOL_LOAD_NAME.to_string(),
                         message: response.to_string(),
                     })
                 }
@@ -384,7 +396,7 @@ pub fn v2_tools(
     {
         tools.push(ErasedAsyncTool::erase(SkillListTool));
         tools.push(ErasedAsyncTool::erase(A2uiTool));
-        tools.push(ErasedAsyncTool::erase(ToolSearchToolV2 { manager }));
+        tools.push(ErasedAsyncTool::erase(ToolLoadToolV2 { manager }));
 
     }
     #[cfg(not(feature = "local-fs"))]
@@ -447,7 +459,7 @@ mod tests {
                 "todo_update",
                 "skill_list",
                 "a2ui",
-                "tool_search",
+                "tool_load",
             ]
         );
     }

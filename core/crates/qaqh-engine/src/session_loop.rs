@@ -49,7 +49,7 @@ pub struct SessionLoop {
 
     pub(crate) suspended_batch: Mutex<Option<crate::tool_batch::SuspendedBatch>>,
 
-    pub(crate) discovered_tools: Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) discovered_tools: Mutex<crate::tool_discovery::DiscoveredTools>,
 
     pub(crate) suspend_answer: Arc<Mutex<Option<(qaqh_protocol::InteractionId, crate::interaction_ctrl::ResumeAnswer)>>>,
 
@@ -91,7 +91,7 @@ impl SessionLoop {
             tool_interaction_host: std::sync::OnceLock::new(),
             handoff_claim: Mutex::new(None),
             suspended_batch: Mutex::new(None),
-            discovered_tools: Mutex::new(std::collections::BTreeSet::new()),
+            discovered_tools: Mutex::new(crate::tool_discovery::DiscoveredTools::default()),
             suspend_answer: Arc::new(Mutex::new(None)),
             successor_hook: RwLock::new(None),
             ptc_host: crate::ptc_host::SessionPtcHost::default(),

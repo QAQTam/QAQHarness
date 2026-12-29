@@ -187,6 +187,9 @@ pub(crate) fn merge_dsaccount_model(
             image_input,
             native_web_search,
             reasoning,
+            deferred_tools: existing
+                .map(|m| m.capabilities.deferred_tools.clone())
+                .unwrap_or_default(),
         },
         defaults: ModelDefaults {
             max_output_tokens: existing
@@ -395,6 +398,7 @@ mod tests {
                             image_input: false,
                             native_web_search: false,
                             reasoning: true,
+                            deferred_tools: Default::default(),
                         },
                         defaults: ModelDefaults {
                             max_output_tokens: Some(32_000),

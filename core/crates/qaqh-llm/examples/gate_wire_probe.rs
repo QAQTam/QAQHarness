@@ -197,6 +197,7 @@ async fn probe() {
         &provider,
         messages,
         Some(tools()),
+        None,
         16384,
         Some(effort),
         None,

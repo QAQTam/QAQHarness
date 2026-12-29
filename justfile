@@ -146,16 +146,16 @@ hs01 base="main":
 hs05:
     CARGO_TARGET_DIR="{{core_target}}" QAQH_GPUI_TARGET_DIR="{{desktop_target}}" QAQH_BRIDGE_JOBS="{{test_jobs_raw}}" bash scripts/hard-standard-gpui-bridge.sh
 
-# 桌面端单测（wire / render / session）
+# 桌面端单测（wire / kit / render / session / shell）
 [unix]
 [working-directory: 'desktop']
 test-desktop:
-    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" cargo test --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-kit -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui-shell
 
 [windows]
 [working-directory: 'desktop']
 test-desktop:
-    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "{{guard_ps1}}"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $env:CARGO_TARGET_DIR = "{{desktop_target}}"; cargo test --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-kit -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui-shell
 
 # 核心单测（qaqh-core）
 [unix]
@@ -172,7 +172,7 @@ test-core:
 [unix]
 [working-directory: 'desktop']
 nextest-desktop:
-    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" cargo nextest run --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui
+    bash "{{guard_sh}}" && CARGO_TARGET_DIR="{{desktop_target}}" cargo nextest run --locked {{test_jobs_flag}} -p qaqh-gpui-wire -p qaqh-gpui-kit -p qaqh-gpui-render -p qaqh-gpui-session -p qaqh-gpui-shell -p qaqh-gpui
 
 [unix]
 [working-directory: 'core']

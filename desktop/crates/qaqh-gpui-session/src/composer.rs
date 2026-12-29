@@ -271,6 +271,8 @@ fn solid_round_button(
                 .active(hover),
         )
         .icon(Icon::new(icon).text_color(fg))
+        .accessibility_id(id)
+        .accessibility_label(tooltip)
         .tooltip(tooltip)
         .on_click(listener);
     let button = if disabled {
@@ -1560,6 +1562,8 @@ pub fn render(store: &SessionStore, cx: &mut Context<SessionStore>, t: &Palette)
                         .flex_col()
                         .child(
                             Textarea::new(&store.composer)
+                                .accessibility_id("composer-input")
+                                .aria_label("消息输入框")
                                 .appearance(false)
                                 .bordered(false)
                                 .on_paste(move |item, window, cx| {

@@ -270,13 +270,13 @@ fn base_registry_omits_subagent_and_collaboration_tools() {
                 .search_tools(name, 100)
                 .iter()
                 .all(|hit| hit.name != name),
-            "{name} must not be discoverable through tool_search"
+            "{name} must not be discoverable through tool_load"
         );
     }
     for name in [
         "read",
         "exec_command",
-        "tool_search",
+        "tool_load",
         "todo_write",
         "todo_update",
     ] {
@@ -347,13 +347,13 @@ fn schema_descriptions_are_clean_and_telegraphic() {
 }
 
 #[tokio::test]
-async fn tool_search_returns_schema_without_promoting_surface() {
+async fn tool_load_catalog_is_compact_and_does_not_promote_surface() {
     use std::sync::Arc;
     use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
     use qaqh_tool_core::v2::{ErasedAsyncTool, ToolArtifact};
     use qaqh_tool_core::ToolCallContext;
     use qaqh_tools::workspace::todo::MemoryTodoHost;
-    use qaqh_tools::workspace::v2::ToolSearchToolV2;
+    use qaqh_tools::workspace::v2::ToolLoadToolV2;
 
     let manager = build_tool_manager(Arc::new(MemoryTodoHost::default()));
     manager
@@ -376,21 +376,39 @@ async fn tool_search_returns_schema_without_promoting_surface() {
         official_web: None,
         source: ToolCallSource::Model,
     });
-    let tool = ErasedAsyncTool::erase(ToolSearchToolV2 {
+    let tool = ErasedAsyncTool::erase(ToolLoadToolV2 {
         manager: Arc::downgrade(&manager),
     });
     let artifact = tool
-        .run(ctx, &serde_json::json!({ "query": "copy" }))
+        .run(ctx.clone(), &serde_json::json!({ "query": "*" }))
         .expect("decode ok")
         .await
         .expect("run ok");
     let ToolArtifact::ControlAck { tool: name, message } = artifact else {
-        panic!("tool_search must produce ControlAck");
+        panic!("tool_load must produce ControlAck");
     };
-    assert_eq!(name, "tool_search");
-    assert!(message.contains("copy_range"));
-    assert!(message.contains("parameters"));
-    assert!(message.contains("Call any listed tool directly by its exact name"));
+    assert_eq!(name, "tool_load");
+    let catalog: serde_json::Value = serde_json::from_str(&message).expect("json");
+    assert_eq!(catalog["catalog_only"], true);
+    assert_eq!(catalog["loaded"], serde_json::json!([]));
+    assert!(
+        !message.contains("\"parameters\""),
+        "tool_load must not bloat context with raw parameter schemas"
+    );
+
+    let artifact = tool
+        .run(ctx, &serde_json::json!({ "names": ["copy_range"] }))
+        .expect("decode ok")
+        .await
+        .expect("run ok");
+    let ToolArtifact::ControlAck { tool: name, message } = artifact else {
+        panic!("tool_load must produce ControlAck");
+    };
+    assert_eq!(name, "tool_load");
+    let loaded: serde_json::Value = serde_json::from_str(&message).expect("json");
+    assert_eq!(loaded["catalog_only"], false);
+    assert_eq!(loaded["loaded"], serde_json::json!(["copy_range"]));
+    assert!(!message.contains("\"parameters\""));
     let defs = manager
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -401,6 +419,6 @@ async fn tool_search_returns_schema_without_promoting_surface() {
     );
     assert!(
         !defs.iter().any(|d| d.function.name == "copy_range"),
-        "Route B keeps deferred tools out of direct defs"
+        "tool_load must not mutate frozen direct defs; AppendTools projects at request time"
     );
 }

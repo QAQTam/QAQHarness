@@ -44,10 +44,12 @@ pub enum ExitDecision {
     ///
     /// 与 [`Self::Cancel`] 区分：用户没做选择，必须让主窗给出可操作提示，
     /// 否则托盘「退出」会表现成"点了没反应"。
+    #[cfg(target_os = "linux")]
     DialogUnavailable,
 }
 
 /// 缺对话框组件时给用户的提示（与 `scripts/arch_package.py` 的 optdepends 对齐）。
+#[cfg(target_os = "linux")]
 pub(crate) const DIALOG_UNAVAILABLE_HINT: &str =
     "缺少原生对话框组件：请安装 kdialog（KDE）或 zenity / yad，再重试退出";
 

@@ -44,10 +44,25 @@ fn build_id() -> String {
 pub fn path() -> PathBuf {
     let root = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty())
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        })
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                .join(".local")
-                .join("state")
+            let base = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(std::env::temp_dir);
+            base.join(".local").join("state")
         });
     root.join("qaqh-gpui").join("events.jsonl")
 }

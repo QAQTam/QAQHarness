@@ -176,7 +176,7 @@ fn live_tool_name_phrase(name: &str, args_json: Option<&str>) -> String {
             "改写代码".to_owned()
         }
         "delete" => "清理文件".to_owned(),
-        "glob" | "grep" | "search" | "tool_search" => "检索代码".to_owned(),
+        "glob" | "grep" | "search" | "tool_load" => "检索代码".to_owned(),
         "web_fetch" => "查阅网页".to_owned(),
         "todo" | "todo_write" | "todo_create" | "todo_update" | "todo_list" => {
             "同步进度".to_owned()

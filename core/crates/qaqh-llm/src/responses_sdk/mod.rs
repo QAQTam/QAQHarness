@@ -870,6 +870,7 @@ pub async fn chat_stream_responses(
     model: &str,
     messages: Vec<Message>,
     tools: Option<Vec<ToolDef>>,
+    deferred_tools: Option<Vec<ToolDef>>,
     max_tokens: u32,
     effort: Option<String>,
     user_id: Option<String>,
@@ -885,9 +886,31 @@ pub async fn chat_stream_responses(
     }
     let policy = GateRetryPolicy::from_spec(provider.retry.as_ref());
     let options = build_options_with_user(provider, user_id.as_deref(), &policy);
-    let request = build_request(
+    let mut request = build_request(
         provider, projected, tools, max_tokens, effort, user_id, true,
     );
+    request.deferred_tools_mode = provider.deferred_tools_mode;
+    if provider.deferred_tools_mode
+        == qaqh_config_schema::provider::DeferredToolsMode::ResponsesToolSearch
+    {
+        request.deferred_tools = deferred_tools
+            .unwrap_or_default()
+            .into_iter()
+            .map(|td| {
+                ToolSpec::new(
+                    provider_function_name(&td.function.name, &provider.responses_compat)
+                        .to_string(),
+                    td.function.description,
+                    sanitize_openai_schema(&td.function.parameters),
+                )
+            })
+            .collect();
+    } else if deferred_tools.as_ref().is_some_and(|list| !list.is_empty()) {
+        return Err(anyhow::anyhow!(
+            "deferred_tools provided for responses wire with incompatible mode {:?}",
+            provider.deferred_tools_mode
+        ));
+    }
     let (adapter, hub) = build_adapter(provider, model, &policy);
 
     let mut attempt = 0u32;

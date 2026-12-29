@@ -58,6 +58,7 @@ mod spill_gate_tests;
 pub(crate) mod team;
 mod todo_host;
 pub(crate) mod tool_batch;
+pub(crate) mod tool_discovery;
 pub(crate) mod tool_interaction_host;
 pub(crate) mod tool_dispatch;
 #[cfg(feature = "local-exec")]

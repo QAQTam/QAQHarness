@@ -7,6 +7,9 @@ mod audit;
 #[path = "integration/cancellation.rs"]
 mod cancellation;
 
+#[path = "integration/deferred_tools_fail_closed.rs"]
+mod deferred_tools_fail_closed;
+
 #[path = "integration/endpoint_dispatch.rs"]
 mod endpoint_dispatch;
 

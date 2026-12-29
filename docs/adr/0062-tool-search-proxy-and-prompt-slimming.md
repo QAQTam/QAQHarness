@@ -1,6 +1,6 @@
 # ADR-0062: Route B `tool_search` 延迟工具发现与首轮上下文瘦身
 
-状态: `已采纳并实施 · 2026-12-02 · 修订 2026-12-06（退役 `tool_call` 代理）` · 依据 [AGENTS.md](../../AGENTS.md)（第 1、2、3、5、8、10、12、13 条）、[ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md) · **决策人：仓库所有者**
+状态: `部分已取代 by ADR-0097`（原 `已采纳并实施 · 2026-12-02 · 修订 2026-12-06`；**`tool_search` 命名、Route B 绝对冻结 `body["tools"]` 与「直呼未声明工具」三项决策已由 [ADR-0097](0097-tool-load-and-dual-gated-deferred-tools.md) 废止并替代；Prompt 瘦身、`Standard` 14 工具直连白名单与懒加载 Skills 保留**） · 依据 [AGENTS.md](../../AGENTS.md)（第 1、2、3、5、8、10、12、13 条）、[ADR-0045](0045-core-vocab-tool-mode-and-catalog.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md) · **决策人：仓库所有者**
 
 > 一句话：为消除新建会话首轮底噪膨胀（`~9,008 tokens` / `37.1 KB`），在 `Standard` 模式下采用 **Route B（固定 `body["tools"]` + `tool_search` 按需检索 Schema + 模型直呼已揭示工具）**，并将所有工具描述改写为精简短述、字段描述仅留必要调用提示、教学型长规则迁入按需 `skills`（取消 `qaqh-ask`/`qaqh-exec` 全文内联，去掉冗余 `[Tool routing]` / `[Apply patch]` / `[Environment].tools`），在不破坏 KV Prompt Cache 前缀命中的前提下将首轮开销压低 ~70%。
 
