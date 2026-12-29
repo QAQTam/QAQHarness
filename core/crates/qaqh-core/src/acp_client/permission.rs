@@ -138,6 +138,7 @@ pub(super) fn to_interaction_view(
             risk: "medium".to_string(),
             consequence: "放行后 ACP Agent 可继续执行该工具".to_string(),
         }),
+        auth: None,
         expires_at_ms: None,
     }
 }

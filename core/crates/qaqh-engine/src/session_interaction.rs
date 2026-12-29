@@ -185,6 +185,7 @@ pub(crate) fn build_permission_view(
         choices,
         questions: vec![],
         permission: Some(details.clone()),
+        auth: None,
         expires_at_ms: None,
     }
 }
@@ -223,6 +224,7 @@ pub(crate) fn build_ask_view(
             })
             .collect(),
         permission: None,
+        auth: None,
         expires_at_ms: None,
     }
 }

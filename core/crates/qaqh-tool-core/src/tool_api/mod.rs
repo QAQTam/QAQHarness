@@ -4,6 +4,7 @@ pub mod capabilities;
 pub mod context;
 pub mod descriptor;
 pub mod error;
+pub mod interaction;
 pub mod lenient;
 pub mod official_web;
 pub mod schema;
@@ -23,4 +24,5 @@ pub use official_web::{OfficialHit, OfficialPage, OfficialWebBackend, OfficialWe
 pub use error::{
     FatalToolError, ToolError, ToolErrorCode, ToolErrorCodeError, ToolErrorKind, ToolExecutionError,
 };
+pub use interaction::{ActiveAuthInteraction, BoxInteractionFuture, ToolInteractionHost};
 pub use crate::tool_payload::ToolStatus;

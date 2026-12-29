@@ -359,7 +359,20 @@ pub struct PermissionRequestView {
     pub consequence: String,
 }
 
-/// 交互请求视图（审批 / Ask）。
+/// 结构化可信认证交互详情（由后端工具强类型构造，模型不可篡改 URL/验证码，防钓鱼）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthInteractionView {
+    /// 认证提供方标识（例如 `"github"`）。
+    pub provider: String,
+    /// OAuth Device Flow 用户验证码（例如 `"ABCD-1234"`）。
+    pub user_code: String,
+    /// 权威授权页面链接（仅由后端受信任代码提供）。
+    pub verification_uri: String,
+    /// 申请的权限范围列表（只读展示给用户核对）。
+    pub scopes: Vec<String>,
+}
+
+/// 交互请求视图（审批 / Ask / 可信认证）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteractionView {
     /// 交互 id。
@@ -368,7 +381,7 @@ pub struct InteractionView {
     pub turn_id: Option<TurnId>,
     /// 交互种类。
     pub kind: InteractionKind,
-    /// 若为工具权限审批，关联的工具调用 id。
+    /// 若为工具权限审批或工具交互，关联的工具调用 id。
     pub tool_call_id: Option<ToolCallId>,
     /// 标题。
     pub title: String,
@@ -382,6 +395,8 @@ pub struct InteractionView {
     pub questions: Vec<AskQuestionView>,
     /// 结构化权限审批详情（`kind == Permission` 时提供）。
     pub permission: Option<PermissionRequestView>,
+    /// 结构化可信认证详情（`kind == Auth` 时提供）。
+    pub auth: Option<AuthInteractionView>,
     /// 到期时刻（毫秒；`None` = 不超时）。
     pub expires_at_ms: Option<u64>,
 }
@@ -393,6 +408,8 @@ pub enum InteractionKind {
     Permission,
     /// 自由问答。
     Ask,
+    /// 可信登录/授权卡片（例如 GitHub OAuth Device Flow）。
+    Auth,
 }
 
 /// 交互处置结果。
@@ -413,7 +430,12 @@ pub enum InteractionResolution {
         /// 各题回答列表。
         answers: Vec<AskAnswer>,
     },
-    /// 用户主动关闭/忽略 Ask。
+    /// 认证完成（仅回传非敏感账号标识，绝不含 token/cookie 明文）。
+    AuthCompleted {
+        /// 已登录账号名（如有）。
+        account: Option<String>,
+    },
+    /// 用户主动关闭/取消交互。
     Dismissed,
     /// 超时/系统取消。
     Abandoned,

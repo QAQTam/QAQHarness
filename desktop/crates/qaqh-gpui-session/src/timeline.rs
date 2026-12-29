@@ -3490,6 +3490,9 @@ impl Render for SessionStore {
                         &t,
                     ));
                 }
+                InteractionKind::Auth => {
+                    pending_interactions.push(crate::auth_card::render(interaction, &t, cx));
+                }
             }
         }
 

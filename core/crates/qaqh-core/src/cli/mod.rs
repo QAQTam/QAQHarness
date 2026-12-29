@@ -28,9 +28,18 @@ pub fn run() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("serve") => serve(&args[1..]),
-        Some("run") => std::process::exit(oneshot::run(&args[1..])),
-        Some("acp") => acp(),
+        Some("serve") => {
+            register_builtin_host_tools();
+            serve(&args[1..])
+        }
+        Some("run") => {
+            register_builtin_host_tools();
+            std::process::exit(oneshot::run(&args[1..]))
+        }
+        Some("acp") => {
+            register_builtin_host_tools();
+            acp()
+        }
         Some("status") => ops::status(),
         Some("stop") => ops::stop(),
         Some("todo") => std::process::exit(ops::todo_cli(&args[1..])),
@@ -50,6 +59,16 @@ pub fn run() {
         }
         None => std::process::exit(tui::run(&args)),
     }
+}
+
+fn register_builtin_host_tools() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        qaqh_engine::host_tools::register_host_tool_factory(std::sync::Arc::new(|host| {
+            let on_saved = std::sync::Arc::new(github::sync_default_mcp_from_store);
+            qaqh_github_tools::build_github_tools(host, Some(on_saved))
+        }));
+    });
 }
 
 fn serve(args: &[String]) {

@@ -5972,6 +5972,7 @@ version = "27.13.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "futures-util",
  "qaqh-github-types",
  "reqwest 0.13.5",
  "serde",
@@ -5979,6 +5980,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "windows-sys 0.61.2",
 ]
 

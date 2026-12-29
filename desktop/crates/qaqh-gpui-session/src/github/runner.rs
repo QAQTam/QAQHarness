@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use gpui_kit::AsyncApp;
-use qaqh_github::auth::{DeviceCodeResponse, FileCredentialStore, OAuthAppConfig};
+use qaqh_github::auth::{CdpLoginConfig, DeviceCodeResponse, FileCredentialStore, OAuthAppConfig};
 use qaqh_github::types::{AuthSnapshot, RepoSlug};
 use qaqh_github::{GitHubClient, GitHubClientConfig};
 
@@ -105,6 +105,17 @@ pub async fn finish_device_login(
     run_on_tokio(async move {
         client
             .finish_oauth_device_flow(&device, &cancel)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn capture_web_session_cdp(cancel: Arc<AtomicBool>) -> Result<AuthSnapshot, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        client
+            .capture_web_session_via_cdp(&CdpLoginConfig::default(), &cancel)
             .await
             .map_err(|err| err.to_string())
     })

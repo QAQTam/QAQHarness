@@ -616,6 +616,7 @@ pub(crate) fn permission_interaction(
         choices: Vec::new(),
         questions: Vec::new(),
         permission: None,
+        auth: None,
         expires_at_ms: None,
     }
 }

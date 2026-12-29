@@ -147,6 +147,7 @@ impl SessionOwner {
         let kind = match interaction.kind {
             qaqh_protocol::InteractionKind::Permission => "permission",
             qaqh_protocol::InteractionKind::Ask => "ask",
+            qaqh_protocol::InteractionKind::Auth => "auth",
         };
         let row = db_store::interactions::NewInteraction {
             interaction_id: interaction_id.clone(),

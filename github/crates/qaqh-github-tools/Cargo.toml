@@ -1,0 +1,19 @@
+[package]
+name = "qaqh-github-tools"
+description = "Native QAQHarness AsyncTool bindings for GitHub auth (with trusted HITL login card) and live/REST CI inspection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qaqh-github = { path = "../qaqh-github" }
+qaqh-protocol = { path = "../../../core/crates/qaqh-protocol" }
+qaqh-tool-core = { path = "../../../core/crates/qaqh-tool-core" }
+chrono = { workspace = true }
+schemars = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

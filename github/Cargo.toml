@@ -6,6 +6,7 @@ members = [
     "crates/qaqh-github-api",
     "crates/qaqh-github-live",
     "crates/qaqh-github",
+    "crates/qaqh-github-tools",
 ]
 
 [workspace.package]

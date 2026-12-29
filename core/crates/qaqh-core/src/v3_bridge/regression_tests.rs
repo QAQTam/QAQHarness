@@ -529,6 +529,7 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
             risk: "medium".into(),
             consequence: "Modifies Cargo.toml".into(),
         }),
+        auth: None,
         expires_at_ms: Some(9_999),
     };
 

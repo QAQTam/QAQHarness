@@ -11,8 +11,8 @@ use crate::store::SessionStore;
 use super::live_tail::LiveTailState;
 use super::pulse::PulseState;
 use super::runner::{
-    GhAuthStatus, cancel_workflow_run, check_auth_status, clear_credentials, finish_device_login,
-    rerun_failed_jobs, start_device_login,
+    GhAuthStatus, cancel_workflow_run, capture_web_session_cdp, check_auth_status,
+    clear_credentials, finish_device_login, rerun_failed_jobs, start_device_login,
 };
 
 #[derive(Clone, Debug)]
@@ -29,6 +29,7 @@ pub struct GitHubSessionState {
     pub device_login_starting: bool,
     pub device_login: Option<DeviceLoginState>,
     pub device_login_error: Option<String>,
+    pub web_login_cancel: Option<Arc<AtomicBool>>,
     pub action_busy: bool,
     pub action_notice: Option<String>,
     pub pulse: PulseState,
@@ -132,8 +133,48 @@ impl SessionStore {
         if let Some(state) = self.github.device_login.take() {
             state.cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(cancel) = self.github.web_login_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.github.device_login_starting = false;
         self.github.device_login_error = None;
+        cx.notify();
+    }
+
+    pub fn start_github_web_cdp_login(&mut self, cx: &mut Context<Self>) {
+        if self.github.web_login_cancel.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        self.github.web_login_cancel = Some(cancel);
+        self.github.action_notice =
+            Some("已拉起本机浏览器（CDP），请在弹出窗口登录 GitHub…".into());
+        let weak = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            let result = capture_web_session_cdp(cancel_bg).await;
+            let _ = weak.update(cx, |store, cx| {
+                store.github.web_login_cancel = None;
+                match result {
+                    Ok(snap) => {
+                        store.github.action_notice =
+                            Some("已采集 GitHub 网页登录态，运行中 CI 实时流已解锁".into());
+                        if snap.capabilities.has_oauth_token {
+                            store.github.auth_status = Some(GhAuthStatus::Ready {
+                                login: snap.login,
+                                has_web_session: snap.capabilities.has_web_session,
+                            });
+                        }
+                        store.sync_github_live_tail(cx);
+                    }
+                    Err(err) => {
+                        store.github.action_notice = Some(format!("网页登录未完成：{err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 

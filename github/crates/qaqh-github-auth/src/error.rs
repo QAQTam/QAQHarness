@@ -22,4 +22,6 @@ pub enum AuthError {
     Expired,
     #[error("user denied OAuth authorization")]
     AccessDenied,
+    #[error("CDP web login failed: {0}")]
+    Cdp(String),
 }

@@ -23,6 +23,7 @@ uuid = { version = "1", features = ["v4"] }
 qaqh-config = { path = "../qaqh-config" }
 qaqh-config-schema = { path = "../qaqh-config-schema" }
 qaqh-github = { path = "../../../github/crates/qaqh-github" }
+qaqh-github-tools = { path = "../../../github/crates/qaqh-github-tools" }
 chrono = { workspace = true }
 ulid = { workspace = true }
 qaqh-mcp = { path = "../qaqh-mcp", optional = true }

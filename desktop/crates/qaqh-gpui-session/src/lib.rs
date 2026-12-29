@@ -11,6 +11,7 @@ pub mod acp_controls;
 pub(crate) mod activity_phrase;
 pub mod ask_dock;
 pub mod attachments;
+pub(crate) mod auth_card;
 pub mod blob_cache;
 pub mod code_panel;
 pub mod composer;

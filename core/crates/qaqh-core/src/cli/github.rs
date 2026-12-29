@@ -6,7 +6,7 @@ use qaqh_config::config::{McpConfig, McpServerConfig, McpServerOrigin, McpTransp
 use qaqh_config::secrets::SecretStore;
 use qaqh_config_schema::ConfigStore;
 use qaqh_github::auth::{
-    FileCredentialStore, OAuthAppConfig, WebSession, default_credentials_path,
+    CdpLoginConfig, FileCredentialStore, OAuthAppConfig, WebSession, default_credentials_path,
 };
 use qaqh_github::{GitHubClient, GitHubClientConfig};
 
@@ -17,13 +17,14 @@ const DEFAULT_TOOLSETS: &str = "repos,pull_requests,issues,actions";
 pub(super) fn github_cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("login") => run_login(),
+        Some("login-web") => run_login_web(),
         Some("import-web") => run_import_web(args.get(1..).unwrap_or_default()),
         Some("status") => run_status(),
         Some("sync-mcp") => run_sync_mcp(args.get(1..).unwrap_or_default()),
         Some("logout") => run_logout(),
         _ => {
             eprintln!(
-                "usage: qaqh github <login|import-web <storage-state.json>|status|sync-mcp [--toolsets LIST] [--readonly] [--local-bin PATH]|logout>"
+                "usage: qaqh github <login|login-web|import-web <storage-state.json>|status|sync-mcp [--toolsets LIST] [--readonly] [--local-bin PATH]|logout>"
             );
             2
         }
@@ -78,6 +79,43 @@ fn run_login() -> i32 {
             }
             Err(err) => {
                 eprintln!("github login: authorization failed: {err}");
+                1
+            }
+        }
+    })
+}
+
+fn run_login_web() -> i32 {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("github login-web: failed to build tokio runtime: {err}");
+            return 1;
+        }
+    };
+    let client = build_client();
+    println!("Launching local Edge/Chrome via CDP for GitHub login...");
+    println!("Sign in to GitHub in the popup window; it will close automatically once captured.");
+    rt.block_on(async move {
+        let cancel = AtomicBool::new(false);
+        match client
+            .capture_web_session_via_cdp(&CdpLoginConfig::default(), &cancel)
+            .await
+        {
+            Ok(snap) => {
+                println!(
+                    "Captured GitHub web session (has_oauth={}, has_web_session={}, store={})",
+                    snap.capabilities.has_oauth_token,
+                    snap.capabilities.has_web_session,
+                    default_credentials_path().display()
+                );
+                0
+            }
+            Err(err) => {
+                eprintln!("github login-web: {err}");
                 1
             }
         }
@@ -227,6 +265,27 @@ fn run_sync_mcp(args: &[String]) -> i32 {
         "Synced GitHub OAuth token into ~/.qaqh/secrets.toml (${{secret:{MCP_SECRET_NAME}}}) and configured [mcp.servers.{MCP_SERVER_NAME}]"
     );
     0
+}
+
+pub(super) fn sync_default_mcp_from_store() -> Result<(), String> {
+    let token = build_client()
+        .oauth_token()
+        .map_err(|err| format!("read oauth token: {err}"))?;
+    let config_store = ConfigStore::default_location();
+    let secrets = SecretStore::default_location();
+    let mut config = qaqh_config::Config::load().map_err(|err| format!("load config: {err}"))?;
+    sync_token_into_mcp_config(
+        token.access_token(),
+        DEFAULT_TOOLSETS,
+        false,
+        None,
+        &mut config.mcp,
+        &secrets,
+    )?;
+    config
+        .save_with(&config_store, &secrets)
+        .map_err(|err| format!("save config: {err}"))?;
+    Ok(())
 }
 
 fn build_remote_mcp_url(toolsets: &str, readonly: bool) -> Result<String, String> {

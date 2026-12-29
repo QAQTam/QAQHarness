@@ -14,11 +14,11 @@ pub mod tool_payload;
 pub mod v2;
 
 pub use tool_api::{
-    Concurrency, DescriptorError, FatalToolError, Namespace, NativeTextRepresentation, OfficialHit,
-    OfficialPage, OfficialWebBackend, OfficialWebTools, OutputBudget, PathArg, SandboxMode,
-    SandboxSpec, ToolCallContext, ToolCallSource, ToolCapabilities, ToolDescriptor, ToolError,
-    ToolErrorCode, ToolErrorCodeError, ToolErrorKind, ToolExecutionError, ToolExposure, ToolName,
-    ToolSource, ToolStatus,
+    ActiveAuthInteraction, Concurrency, DescriptorError, FatalToolError, Namespace,
+    NativeTextRepresentation, OfficialHit, OfficialPage, OfficialWebBackend, OfficialWebTools,
+    OutputBudget, PathArg, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    ToolCapabilities, ToolDescriptor, ToolError, ToolErrorCode, ToolErrorCodeError, ToolErrorKind,
+    ToolExecutionError, ToolExposure, ToolInteractionHost, ToolName, ToolSource, ToolStatus,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

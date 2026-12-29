@@ -615,7 +615,7 @@ impl MobileHost {
     // Register the Kotlin-side native Android tool bridge (MCP-style first-class tools callable by the LLM).
     pub fn register_tool_bridge(&self, bridge: Box<dyn MobileToolBridge>) {
         let shared: Arc<dyn MobileToolBridge> = Arc::from(bridge);
-        qaqh_engine::host_tools::install_host_tool_factory(Arc::new(move || {
+        qaqh_engine::host_tools::install_host_tool_factory(Arc::new(move |_host| {
             bridge_tools::build_android_bridge_tools(Arc::clone(&shared))
         }));
     }

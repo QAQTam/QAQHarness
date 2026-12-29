@@ -505,10 +505,16 @@ impl AgentRegistry {
 
         input.trusted_store = Some(Arc::clone(&self.trusted_folders));
 
+        let interaction_host = Arc::new(
+            crate::tool_interaction_host::SessionToolInteractionHost::new(Arc::clone(&input.owner)),
+        );
         let mut extra_v2_tools = hosts.v2_tools(is_child, team_mode);
-        extra_v2_tools.extend(crate::host_tools::build_host_tools());
+        extra_v2_tools.extend(crate::host_tools::build_host_tools(Some(
+            Arc::clone(&interaction_host) as Arc<dyn qaqh_tool_core::ToolInteractionHost>,
+        )));
         input.extra_v2_tools = extra_v2_tools;
         let loop_ = crate::session_agent::assembly::assemble(input)?;
+        loop_.set_tool_interaction_host(interaction_host);
 
         if let Some(router) = &self.terminal_router {
             loop_.set_terminal_port(router.clone());

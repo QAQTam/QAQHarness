@@ -4361,6 +4361,7 @@ dependencies = [
  "qaqh-config-schema",
  "qaqh-engine",
  "qaqh-github",
+ "qaqh-github-tools",
  "qaqh-gitx",
  "qaqh-mcp",
  "qaqh-protocol",
@@ -4476,6 +4477,7 @@ version = "27.13.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "futures-util",
  "qaqh-github-types",
  "reqwest",
  "serde",
@@ -4483,6 +4485,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "windows-sys 0.61.2",
 ]
 
@@ -4504,6 +4507,20 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+]
+
+[[package]]
+name = "qaqh-github-tools"
+version = "27.13.0"
+dependencies = [
+ "chrono",
+ "qaqh-github",
+ "qaqh-protocol",
+ "qaqh-tool-core",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

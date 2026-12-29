@@ -765,6 +765,7 @@ mod tests {
                 risk: "medium".to_string(),
                 consequence: "test".to_string(),
             }),
+            auth: None,
             expires_at_ms: None,
         }
     }

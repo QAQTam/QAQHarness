@@ -1,9 +1,15 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
+pub mod cdp_login;
 pub mod credential;
 pub mod device_flow;
 pub mod error;
 pub mod store;
+
+pub use cdp_login::{
+    CdpLoginConfig, DEFAULT_GITHUB_LOGIN_URL, capture_github_web_session_via_cdp,
+    discover_chromium_binary,
+};
 
 pub use credential::{
     DEFAULT_WEB_USER_AGENT, OAuthToken, StoredCredentials, WebCookie, WebSession,

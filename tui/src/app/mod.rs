@@ -1975,6 +1975,17 @@ fn handle_runtime(&mut self, msg: RuntimeMsg) {
                     sess.scroll.follow = true;
                 }
             }
+            InteractionKind::Auth => {
+                let msg = if let Some(auth) = interaction.auth.as_ref() {
+                    format!(
+                        "{} 登录：请打开 {} 输入验证码 {}",
+                        auth.provider, auth.verification_uri, auth.user_code
+                    )
+                } else {
+                    interaction.body.clone()
+                };
+                self.toast(NoticeLevel::Info, msg);
+            }
         }
         self.redraw_requested = true;
     }
@@ -3021,6 +3032,7 @@ mod tests {
                 },
             ],
             permission: None,
+            auth: None,
             expires_at_ms: None,
         };
         let (mode, questions) = ask_panel_from_view(&interaction);
@@ -3044,6 +3056,7 @@ mod tests {
             choices: Vec::new(),
             questions: Vec::new(),
             permission: None,
+            auth: None,
             expires_at_ms: None,
         };
         let (mode, questions) = ask_panel_from_view(&interaction);

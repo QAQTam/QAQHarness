@@ -296,9 +296,11 @@ pub(super) async fn respond_interaction(
                 answers,
             }
         }
-        ("ask", CommandInteractionResolution::Dismiss) => InternalSessionCommand::DismissAsk {
-            interaction_id: interaction_id.as_str().to_string(),
-        },
+        ("ask" | "auth", CommandInteractionResolution::Dismiss) => {
+            InternalSessionCommand::DismissAsk {
+                interaction_id: interaction_id.as_str().to_string(),
+            }
+        }
         (kind, _) => return Err(bad_request(format!("交互种类 `{kind}` 不支持该处置"))),
     };
     dispatch(&backend.service, session_id, command).await?;

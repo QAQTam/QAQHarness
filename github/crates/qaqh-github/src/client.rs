@@ -3,7 +3,8 @@ use std::sync::atomic::AtomicBool;
 
 use qaqh_github_api::{DEFAULT_API_BASE_URL, GitHubApiClient};
 use qaqh_github_auth::{
-    CredentialStore, DeviceCodeResponse, DeviceFlowClient, OAuthAppConfig, OAuthToken, WebSession,
+    CdpLoginConfig, CredentialStore, DeviceCodeResponse, DeviceFlowClient, OAuthAppConfig,
+    OAuthToken, WebSession, capture_github_web_session_via_cdp,
 };
 use qaqh_github_live::{
     DEFAULT_WEB_BASE_URL, HybridJobTailer, TailConfig, WebHttpClient, pull_status_checks,
@@ -72,6 +73,18 @@ impl GitHubClient {
     pub fn save_web_session(&self, session: WebSession) -> Result<(), GitHubError> {
         self.store.save_web_session(session)?;
         Ok(())
+    }
+
+    /// Launches a short-lived local Edge/Chrome window via CDP, captures GitHub `user_session`,
+    /// encrypts & saves it into the unified credential store, and returns the updated snapshot.
+    pub async fn capture_web_session_via_cdp(
+        &self,
+        cfg: &CdpLoginConfig,
+        cancel: &AtomicBool,
+    ) -> Result<AuthSnapshot, GitHubError> {
+        let session = capture_github_web_session_via_cdp(cfg, cancel).await?;
+        self.store.save_web_session(session)?;
+        self.auth_snapshot()
     }
 
     pub fn clear_all_credentials(&self) -> Result<(), GitHubError> {

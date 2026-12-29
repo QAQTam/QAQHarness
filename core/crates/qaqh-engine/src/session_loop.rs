@@ -43,6 +43,8 @@ pub struct SessionLoop {
 
     pub(crate) broker: crate::interaction_broker::InteractionBroker,
 
+    tool_interaction_host: std::sync::OnceLock<Arc<crate::tool_interaction_host::SessionToolInteractionHost>>,
+
     handoff_claim: Mutex<Option<TurnId>>,
 
     pub(crate) suspended_batch: Mutex<Option<crate::tool_batch::SuspendedBatch>>,
@@ -86,6 +88,7 @@ impl SessionLoop {
             hooks: Arc::new(HooksCell::new()),
             workspace_resolver: RwLock::new(None),
             broker: crate::interaction_broker::InteractionBroker::default(),
+            tool_interaction_host: std::sync::OnceLock::new(),
             handoff_claim: Mutex::new(None),
             suspended_batch: Mutex::new(None),
             discovered_tools: Mutex::new(std::collections::BTreeSet::new()),
@@ -360,9 +363,18 @@ impl SessionLoop {
             .unwrap_or(false)
     }
 
+    pub(crate) fn set_tool_interaction_host(
+        &self,
+        host: Arc<crate::tool_interaction_host::SessionToolInteractionHost>,
+    ) {
+        let _ = self.tool_interaction_host.set(host);
+    }
+
     pub fn dismiss_ask(&self, interaction_id: &str) {
         if let Some(sender) = self.broker.take_ask(&self.engine.session_id, interaction_id) {
             let _ = sender.send(AskReply::Dismissed);
+        } else if let Some(host) = self.tool_interaction_host.get() {
+            host.cancel_auth(interaction_id);
         }
     }
 

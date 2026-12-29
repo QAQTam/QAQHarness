@@ -156,12 +156,15 @@ pub fn render(
         _ => (None, false),
     };
 
+    let web_login_busy = store.github.web_login_cancel.is_some();
+
     column = column.child(identity_bar(
         &snapshot,
         age.as_deref(),
         refreshing,
         auth_meta.0.as_deref(),
         auth_meta.1,
+        web_login_busy,
         t,
         cx,
     ));
@@ -227,12 +230,14 @@ pub fn render(
     column.child(body)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn identity_bar(
     snapshot: &PulseSnapshot,
     age: Option<&str>,
     refreshing: bool,
     login: Option<&str>,
     has_web_session: bool,
+    web_login_busy: bool,
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> Div {
@@ -309,6 +314,22 @@ fn identity_bar(
                 .child(SharedString::from(label.to_owned()))
         }))
         .child(div().flex_1())
+        .when(!has_web_session, |row| {
+            row.child(if web_login_busy {
+                spin_icon(SharedString::from("gh-cdp-login-spin"), t.accent, true)
+            } else {
+                icon_button(
+                    "gh-cdp-web-login",
+                    IconName::Globe,
+                    "通过本机 Edge/Chrome (CDP) 获取网页登录态以解锁实时 CI 流",
+                    t.warn,
+                    t,
+                    cx.listener(|store, _, _, cx| {
+                        store.start_github_web_cdp_login(cx);
+                    }),
+                )
+            })
+        })
         .child(icon_button(
             "gh-pulse-refresh",
             IconName::RefreshCw,

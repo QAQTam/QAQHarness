@@ -73,7 +73,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 24, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 25, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -335,6 +335,7 @@ fn option_and_vec_positions_never_drift() {
                 multiple: false,
             }],
             permission: None,
+            auth: None,
             expires_at_ms: Some(99),
         }],
         exec_sessions: vec![ExecSessionSnapshot {
@@ -1356,8 +1357,38 @@ fn stream_frames_and_events_round_trip() {
                     risk: "medium".into(),
                     consequence: "modifies file".into(),
                 }),
+                auth: None,
                 expires_at_ms: None,
             }),
+        },
+        SessionEvent::InteractionRequested {
+            session_id: session_id(),
+            interaction: Box::new(InteractionView {
+                interaction_id: InteractionId::new("I2").expect("valid"),
+                turn_id: Some(TurnId::new("T1").expect("valid")),
+                kind: InteractionKind::Auth,
+                tool_call_id: Some(ToolCallId::new("C2").expect("valid")),
+                title: "GitHub 授权登录".into(),
+                body: "在浏览器输入验证码完成授权".into(),
+                options: vec![],
+                choices: vec![],
+                questions: vec![],
+                permission: None,
+                auth: Some(AuthInteractionView {
+                    provider: "github".into(),
+                    user_code: "ABCD-1234".into(),
+                    verification_uri: "https://github.com/login/device".into(),
+                    scopes: vec!["repo".into(), "workflow".into()],
+                }),
+                expires_at_ms: Some(1_900_000_000_000),
+            }),
+        },
+        SessionEvent::InteractionResolved {
+            session_id: session_id(),
+            interaction_id: InteractionId::new("I2").expect("valid"),
+            resolution: InteractionResolution::AuthCompleted {
+                account: Some("QAQTam".into()),
+            },
         },
         SessionEvent::InteractionResolved {
             session_id: session_id(),
