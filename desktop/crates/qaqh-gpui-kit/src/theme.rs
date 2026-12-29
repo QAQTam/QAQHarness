@@ -94,6 +94,14 @@ pub struct Palette {
     pub on_accent: Hsla,
     /// 模态弹窗背景压暗遮罩。
     pub scrim: Hsla,
+    /// MD3E 柔和 tonal 容器底(连体胶囊次主按钮 / 授权徽章底)。
+    pub tonal: Hsla,
+    /// MD3E tonal 容器悬停态。
+    pub tonal_hover: Hsla,
+    /// MD3E tonal 容器前景色。
+    pub tonal_fg: Hsla,
+    /// 底部停靠授权卡片的克制细边。
+    pub consent_edge: Hsla,
 
     pub bg: Hsla,
     pub panel: Hsla,
@@ -139,31 +147,46 @@ impl Palette {
     fn dark(preset: ThemePreset) -> Self {
         let bg: Hsla = rgb(0x111113).into();
         let accent: Hsla = rgb(0xf4f4f5).into();
-        let (stage, card, card_hover, surface_subtle, bubble, btn, btn_hover, selected, code_bg) =
-            match preset {
-                ThemePreset::WarmPaper => (
-                    rgb(0x191816).into(),
-                    rgb(0x21201d).into(),
-                    rgb(0x292824).into(),
-                    rgb(0x22211e).into(),
-                    rgb(0x272521).into(),
-                    rgb(0x292723).into(),
-                    rgb(0x34312c).into(),
-                    rgb(0x2b2924).into(),
-                    rgb(0x262420).into(),
-                ),
-                ThemePreset::PureStudio => (
-                    rgb(0x161619).into(),
-                    rgb(0x1e1e22).into(),
-                    rgb(0x26262b).into(),
-                    rgb(0x1c1c20).into(),
-                    rgb(0x252529).into(),
-                    rgb(0x27272b).into(),
-                    rgb(0x323237).into(),
-                    rgb(0x29292d).into(),
-                    rgb(0x25252a).into(),
-                ),
-            };
+        let (
+            stage,
+            card,
+            card_hover,
+            surface_subtle,
+            bubble,
+            btn,
+            btn_hover,
+            selected,
+            code_bg,
+            tonal,
+            tonal_hover,
+        ) = match preset {
+            ThemePreset::WarmPaper => (
+                rgb(0x191816).into(),
+                rgb(0x21201d).into(),
+                rgb(0x292824).into(),
+                rgb(0x22211e).into(),
+                rgb(0x272521).into(),
+                rgb(0x292723).into(),
+                rgb(0x34312c).into(),
+                rgb(0x2b2924).into(),
+                rgb(0x262420).into(),
+                rgb(0x2d2b27).into(),
+                rgb(0x383530).into(),
+            ),
+            ThemePreset::PureStudio => (
+                rgb(0x161619).into(),
+                rgb(0x1e1e22).into(),
+                rgb(0x26262b).into(),
+                rgb(0x1c1c20).into(),
+                rgb(0x252529).into(),
+                rgb(0x27272b).into(),
+                rgb(0x323237).into(),
+                rgb(0x29292d).into(),
+                rgb(0x25252a).into(),
+                rgb(0x2a2a30).into(),
+                rgb(0x35353c).into(),
+            ),
+        };
         Self {
             chrome: Hsla { a: 0.84, ..bg },
             stage,
@@ -175,6 +198,10 @@ impl Palette {
             accent_soft: hsla(0., 0., 1.0, 0.10),
             on_accent: rgb(0x111114).into(),
             scrim: hsla(0., 0., 0.0, 0.54),
+            tonal,
+            tonal_hover,
+            tonal_fg: rgb(0xf4f4f5).into(),
+            consent_edge: hsla(0., 0., 1.0, 0.16),
 
             bg,
             panel: rgb(0x141416).into(),
@@ -223,6 +250,8 @@ impl Palette {
             btn,
             btn_hover,
             code_bg,
+            tonal,
+            tonal_hover,
         ) = match preset {
             ThemePreset::WarmPaper => (
                 rgb(0xf4f4f6).into(),
@@ -239,6 +268,8 @@ impl Palette {
                 rgb(0xedece7).into(),
                 rgb(0xe3e2dc).into(),
                 rgb(0xeae9e2).into(),
+                rgb(0xe8e6df).into(),
+                rgb(0xdedbd2).into(),
             ),
             ThemePreset::PureStudio => (
                 rgb(0xf6f6f7).into(),
@@ -255,6 +286,8 @@ impl Palette {
                 rgb(0xefeff1).into(),
                 rgb(0xe5e5e8).into(),
                 rgb(0xf0f1f3).into(),
+                rgb(0xeeeef1).into(),
+                rgb(0xe3e3e8).into(),
             ),
         };
         Self {
@@ -268,6 +301,10 @@ impl Palette {
             accent_soft: hsla(0., 0., 0.09, 0.07),
             on_accent: rgb(0xffffff).into(),
             scrim: hsla(0., 0., 0.04, 0.22),
+            tonal,
+            tonal_hover,
+            tonal_fg: rgb(0x18181b).into(),
+            consent_edge: hsla(0., 0., 0.09, 0.14),
 
             bg,
             panel,

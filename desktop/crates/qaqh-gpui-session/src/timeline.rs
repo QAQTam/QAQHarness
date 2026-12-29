@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use qaqh_protocol::{ActivityState, BlockId, ContentRef, ToolCallId, TurnId, TurnTerminal};
 use qaqh_protocol::{
-    BlockActor, BlockKind, BlockView, ChoiceTone, ExecSessionStateView, ImageRefView, InputPurpose,
+    BlockActor, BlockKind, BlockView, ExecSessionStateView, ImageRefView, InputPurpose,
     InteractionKind, ToolArtifactView, ToolCallStatus, ToolCallView,
 };
 
@@ -598,13 +598,7 @@ fn tool_toggle(
     row.hover(|style| style.bg(t.hover).text_color(t.text))
         .children(status.map(|status| div().flex_shrink_0().child(status)))
         .child(render_app_icon(category, 12.0, t.dim))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(SharedString::from(title)),
-        )
+        .child(crate::tool_row_text::collapsed_title(title))
         .children(
             delta
                 .filter(|&(a, r)| a > 0 || r > 0)
@@ -1182,14 +1176,7 @@ fn tool_card(
                             .text_color(t.faint)
                             .child(SharedString::from(label)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.dim)
-                            .child(SharedString::from(value)),
-                    ),
+                    .child(crate::tool_row_text::detail_value(value).text_color(t.dim)),
             );
         }
         body = body.child(details);
@@ -2748,56 +2735,6 @@ fn timeline_entry(
     })
 }
 
-fn interaction_card(
-    kind_label: &str,
-    request: &str,
-    buttons: Vec<AnyElement>,
-    body: Vec<AnyElement>,
-    t: &Palette,
-) -> Div {
-    div()
-        .rounded(px(RADIUS_CARD))
-        .border_1()
-        .border_color(soft(t.warn, 0.35))
-        .bg(t.warn_bg)
-        .shadow(shadow_card(t))
-        .px_3p5()
-        .py_2p5()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .with_size(Size::XSmall)
-                        .text_color(t.warn),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.warn)
-                        .child(SharedString::from(format!("需要确认 · {kind_label}"))),
-                ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(t.text)
-                .child(SharedString::from(request.to_string())),
-        )
-        .when(!body.is_empty(), |card| {
-            card.child(div().flex().flex_col().gap_1().children(body))
-        })
-        .when(!buttons.is_empty(), |card| {
-            card.child(div().flex().gap_2().children(buttons))
-        })
-}
-
 fn turn_outcome_card(
     cx: &gpui_kit::App,
     entity: &Entity<SessionStore>,
@@ -3425,84 +3362,118 @@ impl Render for SessionStore {
             .child(timeline_body)
             .vertical_scrollbar(&self.timeline_list);
 
-        let mut pending_interactions = Vec::new();
-        for interaction in self.interactions.clone().iter() {
-            match interaction.kind {
-                InteractionKind::Permission => {
-                    // V3 按钮组由后端直供(`choices`),前端不许自己猜。
-                    let interaction_id = interaction.interaction_id.clone();
-                    let uid = interaction.interaction_id.as_str().to_owned();
-                    let mut buttons: Vec<AnyElement> = Vec::new();
-                    for (choice_index, choice) in interaction.choices.iter().enumerate() {
-                        let Some(resolution) =
-                            crate::permission_card::choice_resolution(choice.decision)
-                        else {
-                            continue;
-                        };
-                        let color = match choice.tone {
-                            ChoiceTone::Primary => t.accent,
-                            ChoiceTone::Secondary => t.ok,
-                            ChoiceTone::Destructive => t.bad,
-                        };
-                        let target = interaction_id.clone();
-                        let listener = cx.listener(
-                            move |store: &mut SessionStore,
-                                  _,
-                                  _,
-                                  cx: &mut Context<SessionStore>| {
-                                store.respond_interaction(&target, resolution.clone());
-                                cx.notify();
-                            },
-                        );
-                        buttons.push(
-                            action_button(
-                                cx,
-                                format!("{uid}-choice-{choice_index}"),
-                                choice.label.clone(),
-                                color,
-                                listener,
-                                &t,
-                            )
-                            .into_any_element(),
-                        );
-                    }
-                    let body = interaction
-                        .permission
-                        .as_ref()
-                        .map(|permission| crate::permission_card::render_details(permission, &t))
-                        .unwrap_or_default();
-                    pending_interactions.push(
-                        interaction_card(&interaction.title, &interaction.body, buttons, body, &t)
-                            .into_any_element(),
-                    );
-                }
-                InteractionKind::Ask => {
-                    pending_interactions.push(crate::ask_dock::render(
-                        self,
-                        interaction,
-                        window,
-                        cx,
-                        &t,
-                    ));
-                }
-                InteractionKind::Auth => {
-                    pending_interactions.push(crate::auth_card::render(interaction, &t, cx));
-                }
+        let slot_width = {
+            let measured = f32::from(self.timeline_list.viewport_bounds().size.width);
+            if measured > 0.0 {
+                measured.min(MESSAGE_MAX_WIDTH_PX)
+            } else {
+                f32::from(window.viewport_size().width).min(MESSAGE_MAX_WIDTH_PX)
             }
-        }
+        };
+        let active_git_consent = self
+            .git_grants
+            .active
+            .as_ref()
+            .filter(|req| !req.inline_in_git_tab)
+            .cloned();
+        let interaction_count = self.interactions.len();
+        let active_interaction_idx = if interaction_count > 0 {
+            self.consent_queue_cursor.min(interaction_count - 1)
+        } else {
+            0
+        };
+        self.consent_queue_cursor = active_interaction_idx;
 
-        let interactions_box = (!pending_interactions.is_empty()).then(|| {
-            div()
-                .w_full()
-                .max_w(px(MESSAGE_MAX_WIDTH_PX))
-                .mx_auto()
-                .px_4()
-                .pb_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(pending_interactions)
-        });
+        let active_card: Option<AnyElement> = if let Some(interaction) =
+            self.interactions.get(active_interaction_idx).cloned()
+        {
+            let expanded = self.consent_expanded.contains(&interaction.interaction_id);
+            let pager = (interaction_count > 1).then(|| {
+                qaqh_gpui_kit::consent::consent_queue_pager(
+                    "consent-queue-pager",
+                    active_interaction_idx,
+                    interaction_count,
+                    &t,
+                    cx.listener(|store, _, _, cx| {
+                        store.consent_queue_cursor = store.consent_queue_cursor.saturating_sub(1);
+                        cx.notify();
+                    }),
+                    cx.listener(move |store, _, _, cx| {
+                        if store.consent_queue_cursor + 1 < store.interactions.len() {
+                            store.consent_queue_cursor += 1;
+                        }
+                        cx.notify();
+                    }),
+                )
+            });
+            let card = match interaction.kind {
+                InteractionKind::Permission => crate::permission_card::render_card(
+                    &interaction,
+                    slot_width,
+                    expanded,
+                    pager,
+                    &t,
+                    window,
+                    cx,
+                ),
+                InteractionKind::Ask => {
+                    let ask = crate::ask_dock::render(self, &interaction, window, cx, &t);
+                    if let Some(pager) = pager {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(div().flex().justify_end().child(pager))
+                            .child(ask)
+                            .into_any_element()
+                    } else {
+                        ask
+                    }
+                }
+                InteractionKind::Auth => crate::auth_card::render(
+                    &interaction,
+                    slot_width,
+                    expanded,
+                    pager,
+                    &t,
+                    window,
+                    cx,
+                ),
+            };
+            Some(card)
+        } else {
+            active_git_consent.as_ref().map(|req| {
+                crate::git_consent::render_card(
+                    req,
+                    self.git_grants.scope_whole_host,
+                    self.git_grants.details_expanded,
+                    slot_width,
+                    &t,
+                    window,
+                    cx,
+                )
+            })
+        };
+
+        let interactions_box = qaqh_gpui_kit::motion::accordion_reveal(
+            "consent-dock-reveal",
+            active_card.is_some(),
+            window,
+            cx,
+            move |_| {
+                div()
+                    .w_full()
+                    .max_w(px(MESSAGE_MAX_WIDTH_PX))
+                    .mx_auto()
+                    .px_4()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(active_card)
+                    .into_any_element()
+            },
+        );
 
         self.sync_composer_props(cx);
         let bottom_dock = div()

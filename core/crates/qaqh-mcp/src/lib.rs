@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod connection;
 pub mod error;
 pub mod gateway;
+mod image_blocks;
 pub mod manager;
 pub mod sanitize;
 

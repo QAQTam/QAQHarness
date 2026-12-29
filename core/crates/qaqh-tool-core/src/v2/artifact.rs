@@ -310,6 +310,8 @@ pub enum ToolArtifact {
         tool: String,
         payload: ContentRef2,
         preview: String,
+        /// In-process pixels. Not projected onto the postcard `ToolArtifactView`.
+        images: Vec<crate::ToolImage>,
     },
 }
 
@@ -619,6 +621,7 @@ pub fn project_model_for_tool(
             tool,
             payload,
             preview,
+            images: _,
         } => ModelToolOutput {
             text: format!("[mcp {server}/{tool}] {preview}"),
             external: Some(payload.clone()),

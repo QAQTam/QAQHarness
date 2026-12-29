@@ -144,6 +144,7 @@ fn projections_roundtrip_through_postcard_without_json_values() {
         tool: "query".to_string(),
         payload: extern_text_if_large("{\"k\": 1}".to_string(), &store).expect("payload"),
         preview: "{\"k\": 1}".to_string(),
+        images: Vec::new(),
     };
     let v3 = project_v3_view(&artifact);
     let audit = project_audit(&artifact);
@@ -168,6 +169,26 @@ fn projections_roundtrip_through_postcard_without_json_values() {
     let decoded: super::artifact_view::V3ToolView =
         postcard::from_bytes(&postcard::to_stdvec(&v3).unwrap()).expect("roundtrip");
     assert_eq!(decoded, v3);
+
+    let with_pixels = ToolArtifact::External {
+        server: "cua-driver".to_string(),
+        tool: "screenshot".to_string(),
+        payload: ContentRef2::Inline {
+            text: "desktop".to_string(),
+        },
+        preview: "desktop".to_string(),
+        images: vec![crate::ToolImage {
+            mime_type: "image/png".to_string(),
+            data: "PIXELS_NOT_ON_WIRE".to_string(),
+        }],
+    };
+    let view_bytes = postcard::to_stdvec(&project_v3_view(&with_pixels)).expect("view");
+    assert!(
+        !view_bytes
+            .windows(18)
+            .any(|window| window == b"PIXELS_NOT_ON_WIRE"),
+        "MCP pixels must stay off the postcard tool view"
+    );
 }
 
 #[tokio::test]

@@ -1,10 +1,114 @@
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::error::{GitxError, Result};
+
+const SAFE_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "QAQH_DATA_DIR",
+    "XDG_CONFIG_HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "COMSPEC",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+fn scrub_git_env(cmd: &mut Command) {
+    let preserved: Vec<(OsString, OsString)> = SAFE_ENV_ALLOWLIST
+        .iter()
+        .filter_map(|key| std::env::var_os(key).map(|val| (OsString::from(key), val)))
+        .collect();
+    cmd.env_clear();
+    for (k, v) in preserved {
+        cmd.env(k, v);
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+}
+
+fn format_credential_helper_value(exe: &Path) -> String {
+    let normalized = exe.to_string_lossy().replace('\\', "/");
+    let escaped = normalized.replace('\'', "'\\''");
+    format!("!'{escaped}' git-credential")
+}
+
+/// 剥离 URL userinfo 与常见 GitHub/Bearer 令牌片段，避免 stderr/摘要泄露凭据。
+pub fn sanitize_git_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("://") {
+        let before = &rest[..pos + 3];
+        out.push_str(before);
+        let after_scheme = &rest[pos + 3..];
+        let end = after_scheme
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | '>'))
+            .unwrap_or(after_scheme.len());
+        let url_body = &after_scheme[..end];
+        let authority_end = url_body.find('/').unwrap_or(url_body.len());
+        let authority = &url_body[..authority_end];
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            out.push_str(host);
+            out.push_str(&url_body[authority_end..]);
+        } else {
+            out.push_str(url_body);
+        }
+        rest = &after_scheme[end..];
+    }
+    out.push_str(rest);
+    redact_known_tokens(&out)
+}
+
+fn redact_known_tokens(input: &str) -> String {
+    let mut text = input.to_owned();
+    for prefix in ["gho_", "ghp_", "ghs_", "ghu_", "ghr_", "github_pat_"] {
+        while let Some(start) = text.find(prefix) {
+            let tail = &text[start..];
+            let len = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            if len <= prefix.len() {
+                break;
+            }
+            text.replace_range(start..start + len, "[REDACTED]");
+        }
+    }
+    text
+}
+
+fn map_git_failure(command: String, raw_stderr: &str) -> GitxError {
+    let stderr = sanitize_git_text(raw_stderr.trim());
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("index.lock") || lower.contains("cannot lock ref") || lower.contains("file exists") && lower.contains(".lock") {
+        return GitxError::LockConflict(stderr);
+    }
+    GitxError::Git { command, stderr }
+}
 
 /// `core.hooksPath` 哨兵：gitx 在宿主侧裸跑 `git`，绝不能执行仓库内 `.git/hooks`
 /// （仓库内容可能是恶意注入的）。目录刻意不创建——git 对不存在的
@@ -14,7 +118,7 @@ fn neutral_hooks_path() -> &'static Path {
     HOOKS.get_or_init(|| std::env::temp_dir().join("qaqh-gitx-no-hooks"))
 }
 
-fn run_git(dir: &Path, args: &[&OsStr]) -> Result<String> {
+pub(crate) fn run_git(dir: &Path, args: &[&OsStr]) -> Result<String> {
     let mut hooks_config = OsString::from("core.hooksPath=");
     hooks_config.push(neutral_hooks_path().as_os_str());
     let mut cmd = Command::new("git");
@@ -42,10 +146,111 @@ fn run_git(dir: &Path, args: &[&OsStr]) -> Result<String> {
             .map(|arg| arg.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(GitxError::Git { command, stderr });
+        return Err(map_git_failure(
+            command,
+            &String::from_utf8_lossy(&output.stderr),
+        ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// 网络型 git 调用：环境清洗 + `GIT_TERMINAL_PROMPT=0` + 超时杀进程 + 按次 host 精确凭据注入。
+pub(crate) fn run_git_network(
+    dir: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+    credential_helper: Option<(&str, &Path)>,
+) -> Result<String> {
+    let mut hooks_config = OsString::from("core.hooksPath=");
+    hooks_config.push(neutral_hooks_path().as_os_str());
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg(&hooks_config)
+        .args(args);
+    scrub_git_env(&mut cmd);
+    if let Some((host, helper_exe)) = credential_helper {
+        let host_lower = host.trim().to_ascii_lowercase();
+        let helper_value = format_credential_helper_value(helper_exe);
+        cmd.env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "credential.helper")
+            .env("GIT_CONFIG_VALUE_0", "")
+            .env("GIT_CONFIG_KEY_1", format!("credential.https://{host_lower}.helper"))
+            .env("GIT_CONFIG_VALUE_1", helper_value);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let command_label = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut child = cmd.spawn().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => GitxError::GitUnavailable,
+        _ => GitxError::Io(error),
+    })?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait()? {
+            Some(s) => break s,
+            None if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitxError::Timeout {
+                    command: command_label,
+                    timeout_secs: timeout.as_secs(),
+                });
+            }
+            None => {
+                // ALLOW-POLL: bounded wait on network git subprocess with kill-on-timeout without unsafe Win32 handles.
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    };
+    let stdout_bytes = stdout_thread.join().unwrap_or_default();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+    if !status.success() {
+        return Err(map_git_failure(command_label, &stderr));
+    }
+    let mut combined = String::with_capacity(stdout.len() + stderr.len() + 1);
+    combined.push_str(&stdout);
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    Ok(sanitize_git_text(&combined))
 }
 
 pub fn verify_repository(dir: &Path) -> Result<()> {
@@ -333,7 +538,7 @@ fn invalid_path(path: &str, reason: &str) -> GitxError {
     ))
 }
 
-fn canonical_worktree_root(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn canonical_worktree_root(dir: &Path) -> Result<PathBuf> {
     let root = std::fs::canonicalize(dir)?;
     let prefix = run_git(
         &root,
@@ -448,6 +653,117 @@ pub fn commit(dir: &Path, message: &str) -> Result<String> {
             OsStr::new("."),
         ],
     )?;
+    run_git(
+        &root,
+        &[
+            OsStr::new("commit"),
+            OsStr::new("-m"),
+            OsStr::new(message),
+            OsStr::new("--"),
+        ],
+    )?;
+    rev_parse_commit(&root, "HEAD")
+}
+
+pub fn stage(dir: &Path, paths: &[String]) -> Result<u32> {
+    if paths.is_empty() {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "stage paths must not be empty",
+        )));
+    }
+    let validated: Vec<PathBuf> = paths
+        .iter()
+        .map(|p| validate_relative_path(dir, p))
+        .collect::<Result<_>>()?;
+    let root = canonical_worktree_root(dir)?;
+    let mut args: Vec<&OsStr> = vec![
+        OsStr::new("--literal-pathspecs"),
+        OsStr::new("add"),
+        OsStr::new("--"),
+    ];
+    for path in &validated {
+        args.push(path.as_os_str());
+    }
+    run_git(&root, &args)?;
+    Ok(u32::try_from(validated.len()).unwrap_or(u32::MAX))
+}
+
+pub fn unstage(dir: &Path, paths: &[String]) -> Result<u32> {
+    if paths.is_empty() {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unstage paths must not be empty",
+        )));
+    }
+    let validated: Vec<PathBuf> = paths
+        .iter()
+        .map(|p| validate_relative_path(dir, p))
+        .collect::<Result<_>>()?;
+    let root = canonical_worktree_root(dir)?;
+    let has_head = rev_parse_commit(&root, "HEAD").is_ok();
+    let mut args: Vec<&OsStr> = if has_head {
+        vec![
+            OsStr::new("--literal-pathspecs"),
+            OsStr::new("reset"),
+            OsStr::new("-q"),
+            OsStr::new("HEAD"),
+            OsStr::new("--"),
+        ]
+    } else {
+        vec![
+            OsStr::new("--literal-pathspecs"),
+            OsStr::new("rm"),
+            OsStr::new("--cached"),
+            OsStr::new("-q"),
+            OsStr::new("--ignore-unmatch"),
+            OsStr::new("--"),
+        ]
+    };
+    for path in &validated {
+        args.push(path.as_os_str());
+    }
+    run_git(&root, &args)?;
+    Ok(u32::try_from(validated.len()).unwrap_or(u32::MAX))
+}
+
+pub fn commit_staged(dir: &Path, message: &str) -> Result<String> {
+    if message.trim().is_empty() || message.contains('\0') {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "gitx commit message must be non-empty and contain no NUL",
+        )));
+    }
+    let root = canonical_worktree_root(dir)?;
+    let mut hooks_config = OsString::from("core.hooksPath=");
+    hooks_config.push(neutral_hooks_path().as_os_str());
+    let mut check = Command::new("git");
+    check
+        .current_dir(&root)
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg(&hooks_config)
+        .args(["diff", "--cached", "--quiet"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        check.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = check.status().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => GitxError::GitUnavailable,
+        _ => GitxError::Io(error),
+    })?;
+    if status.success() {
+        return Err(GitxError::EmptyIndex);
+    }
+    if status.code() != Some(1) {
+        return Err(GitxError::Git {
+            command: "diff --cached --quiet".to_string(),
+            stderr: format!("unexpected exit status: {status}"),
+        });
+    }
     run_git(
         &root,
         &[
@@ -586,5 +902,55 @@ summary uncommitted
         assert!(blame_line(dir.path(), "a.rs", 0).is_err());
         assert!(blame_line(dir.path(), "../secret.rs", 1).is_err());
         assert!(blame_line(dir.path(), "/etc/passwd", 1).is_err());
+    }
+
+    #[test]
+    fn sanitize_git_text_strips_url_userinfo_and_tokens() {
+        let raw = "fatal: could not read from https://x-access-token:gho_secretABC123@github.com/a/b.git (ghp_another999)";
+        let clean = sanitize_git_text(raw);
+        assert!(!clean.contains("gho_secretABC123"));
+        assert!(!clean.contains("ghp_another999"));
+        assert!(clean.contains("https://github.com/a/b.git"));
+        assert!(clean.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn stage_unstage_and_commit_staged_enforce_validation_and_empty_index() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "t@example.com"],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .status()
+                    .expect("git")
+                    .success()
+            );
+        }
+        std::fs::write(root.join("a.txt"), "hello\n").expect("write");
+        std::fs::write(root.join("b.txt"), "world\n").expect("write");
+
+        assert!(stage(root, &[]).is_err());
+        assert!(stage(root, &["../escape.txt".into()]).is_err());
+        assert!(stage(root, &["/etc/passwd".into()]).is_err());
+        assert!(matches!(commit_staged(root, "empty"), Err(GitxError::EmptyIndex)));
+
+        assert_eq!(stage(root, &["a.txt".into()]).expect("stage"), 1);
+        assert_eq!(unstage(root, &["a.txt".into()]).expect("unstage"), 1);
+        assert!(matches!(commit_staged(root, "empty after unstage"), Err(GitxError::EmptyIndex)));
+
+        assert_eq!(stage(root, &["a.txt".into()]).expect("stage a"), 1);
+        let sha = commit_staged(root, "only a").expect("commit staged");
+        assert!(!sha.is_empty());
+        // b.txt 必须仍处于未追踪状态（CommitStaged 绝不执行 git add --all）
+        assert!(is_dirty(root).expect("dirty"));
+        let status = status_porcelain_v2(root).expect("status");
+        assert!(status.contains("b.txt"));
+        assert!(!status.contains("a.txt"));
     }
 }

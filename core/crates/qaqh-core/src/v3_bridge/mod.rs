@@ -4,6 +4,8 @@ mod config_account;
 mod fs;
 #[cfg(feature = "desktop")]
 mod gitx;
+#[cfg(feature = "desktop")]
+mod gitx_sync;
 #[cfg(not(feature = "desktop"))]
 mod gitx {
     use qaqh_protocol::{GitxRequest, GitxResponse, RpcError};

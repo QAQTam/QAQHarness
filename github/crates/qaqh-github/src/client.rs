@@ -87,6 +87,38 @@ impl GitHubClient {
             .ok_or(GitHubError::OAuthRequired)
     }
 
+    /// Returns a valid OAuth token, refreshing via `refresh_token` if expired and failing closed otherwise.
+    pub async fn oauth_token_refreshed(&self) -> Result<OAuthToken, GitHubError> {
+        const EXPIRY_SKEW_SECS: i64 = 60;
+        let token = self.oauth_token()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if !token.is_expired_at(now, EXPIRY_SKEW_SECS) {
+            return Ok(token);
+        }
+        let refresh = token
+            .refresh_token()
+            .ok_or(GitHubError::OAuthExpired)?;
+        let cfg = self
+            .config
+            .oauth_app
+            .as_ref()
+            .ok_or(GitHubError::OAuthExpired)?;
+        let flow = DeviceFlowClient::new()?;
+        let mut refreshed = flow
+            .refresh_access_token(cfg, refresh)
+            .await
+            .map_err(|_| GitHubError::OAuthExpired)?;
+        if refreshed.login().is_none() {
+            refreshed = refreshed.with_login(token.login().map(ToOwned::to_owned));
+        }
+        self.store.save_oauth(refreshed.clone())?;
+        self.pools.lock().unwrap_or_else(|p| p.into_inner()).api = None;
+        Ok(refreshed)
+    }
+
     pub fn save_web_session(&self, session: WebSession) -> Result<(), GitHubError> {
         self.store.save_web_session(session)?;
         self.pools.lock().unwrap_or_else(|p| p.into_inner()).live = None;
@@ -329,5 +361,78 @@ mod tests {
         assert!(report.degradation.is_some());
         assert_eq!(report.checks.len(), 1);
         assert_eq!(report.checks[0].run_id, Some(999));
+    }
+
+    #[tokio::test]
+    async fn oauth_token_refreshed_rotates_expired_token_and_fails_closed_without_refresh() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        // 1) 过期且无 refresh_token -> Fail-Closed OAuthExpired
+        let no_rt = OAuthToken::new(
+            "gho_old".into(),
+            "bearer".into(),
+            vec!["repo".into()],
+            now - 7200,
+            Some("octocat".into()),
+        )
+        .unwrap()
+        .with_expiry(Some(now - 10), None, None);
+        let store_no_rt = Arc::new(MemoryCredentialStore::new(StoredCredentials {
+            oauth: Some(no_rt),
+            web: None,
+        }));
+        let client_no_rt = GitHubClient::new(store_no_rt, GitHubClientConfig::default());
+        assert!(matches!(
+            client_no_rt.oauth_token_refreshed().await,
+            Err(GitHubError::OAuthExpired)
+        ));
+
+        // 2) 过期且有 refresh_token -> 调mock /login/oauth/access_token 刷新并落盘保留 login
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"access_token":"ghu_rotated","token_type":"bearer","scope":"repo","expires_in":28800,"refresh_token":"ghr_next","refresh_token_expires_in":15811200}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let expired = OAuthToken::new(
+            "gho_old".into(),
+            "bearer".into(),
+            vec!["repo".into()],
+            now - 7200,
+            Some("octocat".into()),
+        )
+        .unwrap()
+        .with_expiry(Some(now - 10), Some("ghr_old".into()), None);
+        let store = Arc::new(MemoryCredentialStore::new(StoredCredentials {
+            oauth: Some(expired),
+            web: None,
+        }));
+        let client = GitHubClient::new(
+            store.clone(),
+            GitHubClientConfig {
+                oauth_app: Some(OAuthAppConfig {
+                    client_id: "Iv1.testclient".into(),
+                    host_base_url: format!("http://{addr}"),
+                    scopes: vec!["repo".into()],
+                }),
+                ..GitHubClientConfig::default()
+            },
+        );
+        let fresh = client.oauth_token_refreshed().await.unwrap();
+        assert_eq!(fresh.access_token(), "ghu_rotated");
+        assert_eq!(fresh.refresh_token(), Some("ghr_next"));
+        assert_eq!(fresh.login(), Some("octocat"));
+        assert_eq!(store.load().unwrap().oauth.unwrap().access_token(), "ghu_rotated");
     }
 }

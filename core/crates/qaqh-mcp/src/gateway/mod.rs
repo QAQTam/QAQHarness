@@ -33,6 +33,7 @@ pub struct GwToolInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GwCallOutcome {
     pub text: String,
+    pub images: Vec<qaqh_tool_core::ToolImage>,
     pub is_error: bool,
 }
 
@@ -219,9 +220,14 @@ impl GatewayTransport for ManagerTransport {
                     .with_hint("do not blindly resend until the server settles; audit marks this Indeterminate"));
                 }
             };
-            let text = content_text(&outcome.content);
+            let (text, images) = crate::image_blocks::split_mcp_content(&outcome.content)
+                .map_err(|error| crate::image_blocks::reject_images(&server, &tool, error))?;
             let is_error = outcome.is_error.unwrap_or(false);
-            Ok(GwCallOutcome { text, is_error })
+            Ok(GwCallOutcome {
+                text,
+                images,
+                is_error,
+            })
         })
     }
 }
@@ -260,29 +266,6 @@ pub(crate) fn compact_param_rules(
         .collect();
     let suffix = if props.len() > 12 { ", ..." } else { "" };
     Some(format!("{{{}{suffix}}}", fields.join(", ")))
-}
-
-fn content_text(blocks: &[rmcp::model::ContentBlock]) -> String {
-    let mut parts = Vec::with_capacity(blocks.len());
-    for block in blocks {
-        match block {
-            rmcp::model::ContentBlock::Text(text) => parts.push(text.text.clone()),
-            rmcp::model::ContentBlock::Image(_) => parts.push("[image content omitted]".to_owned()),
-            rmcp::model::ContentBlock::Audio(_) => parts.push("[audio content omitted]".to_owned()),
-            rmcp::model::ContentBlock::Resource(_) => {
-                parts.push("[embedded resource omitted]".to_owned())
-            }
-            rmcp::model::ContentBlock::ResourceLink(_) => {
-                parts.push("[resource link omitted]".to_owned())
-            }
-            _ => parts.push("[non-text content block omitted]".to_owned()),
-        }
-    }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        parts.join("\n")
-    }
 }
 
 trait WithServer {
@@ -507,6 +490,20 @@ impl AsyncTool for McpCallTool {
                 .await?;
 
             if outcome.is_error {
+                let mut hint = format!(
+                    "upstream reported failure: {}",
+                    outcome
+                        .text
+                        .chars()
+                        .take(EXTERNAL_PREVIEW_CHARS)
+                        .collect::<String>()
+                );
+                if !outcome.images.is_empty() {
+                    hint.push_str(&format!(
+                        " ({} image(s) dropped with the failed call)",
+                        outcome.images.len()
+                    ));
+                }
                 return Err(ToolFailure::new(
                     ErrorStage::Execution,
                     ToolErrorCode::mcp_fault(),
@@ -516,20 +513,22 @@ impl AsyncTool for McpCallTool {
                         kind: qaqh_tool_core::v2::McpFaultKind::UpstreamError,
                     },
                 )
-                .with_hint(format!(
-                    "upstream reported failure: {}",
-                    outcome.text.chars().take(EXTERNAL_PREVIEW_CHARS).collect::<String>()
-                ))
+                .with_hint(hint)
                 .with_cause(outcome.text.clone()));
             }
 
             let payload = extern_text_if_large(outcome.text.clone(), blobs.as_ref())?;
-            let preview: String = outcome.text.chars().take(EXTERNAL_PREVIEW_CHARS).collect();
+            let preview = crate::image_blocks::preview_with_images(
+                &outcome.text,
+                outcome.images.len(),
+                EXTERNAL_PREVIEW_CHARS,
+            );
             Ok(ToolArtifact::External {
                 server: args.server,
                 tool: args.tool,
                 payload,
                 preview,
+                images: outcome.images,
             })
         })
     }
@@ -553,6 +552,7 @@ mod tests {
 
     enum FakeOutcome {
         Ok(String),
+        OkImages(String, Vec<qaqh_tool_core::ToolImage>),
         UpstreamError(String),
         Timeout(Duration),
     }
@@ -591,11 +591,34 @@ mod tests {
             match &self.outcome {
                 FakeOutcome::Ok(text) => {
                     let text = text.clone();
-                    Box::pin(async move { Ok(GwCallOutcome { text, is_error: false }) })
+                    Box::pin(async move {
+                        Ok(GwCallOutcome {
+                            text,
+                            images: Vec::new(),
+                            is_error: false,
+                        })
+                    })
+                }
+                FakeOutcome::OkImages(text, images) => {
+                    let text = text.clone();
+                    let images = images.clone();
+                    Box::pin(async move {
+                        Ok(GwCallOutcome {
+                            text,
+                            images,
+                            is_error: false,
+                        })
+                    })
                 }
                 FakeOutcome::UpstreamError(text) => {
                     let text = text.clone();
-                    Box::pin(async move { Ok(GwCallOutcome { text, is_error: true }) })
+                    Box::pin(async move {
+                        Ok(GwCallOutcome {
+                            text,
+                            images: Vec::new(),
+                            is_error: true,
+                        })
+                    })
                 }
                 FakeOutcome::Timeout(duration) => {
                     let duration = *duration;
@@ -794,6 +817,7 @@ mod tests {
             tool,
             payload,
             preview,
+            images,
         } = &artifact
         else {
             panic!("External expected");
@@ -801,7 +825,10 @@ mod tests {
         assert_eq!((server.as_str(), tool.as_str()), ("files", "grep"));
         assert!(matches!(payload, ContentRef2::Inline { .. }));
         assert_eq!(preview, "{\"result\": 42}");
+        assert!(images.is_empty());
     }
+
+    mod image_call;
 
     #[tokio::test]
     async fn mcp_call_big_payload_is_externalized_through_blob_boundary() {
@@ -938,5 +965,20 @@ mod tests {
             "mcp_call.args must declare type=object, got: {}",
             erased.input_schema()
         );
+    }
+
+    #[test]
+    fn mcp_image_block_is_not_dropped_from_model_input() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+        let blocks = vec![
+            rmcp::model::ContentBlock::text("desktop"),
+            rmcp::model::ContentBlock::image(png, "image/png"),
+        ];
+        let (text, images) = crate::image_blocks::split_mcp_content(&blocks).expect("png block");
+        assert_eq!(text, "desktop");
+        assert!(!text.contains("omitted"), "got: {text}");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(images[0].data, png);
     }
 }

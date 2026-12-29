@@ -139,13 +139,13 @@ pub(crate) fn build_permission_view(
             decision: PermissionDecisionKind::ApprovedForSession,
             label: "本对话允许此文件夹".into(),
             description: Some("所列工作区外目录在本对话内整目录可写".into()),
-            tone: ChoiceTone::Secondary,
+            tone: ChoiceTone::Tonal,
         });
         choices.push(InteractionChoiceView {
             decision: PermissionDecisionKind::ApprovedAlways,
             label: "始终允许此文件夹".into(),
             description: Some("所列工作区外目录记入当前工作区的信任列表，跨对话生效".into()),
-            tone: ChoiceTone::Secondary,
+            tone: ChoiceTone::Tonal,
         });
     } else if let Some(target) = offer.session {
         let (label, description) = match target {
@@ -165,14 +165,14 @@ pub(crate) fn build_permission_view(
             decision: PermissionDecisionKind::ApprovedForSession,
             label: label.into(),
             description: Some(description.into()),
-            tone: ChoiceTone::Secondary,
+            tone: ChoiceTone::Tonal,
         });
     }
     choices.push(InteractionChoiceView {
         decision: PermissionDecisionKind::Rejected,
         label: "拒绝".into(),
         description: None,
-        tone: ChoiceTone::Destructive,
+        tone: ChoiceTone::Danger,
     });
     InteractionView {
         interaction_id: interaction_id.clone(),

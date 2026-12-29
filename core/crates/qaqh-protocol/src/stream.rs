@@ -314,15 +314,17 @@ pub struct AskAnswer {
     pub answers: Vec<String>,
 }
 
-/// 交互按钮视觉权重。
+/// 交互按钮语义色（与前端 MD3E 四档授权色槽一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChoiceTone {
-    /// 主按钮。
+    /// 推荐主操作。
     Primary,
-    /// 次按钮。
-    Secondary,
-    /// 破坏性/拒绝按钮。
-    Destructive,
+    /// 次主操作。
+    Tonal,
+    /// 弱化中性操作。
+    Subtle,
+    /// 拒绝或破坏性操作。
+    Danger,
 }
 
 /// 交互卡片操作按钮视图（由后端直供，前端不猜按钮组）。

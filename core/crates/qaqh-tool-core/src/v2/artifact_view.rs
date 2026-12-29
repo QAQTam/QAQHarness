@@ -273,6 +273,7 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             tool,
             payload,
             preview,
+            images: _,
         } => V3ToolView::External {
             server,
             tool,

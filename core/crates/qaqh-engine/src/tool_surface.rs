@@ -247,9 +247,16 @@ impl WorkspaceToolPort {
             return false;
         };
         let spec = tool.spec();
+        let scope = tool.resources(args);
         spec.capabilities.concurrency == qaqh_tool_core::tool_api::Concurrency::Parallel
-            && spec.category == qaqh_tool_core::permission::ToolCategory::Read
-            && !tool.resources(args).requires_exclusive()
+            && spec.risk == qaqh_tool_core::ToolRisk::ReadOnly
+            && matches!(
+                spec.category,
+                qaqh_tool_core::permission::ToolCategory::Read
+                    | qaqh_tool_core::permission::ToolCategory::Net
+            )
+            && !scope.requires_exclusive()
+            && !scope.has_mutation()
     }
 
     pub fn is_writeish(&self, name: &str, args: &serde_json::Value) -> bool {
@@ -430,5 +437,126 @@ mod tests {
             "unsandboxed session must hide escalate_reason"
         );
         assert!(defs[0].function.parameters["properties"].get("cmd").is_some());
+    }
+
+    #[tokio::test]
+    async fn readonly_net_tool_is_parallel_only_without_write_path() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        use qaqh_tool_core::permission::ToolCategory;
+        use qaqh_tool_core::tool_api::{Concurrency, OutputBudget, ToolCapabilities, ToolName};
+        use qaqh_tool_core::v2::{
+            AsyncTool, BoxToolFuture, ErasedAsyncTool, ResourceAccess, ResourceScope,
+            ToolArtifact, ToolDomain, ToolSpec,
+        };
+
+        struct NetStub {
+            name: &'static str,
+            risk: qaqh_tool_core::ToolRisk,
+        }
+
+        impl AsyncTool for NetStub {
+            type Args = serde_json::Value;
+
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: ToolName::new(self.name).expect("valid name"),
+                    domain: ToolDomain::Web,
+                    description: "net stub".to_string(),
+                    category: ToolCategory::Net,
+                    risk: self.risk.clone(),
+                    capabilities: ToolCapabilities {
+                        concurrency: Concurrency::Parallel,
+                        streaming: false,
+                        cancel_grace: Duration::from_secs(1),
+                        idempotent: true,
+                        workspace_bound: false,
+                        interactive: false,
+                        image_output: false,
+                    },
+                    output_budget: OutputBudget::default(),
+                    default_timeout: Duration::from_secs(10),
+                }
+            }
+
+            fn resources(&self, args: &Self::Args) -> ResourceScope {
+                let mut res = vec![ResourceAccess::NetworkHost {
+                    host: "example.test".to_string(),
+                }];
+                if let Some(output) = args.get("output").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    res.push(ResourceAccess::WritePath {
+                        path: output.to_string(),
+                    });
+                }
+                ResourceScope::Declared(res)
+            }
+
+            fn run(
+                &self,
+                _ctx: Arc<qaqh_tool_core::tool_api::ToolCallContext>,
+                _args: Self::Args,
+            ) -> BoxToolFuture {
+                Box::pin(async move {
+                    Ok(ToolArtifact::ControlAck {
+                        tool: "net_stub".to_string(),
+                        message: "ok".to_string(),
+                    })
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owners = qaqh_session::owner::OwnerDirectory::open(dir.path().join("qaqh.db"))
+            .expect("open owners db");
+        let owner = owners
+            .create_session(qaqh_session::db::sessions::NewSession {
+                session_id: "SES-NET-PAR".into(),
+                parent_session_id: None,
+                title: "net-par-test".into(),
+                title_source: Some("user".into()),
+                cwd: None,
+                model: None,
+                tool_mode: None,
+                model_selection: None,
+                custom_tools: None,
+                frozen_annotation: None,
+                ephemeral: false,
+                backend_kind: "native".into(),
+                acp_agent_id: None,
+            })
+            .await
+            .expect("create session");
+        let manager = Arc::new(std::sync::Mutex::new(qaqh_tools::workspace::ToolManager::new()));
+        let port = crate::tool_job::WorkspaceToolPort::new(
+            "SES-NET-PAR",
+            manager,
+            crate::tool_job::ToolPolicySnapshot::workspace_write(dir.path()),
+            owner.lifecycle(),
+            Arc::new(qaqh_tool_exec::exec_session::ExecSessionManager::new()),
+        );
+        let registry = qaqh_tool_core::v2::NativeToolRegistry::build(vec![
+            ErasedAsyncTool::erase(NetStub {
+                name: "net_read",
+                risk: qaqh_tool_core::ToolRisk::ReadOnly,
+            }),
+            ErasedAsyncTool::erase(NetStub {
+                name: "net_write",
+                risk: qaqh_tool_core::ToolRisk::Write,
+            }),
+        ])
+        .expect("registry");
+        port.install_native_registry(registry);
+
+        let read_args = serde_json::json!({ "url": "https://example.test" });
+        let save_args = serde_json::json!({ "url": "https://example.test", "output": "a.md" });
+
+        assert!(port.is_parallel_read_only("net_read", &read_args));
+        assert!(!port.is_writeish("net_read", &read_args));
+
+        assert!(!port.is_parallel_read_only("net_read", &save_args));
+        assert!(port.is_writeish("net_read", &save_args));
+
+        assert!(!port.is_parallel_read_only("net_write", &read_args));
+        assert!(port.is_writeish("net_write", &read_args));
     }
 }

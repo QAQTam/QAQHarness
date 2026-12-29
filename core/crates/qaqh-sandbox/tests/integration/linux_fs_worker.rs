@@ -45,7 +45,7 @@ fn linux_fs_worker_enforces_workspace_and_protected_path_isolation() {
 
     let spec = bwrap_spec(&ws);
     let cwd = ws.to_string_lossy().into_owned();
-    let mut worker = SandboxedFsWorker::spawn(&spec, Some(&cwd)).expect("spawn fs-worker");
+    let mut worker = SandboxedFsWorker::spawn(&spec, Some(&cwd), &[]).expect("spawn fs-worker");
     assert_eq!(worker.backend(), SandboxBackend::LinuxBubblewrap);
 
     // 1. Positive: workspace write, read, stat, grep, walk all succeed.

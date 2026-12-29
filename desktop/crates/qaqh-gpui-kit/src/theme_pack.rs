@@ -112,6 +112,10 @@ pub struct PaletteOverrides {
     pub accent_soft: Option<String>,
     pub on_accent: Option<String>,
     pub scrim: Option<String>,
+    pub tonal: Option<String>,
+    pub tonal_hover: Option<String>,
+    pub tonal_fg: Option<String>,
+    pub consent_edge: Option<String>,
 
     pub bg: Option<String>,
     pub panel: Option<String>,
@@ -162,6 +166,10 @@ impl PaletteOverrides {
         set(&mut p.accent_soft, &self.accent_soft);
         set(&mut p.on_accent, &self.on_accent);
         set(&mut p.scrim, &self.scrim);
+        set(&mut p.tonal, &self.tonal);
+        set(&mut p.tonal_hover, &self.tonal_hover);
+        set(&mut p.tonal_fg, &self.tonal_fg);
+        set(&mut p.consent_edge, &self.consent_edge);
 
         set(&mut p.bg, &self.bg);
         set(&mut p.panel, &self.panel);

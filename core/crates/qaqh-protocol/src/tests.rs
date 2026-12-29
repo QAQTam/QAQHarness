@@ -74,7 +74,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 27, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 28, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -1195,6 +1195,180 @@ fn account_pairing_gitx_fs_catalog_domains_round_trip() {
     }));
     round_trip(GitxResponse::WorktreeUnbound { unbound: true });
     round_trip(GitxResponse::WorktreeRemoved);
+    round_trip(GitxRequest::Stage {
+        session_id: session_id(),
+        paths: vec!["src/lib.rs".into()],
+    });
+    round_trip(GitxRequest::Unstage {
+        session_id: session_id(),
+        paths: vec!["src/lib.rs".into()],
+    });
+    round_trip(GitxRequest::CommitStaged {
+        session_id: session_id(),
+        message: "feat: staged commit".into(),
+    });
+    round_trip(GitxRequest::Remotes {
+        session_id: session_id(),
+    });
+    round_trip(GitxRequest::Fetch {
+        session_id: session_id(),
+        remote: Some("origin".into()),
+        prune: true,
+        grant: GitAuthGrantMode::UseExisting,
+    });
+    round_trip(GitxRequest::Pull {
+        session_id: session_id(),
+        remote: None,
+        branch: Some("main".into()),
+        rebase: false,
+        grant: GitAuthGrantMode::AllowOnce,
+    });
+    round_trip(GitxRequest::Push {
+        session_id: session_id(),
+        remote: Some("github".into()),
+        branch: Some("main".into()),
+        set_upstream: true,
+        force_with_lease: false,
+        grant: GitAuthGrantMode::AllowAndRemember {
+            scope: GitAuthGrantScope::Repo {
+                host: "github.com".into(),
+                slug: "owner/repo".into(),
+            },
+        },
+    });
+    round_trip(GitxRequest::AuthGrants);
+    round_trip(GitxRequest::SetAuthGrant {
+        scope: GitAuthGrantScope::Host {
+            host: "github.com".into(),
+        },
+        provider: "GitHub".into(),
+        allow: true,
+    });
+    round_trip(GitxRequest::RevokeAuthGrant {
+        scope: GitAuthGrantScope::Host {
+            host: "github.com".into(),
+        },
+    });
+    round_trip(GitxResponse::Staged { count: 1 });
+    round_trip(GitxResponse::Unstaged { count: 1 });
+    round_trip(GitxResponse::Remotes(vec![GitRemoteView {
+        name: "origin".into(),
+        fetch_url: "https://github.com/owner/repo.git".into(),
+        push_url: "https://github.com/owner/repo.git".into(),
+        host: Some("github.com".into()),
+        repo_slug: Some("owner/repo".into()),
+        transport: GitRemoteTransport::Https,
+    }]));
+    round_trip(GitxResponse::Fetched {
+        remote: "origin".into(),
+        updated_refs: 2,
+    });
+    round_trip(GitxResponse::Pulled {
+        remote: "origin".into(),
+        branch: "main".into(),
+        head_sha: "0123456789abcdef".into(),
+        fast_forwarded: true,
+    });
+    round_trip(GitxResponse::Pushed {
+        remote: "origin".into(),
+        branch: "main".into(),
+        upstream: Some("origin/main".into()),
+        summary: "main -> main".into(),
+    });
+    round_trip(GitxResponse::AuthGrantRequired(GitAuthGrantChallenge {
+        provider: "GitHub".into(),
+        host: "github.com".into(),
+        repo_slug: Some("owner/repo".into()),
+        login: Some("octocat".into()),
+        action_label: "推送".into(),
+        scopes: vec!["repo".into()],
+        is_ssh_remote: false,
+        denied_remembered: false,
+    }));
+    round_trip(GitxResponse::AuthGrants(vec![GitAuthGrantView {
+        provider: "GitHub".into(),
+        host: "github.com".into(),
+        scope: GitAuthGrantScope::Repo {
+            host: "github.com".into(),
+            slug: "owner/repo".into(),
+        },
+        login: Some("octocat".into()),
+        allow: true,
+        updated_at_ms: 1_766_480_000_000,
+    }]));
+    round_trip(GitxResponse::AuthGrantUpdated(GitAuthGrantView {
+        provider: "GitHub".into(),
+        host: "github.com".into(),
+        scope: GitAuthGrantScope::Host {
+            host: "github.com".into(),
+        },
+        login: None,
+        allow: false,
+        updated_at_ms: 1_766_480_000_000,
+    }));
+    round_trip(GitxResponse::AuthGrantRevoked { removed: true });
+    round_trip(ChoiceTone::Primary);
+    round_trip(ChoiceTone::Tonal);
+    round_trip(ChoiceTone::Subtle);
+    round_trip(ChoiceTone::Danger);
+    assert!(!GitxRequest::Remotes {
+        session_id: session_id()
+    }
+    .is_mutating());
+    assert!(!GitxRequest::AuthGrants.is_mutating());
+    assert!(GitxRequest::Stage {
+        session_id: session_id(),
+        paths: vec!["a.rs".into()]
+    }
+    .is_mutating());
+    assert!(GitxRequest::Unstage {
+        session_id: session_id(),
+        paths: vec!["a.rs".into()]
+    }
+    .is_mutating());
+    assert!(GitxRequest::CommitStaged {
+        session_id: session_id(),
+        message: "m".into()
+    }
+    .is_mutating());
+    assert!(GitxRequest::Fetch {
+        session_id: session_id(),
+        remote: None,
+        prune: false,
+        grant: GitAuthGrantMode::Anonymous
+    }
+    .is_mutating());
+    assert!(GitxRequest::Pull {
+        session_id: session_id(),
+        remote: None,
+        branch: None,
+        rebase: false,
+        grant: GitAuthGrantMode::UseExisting
+    }
+    .is_mutating());
+    assert!(GitxRequest::Push {
+        session_id: session_id(),
+        remote: None,
+        branch: None,
+        set_upstream: false,
+        force_with_lease: false,
+        grant: GitAuthGrantMode::AllowOnce
+    }
+    .is_mutating());
+    assert!(GitxRequest::SetAuthGrant {
+        scope: GitAuthGrantScope::Host {
+            host: "github.com".into()
+        },
+        provider: "GitHub".into(),
+        allow: true
+    }
+    .is_mutating());
+    assert!(GitxRequest::RevokeAuthGrant {
+        scope: GitAuthGrantScope::Host {
+            host: "github.com".into()
+        }
+    }
+    .is_mutating());
     round_trip(FsRequest::ReadRange {
         session_id: session_id(),
         path: "a.txt".into(),

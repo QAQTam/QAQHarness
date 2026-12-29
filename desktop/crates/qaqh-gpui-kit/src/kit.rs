@@ -19,6 +19,16 @@ pub const RADIUS_CARD: f32 = 14.0;
 pub const RADIUS_POPOVER: f32 = 12.0;
 pub const RADIUS_CONTROL: f32 = 10.0;
 pub const RADIUS_CHIP: f32 = 8.0;
+/// MD3E 底部停靠授权卡外圆角。
+pub const RADIUS_SHEET: f32 = 24.0;
+/// MD3E 徽章方圆角。
+pub const RADIUS_BADGE: f32 = 14.0;
+/// MD3E 连体胶囊外端圆角(与按钮高度匹配,避免过圆裁剪)。
+pub const RADIUS_PILL_OUTER: f32 = 18.0;
+/// MD3E 连体胶囊内接缝圆角。
+pub const RADIUS_PILL_INNER: f32 = 6.0;
+/// 授权槽宽/窄自适应断点(与 Git 抽屉保持一致)。
+pub const CONSENT_WIDE_BREAKPOINT: f32 = 480.0;
 
 /// 同色相透明变体。
 pub fn soft(color: Hsla, alpha: f32) -> Hsla {

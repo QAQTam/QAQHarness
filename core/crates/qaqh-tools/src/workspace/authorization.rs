@@ -331,7 +331,15 @@ pub fn admit_with_context(
         sandboxed,
         &workspace_root,
     );
-    let decision = if exec_auto {
+    let decision = if exec_auto
+        || crate::permission::exec_log_read::in_band_exec_log_read(
+            &invocation.session_id,
+            &invocation.tool_name,
+            &invocation.args,
+            invocation.category,
+            &workspace_root,
+        )
+    {
         crate::workspace::permission::PermissionDecision::AutoApprove
     } else {
         crate::workspace::permission::needs_permission(

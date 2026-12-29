@@ -36,7 +36,7 @@ pub fn classify_risk(
     }
 }
 
-fn extract_raw_target_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String> {
+pub(crate) fn extract_raw_target_paths(tool_name: &str, args: &serde_json::Value) -> Vec<String> {
     let mut paths = Vec::new();
 
     paths.extend(paths_from_args(args));
@@ -94,7 +94,7 @@ pub fn extract_target_paths_in(
 
 /// Detect Windows extended-length/device namespace prefixes (`\\?\`, `\\.\`, `\??\`)
 /// and alternate data streams (`:` outside an ASCII drive prefix) before path folding.
-fn suspicious_path_syntax(raw: &str) -> Option<&'static str> {
+pub(crate) fn suspicious_path_syntax(raw: &str) -> Option<&'static str> {
     let slash_norm = raw.replace('/', "\\");
     if slash_norm.starts_with("\\\\?\\")
         || slash_norm.starts_with("\\\\.\\")

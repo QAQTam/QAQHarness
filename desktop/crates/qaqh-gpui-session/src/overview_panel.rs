@@ -191,6 +191,10 @@ impl SessionStore {
     pub fn refresh_git_view(&mut self) {
         self.git_state
             .refresh_status(&self.session_id, &self.requests);
+        self.git_sync
+            .refresh_remotes(&self.session_id, &self.requests);
+        self.git_sync
+            .refresh_auth_grants(&self.session_id, &self.requests);
         if self.git_state.has_tracked_selection() {
             let path = self.git_state.selected_path.clone();
             self.reset_git_view_caches();

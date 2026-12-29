@@ -12,7 +12,10 @@ use std::path::Path;
 use crate::file_shared::atomic_write;
 use crate::tool_api::ToolCallContext;
 
-#[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(all(
+    feature = "local-exec",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod routed {
     use std::collections::HashMap;
     use std::io;
@@ -24,6 +27,7 @@ mod routed {
 
     struct Entry {
         spec: SandboxSpec,
+        readonly_roots: Vec<PathBuf>,
         worker: SandboxedFsWorker,
     }
 
@@ -50,17 +54,96 @@ mod routed {
         io::Error::new(kind, err.message)
     }
 
+    fn request_paths(request: &FsRequest) -> Vec<&Path> {
+        match request {
+            FsRequest::Ping => Vec::new(),
+            FsRequest::Stat { path, .. }
+            | FsRequest::Read { path, .. }
+            | FsRequest::ListDir { path }
+            | FsRequest::WriteAtomic { path, .. }
+            | FsRequest::CreateDirAll { path }
+            | FsRequest::RemoveFile { path }
+            | FsRequest::RemoveDirAll { path } => vec![path],
+            FsRequest::Rename { from, to } => vec![from, to],
+            FsRequest::Walk { root, .. } | FsRequest::Grep { root, .. } => vec![root],
+        }
+    }
+
+    fn targets_exec_log(session_id: &str, request: &FsRequest) -> bool {
+        if !qaqh_config_schema::exec_log_path::session_id_is_one_component(session_id) {
+            return false;
+        }
+        let data_dir = qaqh_config_schema::platform::data_dir();
+        let exec_dir =
+            qaqh_config_schema::exec_log_path::exec_output_log_dir(&data_dir, session_id);
+        request_paths(request).into_iter().any(|path| {
+            let normalized = qaqh_tool_core::path_util::normalize_lexically(path);
+            qaqh_config_schema::exec_log_path::is_direct_exec_log_target(&exec_dir, &normalized)
+        })
+    }
+
+    fn reject_exec_log_symlinks(session_id: &str, request: &FsRequest) -> io::Result<()> {
+        if !targets_exec_log(session_id, request) {
+            return Ok(());
+        }
+        let data_dir = qaqh_config_schema::platform::data_dir();
+        let exec_dir =
+            qaqh_config_schema::exec_log_path::exec_output_log_dir(&data_dir, session_id);
+        for path in request_paths(request) {
+            let normalized = qaqh_tool_core::path_util::normalize_lexically(path);
+            if !qaqh_config_schema::exec_log_path::is_direct_exec_log_target(&exec_dir, &normalized)
+            {
+                continue;
+            }
+            match std::fs::symlink_metadata(&normalized) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "exec log path is a symlink",
+                    ));
+                }
+                Ok(meta) if meta.is_dir() => {
+                    for entry in std::fs::read_dir(&normalized)? {
+                        let entry = entry?;
+                        if entry.file_type()?.is_symlink() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "exec log directory contains a symlink",
+                            ));
+                        }
+                    }
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn exec_log_mounts(session_id: &str, request: &FsRequest) -> io::Result<Vec<PathBuf>> {
+        let data_dir = qaqh_config_schema::platform::data_dir();
+        if targets_exec_log(session_id, request) {
+            qaqh_config_schema::exec_log_path::prepare_exec_log_dir(&data_dir, session_id)?;
+            reject_exec_log_symlinks(session_id, request)?;
+        }
+        Ok(
+            qaqh_config_schema::exec_log_path::existing_exec_log_dir(&data_dir, session_id)
+                .into_iter()
+                .collect(),
+        )
+    }
+
     pub fn call(
         session_id: &str,
         spec: &SandboxSpec,
         workspace_root: &Path,
         request: &FsRequest,
     ) -> io::Result<FsResponse> {
+        let readonly_roots = exec_log_mounts(session_id, request)?;
         let mut guard = pool()
             .lock()
             .map_err(|_| io::Error::other("fs-worker pool lock poisoned"))?;
         let needs_respawn = match guard.get(session_id) {
-            Some(entry) => entry.spec != *spec,
+            Some(entry) => entry.spec != *spec || entry.readonly_roots != readonly_roots,
             None => true,
         };
         if needs_respawn {
@@ -68,12 +151,13 @@ mod routed {
             // sandbox handles are immediately torn down on spec change.
             guard.remove(session_id);
             let cwd = workspace_root.to_str();
-            let worker = SandboxedFsWorker::spawn(spec, cwd)
+            let worker = SandboxedFsWorker::spawn(spec, cwd, &readonly_roots)
                 .map_err(|msg| io::Error::new(io::ErrorKind::PermissionDenied, msg))?;
             guard.insert(
                 session_id.to_owned(),
                 Entry {
                     spec: spec.clone(),
+                    readonly_roots,
                     worker,
                 },
             );
@@ -115,20 +199,24 @@ mod routed {
     }
 }
 
-pub(crate) fn atomic_write_in(
-    ctx: &ToolCallContext,
-    path: &str,
-    content: &str,
-) -> io::Result<()> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+pub(crate) fn atomic_write_in(ctx: &ToolCallContext, path: &str, content: &str) -> io::Result<()> {
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::WriteAtomic {
             path: routed::absolute_path(&ctx.workspace_root, path),
             bytes: content.as_bytes().to_vec(),
             create_parents: true,
         };
-        return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
-            .map(|_| ());
+        return routed::call(
+            &ctx.session_id,
+            &ctx.sandbox_spec,
+            &ctx.workspace_root,
+            &req,
+        )
+        .map(|_| ());
     }
     if let Some(parent) = Path::new(path)
         .parent()
@@ -141,16 +229,23 @@ pub(crate) fn atomic_write_in(
 }
 
 pub(crate) fn read_to_string_in(ctx: &ToolCallContext, path: &str) -> io::Result<String> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Read {
             path: routed::absolute_path(&ctx.workspace_root, path),
             max_bytes: None,
         };
-        return match routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)? {
-            qaqh_sandbox::fs_worker::FsResponse::Bytes { data, .. } => {
-                String::from_utf8(data).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-            }
+        return match routed::call(
+            &ctx.session_id,
+            &ctx.sandbox_spec,
+            &ctx.workspace_root,
+            &req,
+        )? {
+            qaqh_sandbox::fs_worker::FsResponse::Bytes { data, .. } => String::from_utf8(data)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
             other => Err(io::Error::other(format!(
                 "unexpected fs-worker response for Read: {other:?}"
             ))),
@@ -162,25 +257,39 @@ pub(crate) fn read_to_string_in(ctx: &ToolCallContext, path: &str) -> io::Result
 
 #[allow(dead_code)]
 pub(crate) fn rename_in(ctx: &ToolCallContext, from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Rename {
             from: routed::absolute_path(&ctx.workspace_root, &from.to_string_lossy()),
             to: routed::absolute_path(&ctx.workspace_root, &to.to_string_lossy()),
         };
-        return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
-            .map(|_| ());
+        return routed::call(
+            &ctx.session_id,
+            &ctx.sandbox_spec,
+            &ctx.workspace_root,
+            &req,
+        )
+        .map(|_| ());
     }
     let _ = ctx;
     std::fs::rename(from, to)
 }
 
 pub(crate) fn is_routed(ctx: &ToolCallContext) -> bool {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     {
         return routed::should_route(&ctx.sandbox_spec);
     }
-    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows))))]
+    #[cfg(not(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    )))]
     {
         let _ = ctx;
         false
@@ -190,9 +299,15 @@ pub(crate) fn is_routed(ctx: &ToolCallContext) -> bool {
 /// Immediately drop any cached sandboxed `fs-worker` for `session_id` (used
 /// after a single-call widened write so elevated handles never linger).
 pub fn evict_session(session_id: &str) {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     routed::evict_session(session_id);
-    #[cfg(not(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows))))]
+    #[cfg(not(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    )))]
     let _ = session_id;
 }
 
@@ -201,14 +316,22 @@ pub(crate) fn walk_files_in(
     root: &Path,
     max_entries: Option<usize>,
 ) -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Walk {
             root: routed::absolute_path(&ctx.workspace_root, &root.to_string_lossy()),
             max_depth: None,
             max_entries,
         };
-        return match routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)? {
+        return match routed::call(
+            &ctx.session_id,
+            &ctx.sandbox_spec,
+            &ctx.workspace_root,
+            &req,
+        )? {
             qaqh_sandbox::fs_worker::FsResponse::WalkEntries { entries, truncated } => {
                 let files = entries
                     .into_iter()
@@ -234,13 +357,21 @@ pub(crate) fn read_bytes_in(
     path: &Path,
     max_bytes: u64,
 ) -> io::Result<Vec<u8>> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::Read {
             path: routed::absolute_path(&ctx.workspace_root, &path.to_string_lossy()),
             max_bytes: Some(max_bytes),
         };
-        return match routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)? {
+        return match routed::call(
+            &ctx.session_id,
+            &ctx.sandbox_spec,
+            &ctx.workspace_root,
+            &req,
+        )? {
             qaqh_sandbox::fs_worker::FsResponse::Bytes { data, .. } => Ok(data),
             other => Err(io::Error::other(format!(
                 "unexpected fs-worker response for Read: {other:?}"
@@ -253,13 +384,21 @@ pub(crate) fn read_bytes_in(
 
 #[allow(dead_code)]
 pub(crate) fn remove_file_in(ctx: &ToolCallContext, path: &str) -> io::Result<()> {
-    #[cfg(all(feature = "local-exec", any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(all(
+        feature = "local-exec",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     if routed::should_route(&ctx.sandbox_spec) {
         let req = qaqh_sandbox::fs_worker::FsRequest::RemoveFile {
             path: routed::absolute_path(&ctx.workspace_root, path),
         };
-        return routed::call(&ctx.session_id, &ctx.sandbox_spec, &ctx.workspace_root, &req)
-            .map(|_| ());
+        return routed::call(
+            &ctx.session_id,
+            &ctx.sandbox_spec,
+            &ctx.workspace_root,
+            &req,
+        )
+        .map(|_| ());
     }
     let _ = ctx;
     let _ = Path::new(path);

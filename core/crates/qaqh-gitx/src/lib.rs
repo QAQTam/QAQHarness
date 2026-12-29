@@ -3,8 +3,10 @@
 
 pub mod error;
 pub mod git;
+pub mod grants;
 pub mod paths;
 pub mod registry;
+pub mod remote;
 pub mod snapshot;
 pub mod status;
 pub mod tools;
@@ -245,6 +247,22 @@ impl WorktreeManager {
 
     pub fn commit(&self, message: &str) -> Result<String> {
         git::commit(&self.source_root, message)
+    }
+
+    pub fn stage(&self, paths: &[String]) -> Result<u32> {
+        git::stage(&self.source_root, paths)
+    }
+
+    pub fn unstage(&self, paths: &[String]) -> Result<u32> {
+        git::unstage(&self.source_root, paths)
+    }
+
+    pub fn commit_staged(&self, message: &str) -> Result<String> {
+        git::commit_staged(&self.source_root, message)
+    }
+
+    pub fn remotes(&self) -> Result<Vec<qaqh_protocol::GitRemoteView>> {
+        remote::list_remotes(&self.source_root)
     }
 
     pub fn blame_line(&self, path: &str, line: u32) -> Result<Option<git::BlameInfo>> {

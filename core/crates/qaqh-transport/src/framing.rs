@@ -210,4 +210,56 @@ mod tests {
         let back: ControlCall = read_frame(&mut server).await.expect("read");
         assert_eq!(back, frame);
     }
+
+    #[tokio::test]
+    async fn gitx_remote_sync_and_auth_challenge_survive_duplex_roundtrip() {
+        use qaqh_protocol::{
+            ChoiceTone, GitAuthGrantChallenge, GitAuthGrantMode, GitAuthGrantScope, GitxRequest,
+            GitxResponse, SessionId,
+        };
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let req = ControlCall {
+            command_id: "cmd-gitx-push".to_string(),
+            request: ControlRequest::Gitx(GitxRequest::Push {
+                session_id: SessionId::new("SES-01M8CJZ6RV4A70EV0V0ABFXV2V").expect("id"),
+                remote: Some("origin".to_string()),
+                branch: Some("main".to_string()),
+                set_upstream: true,
+                force_with_lease: false,
+                grant: GitAuthGrantMode::AllowAndRemember {
+                    scope: GitAuthGrantScope::Repo {
+                        host: "github.com".to_string(),
+                        slug: "owner/repo".to_string(),
+                    },
+                },
+            }),
+        };
+        write_frame(&mut client, &req).await.expect("write req");
+        let back_req: ControlCall = read_frame(&mut server).await.expect("read req");
+        assert_eq!(back_req, req);
+
+        let resp = GitxResponse::AuthGrantRequired(GitAuthGrantChallenge {
+            provider: "GitHub".to_string(),
+            host: "github.com".to_string(),
+            repo_slug: Some("owner/repo".to_string()),
+            login: Some("octocat".to_string()),
+            action_label: "推送".to_string(),
+            scopes: vec!["repo".to_string(), "workflow".to_string()],
+            is_ssh_remote: false,
+            denied_remembered: false,
+        });
+        write_frame(&mut server, &resp).await.expect("write resp");
+        let back_resp: GitxResponse = read_frame(&mut client).await.expect("read resp");
+        assert_eq!(back_resp, resp);
+
+        let tones = [
+            ChoiceTone::Primary,
+            ChoiceTone::Tonal,
+            ChoiceTone::Subtle,
+            ChoiceTone::Danger,
+        ];
+        write_frame(&mut server, &tones).await.expect("write tones");
+        let back_tones: [ChoiceTone; 4] = read_frame(&mut client).await.expect("read tones");
+        assert_eq!(back_tones, tones);
+    }
 }
