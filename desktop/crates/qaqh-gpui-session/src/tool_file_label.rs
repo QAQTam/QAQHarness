@@ -5,7 +5,6 @@ use std::sync::Arc;
 use qaqh_protocol::{ToolArtifactView, ToolCallStatus, ToolCallView, ToolCatalog, ToolCatalogEntry};
 
 const MAX_NAME_CHARS: usize = 20;
-const MAX_TARGET_CHARS: usize = 36;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FileToolLabel {
@@ -202,14 +201,14 @@ fn target_from_view(view: &ToolArtifactView) -> Option<Target> {
         } => {
             let full = format_search_display(query, scope_path.as_deref(), glob.as_deref())?;
             Some(Target {
-                display: cap_chars(&full, MAX_TARGET_CHARS),
+                display: full.clone(),
                 full,
             })
         }
         ToolArtifactView::WebDocument { url, .. } => {
             let trimmed = url.trim();
             (!trimmed.is_empty()).then(|| Target {
-                display: cap_chars(trimmed, MAX_TARGET_CHARS),
+                display: trimmed.to_owned(),
                 full: trimmed.to_owned(),
             })
         }
@@ -237,19 +236,17 @@ fn format_search_display(
 }
 
 fn display_summary(summary: &str) -> String {
-    if !summary.contains(" · ") && (summary.contains('/') || summary.contains('\\')) {
-        if let Some(name) = basename(summary) {
-            return name;
-        }
-    }
-    cap_chars(summary, MAX_TARGET_CHARS)
+    summary.trim().to_owned()
 }
 
 fn target_from_path(path: &str) -> Option<Target> {
-    let display = basename(path)?;
+    let full = path.trim();
+    if full.is_empty() {
+        return None;
+    }
     Some(Target {
-        display,
-        full: path.trim().to_owned(),
+        display: full.to_owned(),
+        full: full.to_owned(),
     })
 }
 
@@ -277,6 +274,8 @@ fn cap_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use qaqh_protocol::{ToolCallId, ToolFileOp, ToolSearchHitView};
 
@@ -354,11 +353,50 @@ mod tests {
             },
         });
         let result = label(Some(&catalog), &call).expect("label");
-        assert_eq!(result.title, "已编辑文件 lib.rs");
+        assert_eq!(result.title, "已编辑文件 D:\\workspace\\src\\lib.rs");
         assert_eq!(
             result.full_path.as_deref(),
             Some("D:\\workspace\\src\\lib.rs")
         );
+    }
+
+    #[test]
+    fn search_title_keeps_the_full_scope_path() {
+        let catalog = catalog();
+        let scope = r"D:\QAQHarness\core\crates\qaqh-protocol\src";
+        let query = "struct ImageContent|enum ContentBlock";
+        let mut call = tool("grep", ToolCallStatus::Succeeded);
+        call.view = Some(ToolArtifactView::SearchHits {
+            query: query.into(),
+            scope_path: Some(scope.into()),
+            glob: None,
+            context_lines: None,
+            files_only: false,
+            hits: vec![],
+            total_matches: Some(0),
+            file_count: Some(0),
+            files_scanned: Some(1),
+            files_searched: Some(1),
+            truncated: false,
+        });
+        let result = label(Some(&catalog), &call).expect("label");
+        assert_eq!(result.title, format!("已搜索内容 {query} · {scope}"));
+        assert!(result.title.contains(scope), "{}", result.title);
+        assert!(!result.title.contains('…'), "{}", result.title);
+    }
+
+    #[test]
+    fn command_summary_keeps_windows_path() {
+        let catalog = Arc::new(qaqh_protocol::ToolCatalog::new(
+            qaqh_protocol::ToolMode::Standard,
+            vec![entry("exec_command", "运行命令", "已执行命令")],
+        ));
+        let cmd = r"rg -n foo D:\QAQHarness\core\crates\qaqh-protocol\src\tool_view.rs";
+        let mut call = tool("exec_command", ToolCallStatus::Succeeded);
+        call.target_summary = Some(cmd.into());
+        let result = label(Some(&catalog), &call).expect("label");
+        assert_eq!(result.title, format!("已执行命令 {cmd}"));
+        assert_eq!(result.full_path.as_deref(), Some(cmd));
     }
 
     #[test]

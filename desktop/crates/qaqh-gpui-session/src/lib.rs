@@ -52,6 +52,7 @@ pub(crate) mod timeline_cache;
 pub mod timeline_overlay;
 pub(crate) mod timeline_scroll;
 pub(crate) mod tool_file_label;
+pub(crate) mod tool_row_text;
 pub mod turn_rail;
 pub(crate) mod window_budget;
 pub mod workspace_fs;

@@ -115,8 +115,15 @@ fn is_live_tool_status(status: ToolCallStatus) -> bool {
 
 fn truncate_phrase(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
+    let count = trimmed.chars().count();
+    if count <= max_chars {
         return trimmed.to_owned();
+    }
+    if trimmed.contains('\\') || trimmed.contains('/') {
+        let keep = max_chars.saturating_sub(1);
+        let mut out = String::from("…");
+        out.extend(trimmed.chars().skip(count - keep));
+        return out;
     }
     let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
@@ -173,5 +180,13 @@ mod tests {
             assert!(!phrase.contains("正在生成"));
             assert!(!phrase.contains("正在做答"));
         }
+    }
+
+    #[test]
+    fn path_phrase_keeps_the_tail() {
+        let phrase = truncate_phrase(r"已读取文件 D:\QAQHarness\core\src\artifact.rs", 20);
+        assert!(phrase.starts_with('…'), "{phrase}");
+        assert!(phrase.ends_with("artifact.rs"), "{phrase}");
+        assert_eq!(phrase.chars().count(), 20);
     }
 }

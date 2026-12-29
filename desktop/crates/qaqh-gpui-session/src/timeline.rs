@@ -598,13 +598,7 @@ fn tool_toggle(
     row.hover(|style| style.bg(t.hover).text_color(t.text))
         .children(status.map(|status| div().flex_shrink_0().child(status)))
         .child(render_app_icon(category, 12.0, t.dim))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(SharedString::from(title)),
-        )
+        .child(crate::tool_row_text::collapsed_title(title))
         .children(
             delta
                 .filter(|&(a, r)| a > 0 || r > 0)
@@ -1182,14 +1176,7 @@ fn tool_card(
                             .text_color(t.faint)
                             .child(SharedString::from(label)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(t.dim)
-                            .child(SharedString::from(value)),
-                    ),
+                    .child(crate::tool_row_text::detail_value(value).text_color(t.dim)),
             );
         }
         body = body.child(details);
