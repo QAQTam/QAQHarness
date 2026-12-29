@@ -647,6 +647,7 @@ fn clip_tail(text: &str, max_lines: usize, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -667,12 +668,17 @@ mod tests {
 
     impl TempGitRepo {
         fn init(branch: &str, remote: &str) -> Self {
+            // Windows GetSystemTimeAsFileTime does not advance between
+            // parallel tests, so pid+nanos alone collide and the second
+            // `git init` fails copying templates into the same .git.
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "qaqh-ci-tools-test-{}-{stamp}",
+                "qaqh-ci-tools-test-{}-{stamp}-{n}",
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).expect("mkdir");
@@ -695,15 +701,17 @@ mod tests {
     }
 
     fn run_git(cwd: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let output = Command::new("git")
             .args(args)
             .current_dir(cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
+            .output()
             .expect("spawn git");
-        assert!(status.success(), "git {args:?} failed");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn test_ctx(workspace_root: PathBuf) -> Arc<ToolCallContext> {
