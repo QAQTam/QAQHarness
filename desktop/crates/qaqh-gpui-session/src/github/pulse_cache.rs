@@ -270,6 +270,15 @@ impl PulseCache {
         self.tail_order.retain(|&id| id != job_id);
         self.tail_buffers.remove(&job_id)
     }
+
+    pub fn tail_text(&self, job_id: u64) -> Option<String> {
+        let lines = &self.tail_buffers.get(&job_id)?.lines;
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.iter().cloned().collect::<Vec<_>>().join("\n"))
+        }
+    }
 }
 
 fn touch_lru(order: &mut VecDeque<u64>, key: u64) {
