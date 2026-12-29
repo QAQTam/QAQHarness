@@ -256,8 +256,10 @@ pub struct SessionStore {
     pub consent_queue_cursor: usize,
     /// 已手动展开详情的授权卡片集合。
     pub consent_expanded: HashSet<InteractionId>,
-    /// 前端 Git ↔ Forge OAuth 授权账本与当前弹出的授权槽位。
+    /// 前端 Git ↔ Forge OAuth 授权投影槽位（权威源为后端 `grants.json`）。
     pub git_grants: crate::git_consent::GitGrantSlot,
+    /// Git 远端同步状态（`ADR-0101` Stage 2）。
+    pub git_sync: crate::git_sync_ui::GitSyncState,
     pub subagents: Vec<SubagentSummary>,
     /// 会话目标(ADR-0015):bootstrap + goal_updated 事件维护。
     pub goal: Option<GoalView>,
@@ -451,6 +453,7 @@ impl SessionStore {
             consent_queue_cursor: 0,
             consent_expanded: HashSet::new(),
             git_grants: crate::git_consent::GitGrantSlot::default(),
+            git_sync: crate::git_sync_ui::GitSyncState::default(),
             subagents: Vec::new(),
             goal: None,
             pinned_compaction: None,

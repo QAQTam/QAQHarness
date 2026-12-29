@@ -801,6 +801,15 @@ impl DaemonStore {
                     .find(|s| s.read(cx).session_id == session_id)
                 {
                     store.update(cx, |s, cx| {
+                        if s.git_sync
+                            .apply_response(request_id, &result, &mut s.git_grants)
+                        {
+                            if s.git_sync.take_pending_refresh() {
+                                s.refresh_git_view();
+                            }
+                            cx.notify();
+                            return;
+                        }
                         let (c, blob) = s.git_state.apply_response(request_id, result);
                         if let Some(hash) = blob {
                             s.wanted_blobs.insert(hash);

@@ -187,13 +187,85 @@ pub(crate) enum RemoteResolveError {
     Failed(String),
 }
 
-/// Resolves the GitHub `owner/repo` slug from `git remote get-url origin` in `cwd`.
+/// Resolves a GitHub `owner/repo` slug from configured remotes (tracking remote → `origin` → first GitHub remote).
 pub(crate) async fn resolve_origin_slug(
     cwd: &Path,
     cx: &AsyncApp,
 ) -> Result<RepoSlug, RemoteResolveError> {
+    let remotes_out = run_git_readonly(cwd, &["remote", "-v"], cx).await?;
+    let remotes = parse_fetch_remotes(&remotes_out);
+    if remotes.is_empty() {
+        return Err(RemoteResolveError::NotGitHub(
+            "此工作区未配置远端仓库".into(),
+        ));
+    }
+    let tracking = match run_git_readonly(cwd, &["rev-parse", "--abbrev-ref", "HEAD"], cx).await {
+        Ok(branch) => {
+            let b = branch.trim();
+            if !b.is_empty() && b != "HEAD" {
+                run_git_readonly(cwd, &["config", "--get", &format!("branch.{b}.remote")], cx)
+                    .await
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    pick_github_remote(&remotes, tracking.as_deref())
+        .map(|(_, slug)| slug)
+        .ok_or_else(|| {
+            let first = remotes
+                .first()
+                .map(|(_, u)| u.as_str())
+                .unwrap_or("");
+            RemoteResolveError::NotGitHub(format!("未找到 GitHub 远端：{first}"))
+        })
+}
+
+fn parse_fetch_remotes(stdout: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(url), Some(kind)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if kind == "(fetch)" && !out.iter().any(|(n, _): &(String, String)| n == name) {
+            out.push((name.to_owned(), url.to_owned()));
+        }
+    }
+    out
+}
+
+fn pick_github_remote(
+    remotes: &[(String, String)],
+    tracking: Option<&str>,
+) -> Option<(String, RepoSlug)> {
+    if let Some(tr) = tracking
+        && let Some((_, url)) = remotes.iter().find(|(n, _)| n == tr)
+        && let Some(slug) = RepoSlug::from_remote_url(url)
+    {
+        return Some((tr.to_owned(), slug));
+    }
+    if let Some((_, url)) = remotes.iter().find(|(n, _)| n == "origin")
+        && let Some(slug) = RepoSlug::from_remote_url(url)
+    {
+        return Some(("origin".to_owned(), slug));
+    }
+    remotes
+        .iter()
+        .find_map(|(n, url)| RepoSlug::from_remote_url(url).map(|slug| (n.clone(), slug)))
+}
+
+async fn run_git_readonly(
+    cwd: &Path,
+    args: &[&str],
+    cx: &AsyncApp,
+) -> Result<String, RemoteResolveError> {
     let mut cmd = Command::new("git");
-    cmd.args(["remote", "get-url", "origin"])
+    cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -220,7 +292,7 @@ pub(crate) async fn resolve_origin_slug(
 
     let out_task = cx.background_executor().spawn(async move {
         let mut buf = Vec::new();
-        let _ = stdout.take(4 * 1024).read_to_end(&mut buf);
+        let _ = stdout.take(16 * 1024).read_to_end(&mut buf);
         buf
     });
     let err_task = cx.background_executor().spawn(async move {
@@ -255,21 +327,13 @@ pub(crate) async fn resolve_origin_slug(
         if text.contains("not a git repository") {
             return Err(RemoteResolveError::NotGitRepo);
         }
-        if text.contains("no such remote") {
-            return Err(RemoteResolveError::NotGitHub(
-                "此工作区未配置 origin 远端".into(),
-            ));
-        }
         return Err(RemoteResolveError::Failed(
             String::from_utf8_lossy(&err_bytes).trim().to_owned(),
         ));
     }
 
     let out_bytes = out_task.await;
-    let raw_url = String::from_utf8_lossy(&out_bytes).trim().to_owned();
-    RepoSlug::from_remote_url(&raw_url).ok_or_else(|| {
-        RemoteResolveError::NotGitHub(format!("此工作区远端不是 GitHub：{raw_url}"))
-    })
+    Ok(String::from_utf8_lossy(&out_bytes).trim().to_owned())
 }
 
 fn should_strip_env_key(key: &str) -> bool {
@@ -295,7 +359,25 @@ fn scrub_env(cmd: &mut Command) {
 
 #[cfg(test)]
 mod tests {
-    use super::should_strip_env_key;
+    use super::{parse_fetch_remotes, pick_github_remote, should_strip_env_key};
+
+    #[test]
+    fn resolves_github_remote_across_multi_remote_repos() {
+        let stdout = "\
+origin\thttps://gitee.com/team/repo.git (fetch)
+origin\thttps://gitee.com/team/repo.git (push)
+github\thttps://github.com/QAQTam/QAQHarness.git (fetch)
+github\thttps://github.com/QAQTam/QAQHarness.git (push)
+";
+        let remotes = parse_fetch_remotes(stdout);
+        assert_eq!(remotes.len(), 2);
+        let (name, slug) = pick_github_remote(&remotes, Some("origin")).expect("picks github");
+        assert_eq!(name, "github");
+        assert_eq!(slug.name_with_owner(), "QAQTam/QAQHarness");
+
+        let only_gitee = vec![("origin".into(), "https://gitee.com/team/repo.git".into())];
+        assert!(pick_github_remote(&only_gitee, None).is_none());
+    }
 
     #[test]
     fn strips_sensitive_env_vars_and_keeps_system_vars() {

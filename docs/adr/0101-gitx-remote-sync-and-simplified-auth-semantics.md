@@ -1,8 +1,8 @@
 # ADR-0101：Gitx 远端同步契约与简化后端授权语义（RingingV3）
 
-- **状态**：已采纳（设计已确定，待实施；未修改协议/后端代码）· 2026-12-30
+- **状态**：已实施（Stage 0/1/2 代码与 Windows 定向测试已落地；真机 GUI、真实 GitHub HTTPS 远端端到端与 Linux/macOS 编译未验）· 2026-12-30
 - **决策日期**：2026-12-30
-- **契约变更**：`PROTOCOL_REV 27 → 28`（Stage 0 实施时同步更新线缆契约与测试）
+- **契约变更**：`PROTOCOL_REV 27 → 28`（已完成并过 `check-capabilities.py`）
 - **关联 ADR**：扩展 [ADR-0041](0041-qaqh-gitx-worktree.md)、[ADR-0099](0099-git-branch-checkout-and-worktree-management.md)、[ADR-0095](0095-github-shared-workspace-and-dual-credential-data-plane.md)、[ADR-0089](0089-approval-offer-equals-grant-effect.md)、[ADR-0088](0088-sandboxed-fs-worker-and-unified-permission-model.md)
 - **前置前端落地**：commit `b9b1fc37`（MD3E 底部停靠授权卡片 `ConsentTone` + `GitGrantSlot` 前端槽位）
 
@@ -180,5 +180,5 @@ pub struct GitAuthGrantView {
 
 ## 8. 当前未验与风险备注
 
-- 本 ADR 当前仅为设计草案，**尚未改动任何协议/后端代码**，亦未执行编译或测试。
-- 实施后需额外关注：Windows/Linux/macOS 三端 `GIT_CONFIG_COUNT` 与子进程超时杀树差异、真机 GUI 多远端与授权卡交互（WarmPaper/PureStudio、`< 480px` / `>= 480px`），均须在交付报告中如实标注未验项。
+- **已验（Windows，2026-12-30）**：`qaqh-protocol`（41 passed）、`qaqh-transport`（11 passed，含 `tokio::io::duplex`）、`qaqh-gitx`（40 passed）、`qaqh-github`（2 passed）、`qaqh-core` 定向测试（`git_credential::`、`gitx`、`identity::` 10 passed；`v3_server::invariants::` 18/18 passed，含 `guard_04` `local_ipc`/`yamux`/`iroh`）、`qaqh-gpui-session` 定向测试（10 passed）、`qaqh-gpui-shell` / `qaqh-gpui` 零告警 check、`desktop/scripts/check-capabilities.py`（`protocol_rev=28`）。
+- **未验**：真机 GUI 目视与交互（明暗主题、`+`/`-` 暂存、提交暂存、授权卡内撤销列表、`Fetch`/`Pull`/`Push` 与 `AuthGrantRequired` 回放、多远端芯片切换）、真实 GitHub HTTPS 端到端推送/拉取、网络超时杀进程分支、Linux/macOS 三端编译与 `tui/` 回归。

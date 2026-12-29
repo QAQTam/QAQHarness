@@ -1,35 +1,51 @@
-//! Git ↔ Forge OAuth 连接授权卡片与前端授权槽位（MD3E 底部停靠，零全屏遮罩）：
-//! - 把「GitHub/Gitee OAuth 登录态」与「允许用于 Git 仓库传输鉴权」显式解耦；
-//! - 三态决策：`仅这次允许`（仅内存单次）/ `始终允许`（按仓库或 host 落盘 `~/.qaqh/git/grants.json`）/ `拒绝`；
-//! - 当前为前端授权槽位 + 独立持久化账本，等待后端 `GitxRequest::Push/Fetch/Pull` 接入后直连消费。
-
-use std::path::{Path, PathBuf};
+//! Git ↔ Forge OAuth 连接授权卡片（MD3E 底部停靠，零全屏遮罩）：
+//! - 后端 `grants.json` 为唯一权威源，本模块仅做 `GitxRequest::AuthGrants` 的薄投影；
+//! - 三态决策：`仅这次允许`（回放 `AllowOnce`，不落盘）/ `始终允许`（回放 `AllowAndRemember` 或 `SetAuthGrant`）/ `拒绝`；
+//! - 若授权卡由后端 `GitxResponse::AuthGrantRequired` 触发，授权后自动回放原 `Fetch`/`Pull`/`Push` 请求。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
-use qaqh_github::auth::default_qaqh_data_dir;
 use qaqh_gpui_kit::consent::{
     ConsentAction, ConsentBadge, ConsentTone, connected_pill_group, consent_badge_view,
     consent_details_panel, consent_details_toggle, consent_sheet, consent_tag,
 };
 use qaqh_gpui_kit::kit::{CONSENT_WIDE_BREAKPOINT, RADIUS_CHIP, soft};
 use qaqh_gpui_kit::theme::Palette;
-use serde::{Deserialize, Serialize};
+use qaqh_protocol::{GitAuthGrantChallenge, GitAuthGrantMode, GitAuthGrantScope, GitAuthGrantView};
 
-use crate::store::{SessionStore, now_ms};
+use crate::store::SessionStore;
 
 /// 授权作用域：默认收窄到单仓库，用户可显式切为整个 host。
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GitGrantScope {
     Repo { host: String, slug: String },
     Host { host: String },
 }
 
 impl GitGrantScope {
+    pub fn from_wire(scope: &GitAuthGrantScope) -> Self {
+        match scope {
+            GitAuthGrantScope::Repo { host, slug } => Self::Repo {
+                host: host.clone(),
+                slug: slug.clone(),
+            },
+            GitAuthGrantScope::Host { host } => Self::Host { host: host.clone() },
+        }
+    }
+
+    pub fn to_wire(&self) -> GitAuthGrantScope {
+        match self {
+            Self::Repo { host, slug } => GitAuthGrantScope::Repo {
+                host: host.clone(),
+                slug: slug.clone(),
+            },
+            Self::Host { host } => GitAuthGrantScope::Host { host: host.clone() },
+        }
+    }
+
     pub fn matches(&self, host: &str, slug: Option<&str>) -> bool {
         let host_eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
         match self {
@@ -48,8 +64,8 @@ impl GitGrantScope {
     }
 }
 
-/// 单条持久化的 Git ↔ Forge 授权/拒绝记录。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 单条后端授权记录投影。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitGrantRecord {
     pub provider: String,
     pub host: String,
@@ -59,24 +75,28 @@ pub struct GitGrantRecord {
     pub updated_at_ms: u64,
 }
 
-/// 用户在授权卡上做出的三态决策。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GitGrantDecision {
-    AllowOnce,
-    AllowAlways(GitGrantScope),
-    Deny { remember: bool },
+impl GitGrantRecord {
+    pub fn from_wire(view: &GitAuthGrantView) -> Self {
+        Self {
+            provider: view.provider.clone(),
+            host: view.host.clone(),
+            scope: GitGrantScope::from_wire(&view.scope),
+            login: view.login.clone(),
+            allow: view.allow,
+            updated_at_ms: view.updated_at_ms,
+        }
+    }
 }
 
 /// 查询当前仓库与远端 host 的有效授权状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitGrantLookup {
     Unknown,
-    AllowedOnce,
     AllowedAlways(GitGrantScope),
     DeniedRemembered(GitGrantScope),
 }
 
-/// 待确认的 Git ↔ Forge 连接授权请求（前端槽位，亦对齐未来后端 `AuthGrantRequired` 语义）。
+/// 待确认的 Git ↔ Forge 连接授权请求（直接对齐后端 `GitAuthGrantChallenge`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitConsentRequest {
     pub id: String,
@@ -87,6 +107,7 @@ pub struct GitConsentRequest {
     pub action_label: String,
     pub scopes: Vec<String>,
     pub is_ssh_remote: bool,
+    pub denied_remembered: bool,
     pub inline_in_git_tab: bool,
 }
 
@@ -107,6 +128,23 @@ impl GitConsentRequest {
             action_label: "推送 / 拉取".to_owned(),
             scopes: vec!["repo".into(), "workflow".into()],
             is_ssh_remote,
+            denied_remembered: false,
+            inline_in_git_tab,
+        }
+    }
+
+    pub fn from_challenge(challenge: GitAuthGrantChallenge, inline_in_git_tab: bool) -> Self {
+        let slug_key = challenge.repo_slug.as_deref().unwrap_or("workspace");
+        Self {
+            id: format!("git-consent-{}-{slug_key}", challenge.host),
+            provider: challenge.provider,
+            host: challenge.host,
+            repo_slug: challenge.repo_slug,
+            login: challenge.login,
+            action_label: challenge.action_label,
+            scopes: challenge.scopes,
+            is_ssh_remote: challenge.is_ssh_remote,
+            denied_remembered: challenge.denied_remembered,
             inline_in_git_tab,
         }
     }
@@ -126,13 +164,10 @@ impl GitConsentRequest {
     }
 }
 
-/// 前端 Git ↔ Forge 授权账本与当前弹出的授权槽位。
+/// 后端 `AuthGrants` 的前端只读投影与当前弹出的授权卡片槽位。
+#[derive(Default)]
 pub struct GitGrantSlot {
-    store_path: Option<PathBuf>,
-    loaded: bool,
     pub records: Vec<GitGrantRecord>,
-    /// 仅当前进程/会话内存态的单次放行标记（不落盘）。
-    pub pending_once: Option<String>,
     pub active: Option<GitConsentRequest>,
     pub scope_whole_host: bool,
     pub details_expanded: bool,
@@ -140,75 +175,33 @@ pub struct GitGrantSlot {
     pub persist_error: Option<String>,
 }
 
-impl Default for GitGrantSlot {
-    fn default() -> Self {
-        Self::with_path(Some(default_grants_path()))
-    }
-}
-
-pub fn default_grants_path() -> PathBuf {
-    default_qaqh_data_dir().join("git").join("grants.json")
-}
-
 impl GitGrantSlot {
-    pub fn with_path(store_path: Option<PathBuf>) -> Self {
-        Self {
-            store_path,
-            loaded: false,
-            records: Vec::new(),
-            pending_once: None,
-            active: None,
-            scope_whole_host: false,
-            details_expanded: false,
-            last_notice: None,
-            persist_error: None,
-        }
+    pub fn sync_from_backend(&mut self, views: &[GitAuthGrantView]) {
+        self.records = views.iter().map(GitGrantRecord::from_wire).collect();
+        self.persist_error = None;
     }
 
-    pub fn ensure_loaded(&mut self) {
-        if self.loaded {
-            return;
-        }
-        self.loaded = true;
-        let Some(path) = self.store_path.as_deref() else {
-            return;
-        };
-        if !path.exists() {
-            return;
-        }
-        match std::fs::read_to_string(path)
-            .map_err(|e| format!("读取 Git 授权记录失败：{e}"))
-            .and_then(|raw| {
-                serde_json::from_str::<Vec<GitGrantRecord>>(&raw)
-                    .map_err(|e| format!("解析 Git 授权记录失败：{e}"))
-            }) {
-            Ok(records) => {
-                self.records = records;
-                self.persist_error = None;
-            }
-            Err(err) => {
-                // Fail-Closed：损坏文件绝不静默伪造 Allow。
-                self.records.clear();
-                self.persist_error = Some(err);
-            }
-        }
+    pub fn upsert_from_backend(&mut self, view: &GitAuthGrantView) {
+        let rec = GitGrantRecord::from_wire(view);
+        self.records.retain(|r| r.scope != rec.scope);
+        self.records.push(rec);
     }
 
-    pub fn lookup(&mut self, host: &str, slug: Option<&str>) -> GitGrantLookup {
-        self.ensure_loaded();
-        let req_key = format!("{}/{}", host, slug.unwrap_or("*"));
-        if self.pending_once.as_deref() == Some(req_key.as_str()) {
-            return GitGrantLookup::AllowedOnce;
-        }
+    pub fn remove_scope(&mut self, scope: &GitAuthGrantScope) {
+        let target = GitGrantScope::from_wire(scope);
+        self.records.retain(|r| r.scope != target);
+    }
+
+    pub fn lookup(&self, host: &str, slug: Option<&str>) -> GitGrantLookup {
         // 仓库级规则优先于 host 级规则。
         if let Some(record) = self
             .records
             .iter()
             .find(|r| matches!(&r.scope, GitGrantScope::Repo { .. }) && r.scope.matches(host, slug))
             .or_else(|| {
-                self.records
-                    .iter()
-                    .find(|r| matches!(&r.scope, GitGrantScope::Host { .. }) && r.scope.matches(host, slug))
+                self.records.iter().find(|r| {
+                    matches!(&r.scope, GitGrantScope::Host { .. }) && r.scope.matches(host, slug)
+                })
             })
         {
             return if record.allow {
@@ -221,93 +214,24 @@ impl GitGrantSlot {
     }
 
     pub fn open_request(&mut self, req: GitConsentRequest) {
-        self.ensure_loaded();
         self.scope_whole_host = req.repo_slug.is_none();
         self.details_expanded = false;
         self.active = Some(req);
     }
 
-    pub fn apply_decision(&mut self, decision: GitGrantDecision) -> Option<String> {
-        self.ensure_loaded();
-        let req = self.active.take()?;
-        let msg = match decision {
-            GitGrantDecision::AllowOnce => {
-                let key = format!("{}/{}", req.host, req.repo_slug.as_deref().unwrap_or("*"));
-                self.pending_once = Some(key);
-                format!("已仅本次允许 {} 连接当前 Git 仓库", req.provider)
-            }
-            GitGrantDecision::AllowAlways(scope) => {
-                self.pending_once = None;
-                let label = scope.label();
-                self.upsert_record(GitGrantRecord {
-                    provider: req.provider.clone(),
-                    host: req.host.clone(),
-                    scope,
-                    login: req.login.clone(),
-                    allow: true,
-                    updated_at_ms: now_ms(),
-                });
-                format!("已始终允许 {} · {label}", req.provider)
-            }
-            GitGrantDecision::Deny { remember } => {
-                self.pending_once = None;
-                if remember {
-                    let scope = req.scope_for(self.scope_whole_host);
-                    let label = scope.label();
-                    self.upsert_record(GitGrantRecord {
-                        provider: req.provider.clone(),
-                        host: req.host.clone(),
-                        scope,
-                        login: req.login.clone(),
-                        allow: false,
-                        updated_at_ms: now_ms(),
-                    });
-                    format!("已拒绝并记住（{label}）")
-                } else {
-                    format!("已拒绝本次 {} Git 连接请求", req.provider)
-                }
-            }
-        };
-        self.last_notice = Some(msg.clone());
-        Some(msg)
+    pub fn open_challenge(&mut self, challenge: GitAuthGrantChallenge, inline_in_git_tab: bool) {
+        self.open_request(GitConsentRequest::from_challenge(
+            challenge,
+            inline_in_git_tab,
+        ));
     }
 
-    pub fn revoke(&mut self, host: &str, slug: Option<&str>) {
-        self.ensure_loaded();
-        let before = self.records.len();
-        self.records.retain(|r| !r.scope.matches(host, slug));
-        if self.records.len() != before {
-            self.persist_now();
-            self.last_notice = Some(format!("已撤销 {host} 的持久 Git 授权"));
+    pub fn dismiss(&mut self, notice: Option<String>) {
+        self.active = None;
+        if notice.is_some() {
+            self.last_notice = notice;
         }
     }
-
-    fn upsert_record(&mut self, record: GitGrantRecord) {
-        self.records.retain(|r| r.scope != record.scope);
-        self.records.push(record);
-        self.persist_now();
-    }
-
-    fn persist_now(&mut self) {
-        let Some(path) = self.store_path.clone() else {
-            return;
-        };
-        match write_json_atomic(&path, &self.records) {
-            Ok(()) => self.persist_error = None,
-            Err(err) => self.persist_error = Some(err),
-        }
-    }
-}
-
-fn write_json_atomic(path: &Path, records: &[GitGrantRecord]) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建授权目录失败：{e}"))?;
-    }
-    let json = serde_json::to_vec_pretty(records).map_err(|e| format!("序列化授权失败：{e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &json).map_err(|e| format!("写入授权临时文件失败：{e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("替换授权文件失败：{e}"))?;
-    Ok(())
 }
 
 fn provider_icon(provider: &str) -> IconName {
@@ -318,9 +242,35 @@ fn provider_icon(provider: &str) -> IconName {
     }
 }
 
+pub(crate) fn render_card_with_records(
+    req: &GitConsentRequest,
+    records: &[GitGrantRecord],
+    scope_whole_host: bool,
+    expanded: bool,
+    slot_width: f32,
+    t: &Palette,
+    window: &mut Window,
+    cx: &mut Context<SessionStore>,
+) -> AnyElement {
+    render_card_inner(req, records, scope_whole_host, expanded, slot_width, t, window, cx)
+}
+
 /// 渲染 MD3E 底部停靠 Git ↔ Forge 连接授权卡（宽/窄自适应）。
 pub(crate) fn render_card(
     req: &GitConsentRequest,
+    scope_whole_host: bool,
+    expanded: bool,
+    slot_width: f32,
+    t: &Palette,
+    window: &mut Window,
+    cx: &mut Context<SessionStore>,
+) -> AnyElement {
+    render_card_inner(req, &[], scope_whole_host, expanded, slot_width, t, window, cx)
+}
+
+fn render_card_inner(
+    req: &GitConsentRequest,
+    records: &[GitGrantRecord],
     scope_whole_host: bool,
     expanded: bool,
     slot_width: f32,
@@ -421,7 +371,7 @@ pub(crate) fn render_card(
             .text_xs()
             .text_color(t.faint)
             .child(SharedString::from(format!(
-                "Token 范围：{} · 当前为前端授权槽位，远端 push/pull 待后端 Gitx 同步契约接线。",
+                "Token 范围：{} · 授权由后端 ~/.qaqh/git/grants.json 统一管理。",
                 if req.scopes.is_empty() {
                     "默认范围".to_owned()
                 } else {
@@ -430,6 +380,94 @@ pub(crate) fn render_card(
             )))
             .into_any_element(),
     ];
+    if req.denied_remembered {
+        detail_rows.insert(
+            0,
+            div()
+                .px_2()
+                .py_1()
+                .rounded(px(RADIUS_CHIP))
+                .bg(soft(t.bad, 0.12))
+                .text_xs()
+                .text_color(t.bad)
+                .child("此前已记住拒绝此作用域；如需本次放行请点「仅这次允许」，或点「始终允许」覆盖。")
+                .into_any_element(),
+        );
+    }
+    if !records.is_empty() {
+        let mut grants_list = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_1()
+            .border_t_1()
+            .border_color(t.border_subtle)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.dim)
+                    .child("已记住授权（点击垃圾桶撤销）"),
+            );
+        for (idx, rec) in records.iter().enumerate() {
+            let scope_for_revoke = rec.scope.to_wire();
+            let state_text = if rec.allow { "允许" } else { "拒绝" };
+            let state_color = if rec.allow { t.ok } else { t.bad };
+            grants_list = grants_list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(state_color)
+                                    .child(state_text),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(t.text)
+                                    .child(SharedString::from(format!(
+                                        "{} · {}",
+                                        rec.provider,
+                                        rec.scope.label()
+                                    ))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("git-grant-revoke-{idx}")))
+                            .size(px(20.))
+                            .rounded(px(RADIUS_CHIP))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .tooltip(|w, cx| Tooltip::new("撤销此授权记录").build(w, cx))
+                            .on_click(cx.listener(move |store, _, _, cx| {
+                                store.git_sync.revoke_auth_grant(
+                                    &store.session_id,
+                                    scope_for_revoke.clone(),
+                                    &store.requests,
+                                );
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::Trash).with_size(Size::XSmall).text_color(t.bad)),
+                    ),
+            );
+        }
+        detail_rows.push(grants_list.into_any_element());
+    }
     if req.is_ssh_remote {
         detail_rows.insert(
             0,
@@ -455,20 +493,49 @@ pub(crate) fn render_card(
     );
 
     let on_once = cx.listener(|store, _, _, cx| {
-        store.git_grants.apply_decision(GitGrantDecision::AllowOnce);
+        let replayed = store.git_sync.replay_pending(
+            &store.session_id,
+            GitAuthGrantMode::AllowOnce,
+            &store.requests,
+        );
+        let notice = if replayed {
+            "已仅本次允许并继续执行同步"
+        } else {
+            "已关闭授权提示（无挂起同步请求）"
+        };
+        store.git_grants.dismiss(Some(notice.to_owned()));
         cx.notify();
     });
     let scope_for_always = scope_target;
+    let provider_for_always = req.provider.clone();
     let on_always = cx.listener(move |store, _, _, cx| {
+        let wire_scope = scope_for_always.to_wire();
+        let replayed = store.git_sync.replay_pending(
+            &store.session_id,
+            GitAuthGrantMode::AllowAndRemember {
+                scope: wire_scope.clone(),
+            },
+            &store.requests,
+        );
+        if !replayed {
+            store.git_sync.set_auth_grant(
+                &store.session_id,
+                wire_scope,
+                provider_for_always.clone(),
+                true,
+                &store.requests,
+            );
+        }
         store
             .git_grants
-            .apply_decision(GitGrantDecision::AllowAlways(scope_for_always.clone()));
+            .dismiss(Some(format!("已始终允许 {} · {}", provider_for_always, scope_for_always.label())));
         cx.notify();
     });
     let on_deny = cx.listener(|store, _, _, cx| {
+        store.git_sync.clear_pending_retry();
         store
             .git_grants
-            .apply_decision(GitGrantDecision::Deny { remember: false });
+            .dismiss(Some("已拒绝本次 Git ↔ Forge 连接请求".to_owned()));
         cx.notify();
     });
 
@@ -632,11 +699,6 @@ pub(crate) fn render_git_link_chip(
             t.ok,
             format!("Git 已授权使用 GitHub OAuth（{}）· 点击查看或撤销", scope.label()),
         ),
-        (GitGrantLookup::AllowedOnce, true) => (
-            IconName::Link,
-            t.accent,
-            "Git 已仅本次允许使用 GitHub OAuth · 点击管理".to_owned(),
-        ),
         (GitGrantLookup::DeniedRemembered(scope), _) => (
             IconName::Unlink,
             t.bad,
@@ -645,12 +707,12 @@ pub(crate) fn render_git_link_chip(
         (_, true) => (
             IconName::Github,
             t.dim,
-            "GitHub OAuth 已登录 · 点击授权连接此 Git 仓库（槽位）".to_owned(),
+            "GitHub OAuth 已登录 · 点击授权连接此 Git 仓库".to_owned(),
         ),
         (_, false) => (
             IconName::Unlink,
             t.faint,
-            "GitHub OAuth 未登录 · 点击查看授权槽位".to_owned(),
+            "GitHub OAuth 未登录 · 点击查看授权状态".to_owned(),
         ),
     };
 
@@ -670,12 +732,17 @@ pub(crate) fn render_git_link_chip(
             if store.git_grants.active.is_some() {
                 store.git_grants.active = None;
             } else {
+                store.git_sync.refresh_auth_grants(&store.session_id, &store.requests);
+                let has_records = !store.git_grants.records.is_empty();
                 store.git_grants.open_request(GitConsentRequest::for_github_repo(
                     slug_for_click.clone(),
                     login_for_click.clone(),
                     false,
                     true,
                 ));
+                if has_records {
+                    store.git_grants.details_expanded = true;
+                }
             }
             cx.notify();
         }))
@@ -687,62 +754,38 @@ pub(crate) fn render_git_link_chip(
 mod tests {
     use super::*;
 
-    fn temp_test_path(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "qaqh-git-grants-{tag}-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir.join("grants.json")
-    }
-
     #[test]
-    fn repo_scope_precedes_host_scope_and_allow_once_never_persists() {
-        let path = temp_test_path("scope");
-        let mut slot = GitGrantSlot::with_path(Some(path.clone()));
-
+    fn repo_scope_precedes_host_scope_in_backend_projection() {
+        let mut slot = GitGrantSlot::default();
         assert_eq!(
             slot.lookup("github.com", Some("QAQTam/QAQHarness")),
             GitGrantLookup::Unknown
         );
 
-        slot.open_request(GitConsentRequest::for_github_repo(
-            Some("QAQTam/QAQHarness".into()),
-            Some("QAQTam".into()),
-            false,
-            false,
-        ));
-        slot.apply_decision(GitGrantDecision::AllowOnce);
-        assert_eq!(
-            slot.lookup("github.com", Some("QAQTam/QAQHarness")),
-            GitGrantLookup::AllowedOnce
-        );
-        assert!(!path.exists(), "AllowOnce must never write to disk");
+        slot.sync_from_backend(&[
+            GitAuthGrantView {
+                provider: "GitHub".into(),
+                host: "github.com".into(),
+                scope: GitAuthGrantScope::Host {
+                    host: "github.com".into(),
+                },
+                login: Some("QAQTam".into()),
+                allow: true,
+                updated_at_ms: 1,
+            },
+            GitAuthGrantView {
+                provider: "GitHub".into(),
+                host: "github.com".into(),
+                scope: GitAuthGrantScope::Repo {
+                    host: "github.com".into(),
+                    slug: "corp/secret".into(),
+                },
+                login: Some("QAQTam".into()),
+                allow: false,
+                updated_at_ms: 2,
+            },
+        ]);
 
-        slot.open_request(GitConsentRequest::for_github_repo(
-            Some("QAQTam/QAQHarness".into()),
-            Some("QAQTam".into()),
-            false,
-            false,
-        ));
-        slot.apply_decision(GitGrantDecision::AllowAlways(GitGrantScope::Host {
-            host: "github.com".into(),
-        }));
-        assert!(path.exists(), "AllowAlways must persist");
-        assert!(matches!(
-            slot.lookup("github.com", Some("other/repo")),
-            GitGrantLookup::AllowedAlways(GitGrantScope::Host { .. })
-        ));
-
-        slot.open_request(GitConsentRequest::for_github_repo(
-            Some("corp/secret".into()),
-            Some("QAQTam".into()),
-            false,
-            false,
-        ));
-        slot.apply_decision(GitGrantDecision::Deny { remember: true });
         assert!(matches!(
             slot.lookup("github.com", Some("corp/secret")),
             GitGrantLookup::DeniedRemembered(GitGrantScope::Repo { .. })
@@ -751,34 +794,27 @@ mod tests {
             slot.lookup("github.com", Some("QAQTam/QAQHarness")),
             GitGrantLookup::AllowedAlways(GitGrantScope::Host { .. })
         ));
-
-        let mut reloaded = GitGrantSlot::with_path(Some(path.clone()));
-        assert!(matches!(
-            reloaded.lookup("github.com", Some("corp/secret")),
-            GitGrantLookup::DeniedRemembered(GitGrantScope::Repo { .. })
-        ));
-        reloaded.revoke("github.com", Some("corp/secret"));
-        assert_eq!(
-            reloaded.lookup("github.com", Some("corp/secret")),
-            GitGrantLookup::Unknown
-        );
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     #[test]
-    fn corrupted_grants_file_fails_closed() {
-        let path = temp_test_path("corrupt");
-        std::fs::write(&path, "{broken").expect("write");
-        let mut slot = GitGrantSlot::with_path(Some(path.clone()));
-        assert_eq!(
-            slot.lookup("github.com", Some("a/b")),
-            GitGrantLookup::Unknown
+    fn open_challenge_preserves_ssh_and_denied_flags() {
+        let mut slot = GitGrantSlot::default();
+        slot.open_challenge(
+            GitAuthGrantChallenge {
+                provider: "GitHub".into(),
+                host: "github.com".into(),
+                repo_slug: Some("a/b".into()),
+                login: Some("octocat".into()),
+                action_label: "推送提交".into(),
+                scopes: vec!["repo".into()],
+                is_ssh_remote: true,
+                denied_remembered: true,
+            },
+            true,
         );
-        assert!(slot.persist_error.is_some());
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        let req = slot.active.as_ref().expect("active");
+        assert!(req.is_ssh_remote);
+        assert!(req.denied_remembered);
+        assert!(!slot.scope_whole_host);
     }
 }

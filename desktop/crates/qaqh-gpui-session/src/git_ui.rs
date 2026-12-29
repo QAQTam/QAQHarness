@@ -73,8 +73,9 @@ pub fn render(
         .filter(|req| req.inline_in_git_tab)
         .cloned();
     let git_consent_box = git_consent_req.as_ref().map(|req| {
-        crate::git_consent::render_card(
+        crate::git_consent::render_card_with_records(
             req,
+            &store.git_grants.records,
             store.git_grants.scope_whole_host,
             store.git_grants.details_expanded,
             (card_width - 24.0).max(240.0),
@@ -260,6 +261,7 @@ fn render_summary_bar(store: &mut SessionStore, t: &Palette, cx: &mut Context<Se
                         .flex()
                         .items_center()
                         .gap_1()
+                        .child(crate::git_sync_ui::render_sync_controls(store, t, cx))
                         .child(crate::git_consent::render_git_link_chip(store, t, cx))
                         .child(
                             div()
@@ -287,6 +289,9 @@ fn render_summary_bar(store: &mut SessionStore, t: &Palette, cx: &mut Context<Se
                 ),
         );
 
+    if let Some(feedback) = crate::git_sync_ui::render_sync_feedback(store, t) {
+        bar = bar.child(feedback);
+    }
     if let Some(error) = err {
         bar = bar.child(
             div()
@@ -426,7 +431,8 @@ fn render_file_rail(store: &SessionStore, t: &Palette, cx: &mut Context<SessionS
                         .text_xs()
                         .text_color(if active { t.text } else { t.dim })
                         .child(SharedString::from(short_name)),
-                ),
+                )
+                .child(crate::git_sync_ui::render_file_stage_button(idx, file, t, cx)),
         );
     }
 
@@ -1191,36 +1197,13 @@ fn render_commit_bar(
                             .child(SharedString::from(format!("已提交 {}", short_sha(sha))))
                     })),
             )
-            .child(
-                div()
-                    .id("git-commit-all-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded(px(RADIUS_CONTROL))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .bg(if can_submit {
-                        t.accent
-                    } else {
-                        soft(t.faint, 0.25)
-                    })
-                    .text_color(if can_submit { t.on_accent } else { t.faint })
-                    .when(can_submit, |el| {
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(t.accent_hover))
-                            .on_click(cx.listener(move |store, _, _, cx| {
-                                let msg = input_for_submit.read(cx).value().to_string();
-                                store
-                                    .git_state
-                                    .commit(&store.session_id, msg, &store.requests);
-                                cx.notify();
-                            }))
-                    })
-                    .child(if pending {
-                        "提交中…"
-                    } else {
-                        "全部提交"
-                    }),
-            ),
+            .child(crate::git_sync_ui::render_commit_actions(
+                store,
+                &input_for_submit,
+                can_submit,
+                pending,
+                t,
+                cx,
+            )),
     )
 }
