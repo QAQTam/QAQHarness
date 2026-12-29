@@ -42,8 +42,16 @@ fn artifact_view_bytes(view: &ToolArtifactView) -> usize {
         ToolArtifactView::ImageArtifact { source, mime, image } => {
             source.len() + mime.len() + content_ref_bytes(image)
         }
-        ToolArtifactView::SearchHits { query, hits, .. } => {
+        ToolArtifactView::SearchHits {
+            query,
+            scope_path,
+            glob,
+            hits,
+            ..
+        } => {
             query.len()
+                + scope_path.as_deref().map_or(0, str::len)
+                + glob.as_deref().map_or(0, str::len)
                 + hits
                     .iter()
                     .map(|hit| hit.path.len() + hit.excerpt.len())
@@ -64,6 +72,8 @@ fn failure_view_bytes(failure: &ToolFailureView) -> usize {
 fn tool_call_bytes(call: &ToolCallView) -> usize {
     std::mem::size_of::<ToolCallView>()
         + call.tool_name.len()
+        + call.description.as_deref().map_or(0, str::len)
+        + call.target_summary.as_deref().map_or(0, str::len)
         + optional_content_bytes(&call.args)
         + optional_content_bytes(&call.output)
         + optional_content_bytes(&call.diff)
@@ -254,6 +264,7 @@ mod tests {
                 turn_id: None,
                 tool_name: "exec_command".to_string(),
                 description: None,
+                target_summary: None,
                 status: ToolCallStatus::Succeeded,
                 started_at_ms: 0,
                 finished_at_ms: None,

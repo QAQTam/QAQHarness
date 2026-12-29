@@ -218,22 +218,51 @@ pub(crate) fn v3_view(view: qaqh_tool_core::v2::V3ToolView) -> ToolArtifactView 
         qaqh_tool_core::v2::V3ToolView::ImageArtifact { source, mime, image } => {
             ToolArtifactView::ImageArtifact { source, mime, image: content_ref(image) }
         }
-        qaqh_tool_core::v2::V3ToolView::SearchHits { query, hits, total_matches } => {
+        qaqh_tool_core::v2::V3ToolView::SearchHits {
+            query,
+            scope_path,
+            glob,
+            context_lines,
+            files_only,
+            hits,
+            total_matches,
+            file_count,
+            files_scanned,
+            files_searched,
+            truncated,
+        } => {
             ToolArtifactView::SearchHits {
                 query,
+                scope_path,
+                glob,
+                context_lines,
+                files_only,
                 hits: hits
                     .into_iter()
                     .map(|hit| ToolSearchHitView { path: hit.path, line: hit.line, excerpt: hit.excerpt })
                     .collect(),
                 total_matches,
+                file_count,
+                files_scanned,
+                files_searched,
+                truncated,
             }
         }
-        qaqh_tool_core::v2::V3ToolView::ExecOutput { exit_code, output, exec_session_id, yielded } => {
+        qaqh_tool_core::v2::V3ToolView::ExecOutput {
+            exit_code,
+            output,
+            exec_session_id,
+            yielded,
+            line_count,
+            output_bytes,
+        } => {
             ToolArtifactView::ExecOutput {
                 exit_code,
                 output: content_ref(output),
                 exec_session_id,
                 yielded,
+                line_count,
+                output_bytes,
             }
         }
         qaqh_tool_core::v2::V3ToolView::SubagentOp { op, session_id, name, summary, task_text } => {

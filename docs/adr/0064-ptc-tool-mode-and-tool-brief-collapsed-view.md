@@ -1,6 +1,6 @@
 # ADR-0064：`ToolMode::Ptc`（Code Mode v2）与工具调用 `brief` 折叠直显
 
-- **状态**：`已采纳并完成实施（27.0.0-alpha.2 已实测收口 · 2026-12-05）`
+- **状态**：`已采纳并完成实施（27.0.0-alpha.2 已实测收口 · 2026-12-05）`；**§2.3 已部分取代 by [ADR-0098](0098-tool-call-view-single-source-and-search-contract.md)**（§2.1–2.2 `ToolMode::Ptc` 决策保持有效；§2.3 流式/运行期意图与目标抽取改由后端 `ToolArgumentsDelta` / `ToolCallView` 单源下发）
 - **适用版本**：`27.0.0-alpha.2`
 - **上游依据**：[AGENTS.md](../../AGENTS.md)《项目宪法 v2》第 1/2/5/6/8/12 条、[ADR-0049](0049-v4-9-tool-architecture-and-codemode-v2.md)、[ADR-0055](0055-rust-comment-purge-zero-exception.md)、[CODEMODE_V2_DESIGN.md](../v4.9-4.11/CODEMODE_V2_DESIGN.md)
 

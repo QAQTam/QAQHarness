@@ -352,6 +352,7 @@ fn merge_event(target: &mut SessionEvent, incoming: &SessionEvent) {
                 lines_added,
                 lines_removed,
                 target_files,
+                preview,
                 args_complete,
                 ..
             },
@@ -361,6 +362,7 @@ fn merge_event(target: &mut SessionEvent, incoming: &SessionEvent) {
                 lines_added: incoming_added,
                 lines_removed: incoming_removed,
                 target_files: incoming_files,
+                preview: incoming_preview,
                 args_complete: incoming_complete,
                 ..
             },
@@ -372,6 +374,19 @@ fn merge_event(target: &mut SessionEvent, incoming: &SessionEvent) {
             *lines_added = *incoming_added;
             *lines_removed = *incoming_removed;
             *target_files = incoming_files.clone();
+            if let Some(incoming_preview) = incoming_preview {
+                let target_preview =
+                    preview.get_or_insert_with(|| Box::new(qaqh_protocol::ToolArgumentsPreview {
+                        description: None,
+                        target_summary: None,
+                    }));
+                if incoming_preview.description.is_some() {
+                    target_preview.description = incoming_preview.description.clone();
+                }
+                if incoming_preview.target_summary.is_some() {
+                    target_preview.target_summary = incoming_preview.target_summary.clone();
+                }
+            }
             *args_complete = *incoming_complete;
         }
         (

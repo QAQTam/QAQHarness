@@ -65,12 +65,25 @@ fn exec_session_artifact(output: &ExecSessionToolOutput) -> ToolArtifact {
     } else {
         output.output.clone()
     };
+    let (line_count, output_bytes) = if output.output_truncated {
+        (
+            None,
+            Some((output.output.len() as u64).saturating_add(output.omitted_bytes)),
+        )
+    } else {
+        (
+            Some(output.output.lines().count() as u64),
+            Some(output.output.len() as u64),
+        )
+    };
     ToolArtifact::ExecOutput {
         exit_code: output.exit_code,
         output: ContentRef2::Inline { text },
         exec_session_id: output.exec_session_id.clone(),
         yielded: output.outcome == "yielded",
         log_path: output.log_path.clone(),
+        line_count,
+        output_bytes,
     }
 }
 

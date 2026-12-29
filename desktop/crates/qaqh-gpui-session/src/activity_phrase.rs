@@ -1,8 +1,8 @@
-//! 语义化活体短词与统一工具归类摘要（独立子模块，为 `timeline.rs` 止血减重）。
+//! 语义化活体短词（独立子模块，为 `timeline.rs` 止血减重）。
 //!
 //! 原则：
 //! - 绝不使用「正在生成…」「正在执行中」「正在做答」等机械占位词；
-//! - 用 2~6 字动词短语 + GPU Shimmer 扫光向用户传达引擎正在积极工作；
+//! - 只消费后端下发的 `description` / `target_summary` 与 `ToolCatalog`，零前端 JSON 猜测。
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -29,63 +29,28 @@ pub(crate) fn tool_description(tool: &ToolCallView) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// 从未闭合的工具参数流 JSON 中提前嗅探 `"description": "..."` 字段。
-pub(crate) fn extract_streaming_description(raw: &str) -> Option<String> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
-        return value
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-    }
-    let key_idx = raw.find("\"description\"")?;
-    let after_key = &raw[key_idx + "\"description\"".len()..];
-    let colon_idx = after_key.find(':')?;
-    let after_colon = after_key[colon_idx + 1..].trim_start();
-    if !after_colon.starts_with('"') {
-        return None;
-    }
-    let bytes = after_colon.as_bytes();
-    let mut i = 1usize;
-    let mut escaped = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' {
-            let quoted = &after_colon[..=i];
-            return serde_json::from_str::<String>(quoted)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-        i += 1;
-    }
-    None
-}
-
-/// 当前工作轨迹的活体短词（2~8 字动词短语，用于 Shimmer 扫光，绝不出现「正在执行中」）。
+/// 当前工作轨迹的活体短词（用于 Shimmer 扫光，只消费后端字段与目录）。
 pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
     if let Some(stream) = store.arg_stream.last() {
-        if let Some(desc) = extract_streaming_description(&stream.text) {
-            return truncate_phrase(&desc, 16);
+        if let Some(desc) = stream.description.as_deref().filter(|s| !s.trim().is_empty()) {
+            return truncate_phrase(desc, 16);
         }
-        if let Some(file) = stream.target_files.first().and_then(|p| basename(p)) {
-            let verb = tool_file_label::active_verb(store.tool_catalog.as_ref(), &stream.tool_name)
-                .unwrap_or_else(|| "改写".to_string());
-            return format!("{verb} {file}");
-        }
-        if let Some(entry) = store
-            .tool_catalog
-            .as_ref()
-            .and_then(|catalog| catalog.entry(&stream.tool_name))
+        let target = tool_file_label::streaming_title(
+            stream.target_summary.as_deref(),
+            &stream.target_files,
+        );
+        if let Some(verb) =
+            tool_file_label::active_verb(store.tool_catalog.as_ref(), &stream.tool_name)
         {
-            return entry.label_active.clone();
+            return match target {
+                Some(target) => truncate_phrase(&format!("{verb} {target}"), 20),
+                None => verb,
+            };
         }
-        return live_tool_name_phrase(&stream.tool_name, None);
+        return match target {
+            Some(target) => truncate_phrase(&target, 20),
+            None => "处理步骤".to_owned(),
+        };
     }
 
     if let Some(tool) = store
@@ -97,23 +62,17 @@ pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
         if let Some(desc) = tool_description(tool) {
             return truncate_phrase(desc, 16);
         }
+        if let Some(label) = tool_file_label::label(store.tool_catalog.as_ref(), tool) {
+            return truncate_phrase(&label.title, 20);
+        }
         if let Some(entry) = store
             .tool_catalog
             .as_ref()
             .and_then(|catalog| catalog.entry(&tool.tool_name))
         {
-            let args_text = tool.args.as_ref().map(|c| store.content_text(c));
-            if let Some(file) = args_text
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                .and_then(|v| first_path_basename(Some(&v)))
-            {
-                return format!("{} {file}", entry.label_active);
-            }
             return entry.label_active.clone();
         }
-        let args_text = tool.args.as_ref().map(|c| store.content_text(c));
-        return live_tool_name_phrase(&tool.tool_name, args_text.as_deref());
+        return "处理步骤".to_owned();
     }
 
     if store
@@ -144,53 +103,6 @@ pub(crate) fn live_answer_phrase(raw: &str, visible: &str) -> &'static str {
     "构思下文"
 }
 
-fn live_tool_name_phrase(name: &str, args_json: Option<&str>) -> String {
-    let parsed: Option<serde_json::Value> = args_json.and_then(|s| serde_json::from_str(s).ok());
-    match name {
-        "run_code" => "执行脚本".to_owned(),
-        "exec_command" => {
-            if let Some(cmd) = parsed
-                .as_ref()
-                .and_then(|v| v.get("cmd").and_then(serde_json::Value::as_str))
-            {
-                let lower = cmd.to_ascii_lowercase();
-                if lower.contains("test") || lower.contains("clippy") || lower.contains("check") {
-                    return "验证构建".to_owned();
-                }
-                if lower.contains("git ") {
-                    return "检查仓库".to_owned();
-                }
-            }
-            "运行命令".to_owned()
-        }
-        "read" | "read_image" => {
-            if let Some(file) = first_path_basename(parsed.as_ref()) {
-                return format!("翻阅 {file}");
-            }
-            "翻阅文件".to_owned()
-        }
-        "edit" | "apply_patch" | "write" | "copy_range" => {
-            if let Some(file) = first_path_basename(parsed.as_ref()) {
-                return format!("改写 {file}");
-            }
-            "改写代码".to_owned()
-        }
-        "delete" => "清理文件".to_owned(),
-        "glob" | "grep" | "search" | "tool_load" => "检索代码".to_owned(),
-        "web_fetch" => "查阅网页".to_owned(),
-        "todo" | "todo_write" | "todo_create" | "todo_update" | "todo_list" => {
-            "同步进度".to_owned()
-        }
-        "ask" => "等待确认".to_owned(),
-        "handoff" => "整理交接".to_owned(),
-        other if other.starts_with("spawn_") || other.ends_with("_teammate") => {
-            "协同处理".to_owned()
-        }
-        other if other.starts_with("mcp_") => "调用扩展".to_owned(),
-        _ => "处理步骤".to_owned(),
-    }
-}
-
 fn is_live_tool_status(status: ToolCallStatus) -> bool {
     matches!(
         status,
@@ -199,29 +111,6 @@ fn is_live_tool_status(status: ToolCallStatus) -> bool {
             | ToolCallStatus::Cancelling
             | ToolCallStatus::AwaitingInteraction
     )
-}
-
-fn first_path_basename(args: Option<&serde_json::Value>) -> Option<String> {
-    let obj = args?.as_object()?;
-    for key in [
-        "path",
-        "file_path",
-        "target_file",
-        "file",
-        "target_path",
-        "source_path",
-    ] {
-        if let Some(raw) = obj.get(key).and_then(serde_json::Value::as_str)
-            && let Some(name) = basename(raw)
-        {
-            return Some(name);
-        }
-    }
-    None
-}
-
-fn basename(raw: &str) -> Option<String> {
-    tool_file_label::basename(raw)
 }
 
 fn truncate_phrase(text: &str, max_chars: usize) -> String {
@@ -284,22 +173,5 @@ mod tests {
             assert!(!phrase.contains("正在生成"));
             assert!(!phrase.contains("正在做答"));
         }
-    }
-
-    #[test]
-    fn live_tool_phrases_use_vivid_short_verbs_and_filenames() {
-        assert_eq!(live_tool_name_phrase("run_code", None), "执行脚本");
-        assert_eq!(
-            live_tool_name_phrase("exec_command", Some(r#"{"cmd":"cargo test -p qaqh"}"#)),
-            "验证构建"
-        );
-        assert_eq!(
-            live_tool_name_phrase("read", Some(r#"{"path":"src/timeline.rs"}"#)),
-            "翻阅 timeline.rs"
-        );
-        assert_eq!(
-            live_tool_name_phrase("edit", Some(r#"{"path":"src/reducer.rs"}"#)),
-            "改写 reducer.rs"
-        );
     }
 }

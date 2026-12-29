@@ -305,6 +305,190 @@ impl ArgLineEstimator {
     }
 }
 
+/// Streaming depth-1 JSON string preview extractor for all tools.
+/// Produces backend single-source `description` and `target_summary` without
+/// waiting for the JSON object to close.
+#[derive(Debug, Default)]
+pub struct ArgPreviewExtractor {
+    tool_name: String,
+    scan: Scan,
+    active_key: Option<String>,
+    buf: String,
+    values: std::collections::HashMap<String, String>,
+}
+
+const PREVIEW_KEYS: &[&str] = &[
+    "description",
+    "pattern",
+    "query",
+    "path",
+    "file_path",
+    "target_file",
+    "file",
+    "target_path",
+    "source_path",
+    "glob",
+    "cmd",
+    "command",
+    "url",
+    "skill",
+    "name",
+];
+
+impl ArgPreviewExtractor {
+    pub fn new(tool_name: &str) -> Self {
+        Self {
+            tool_name: tool_name.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn rebind(&mut self, tool_name: &str) {
+        self.tool_name = tool_name.to_owned();
+    }
+
+    pub fn push_fragment(&mut self, fragment: &str) {
+        for ch in fragment.chars() {
+            self.step(ch);
+        }
+    }
+
+    pub fn description(&self) -> Option<String> {
+        self.values
+            .get("description")
+            .and_then(|raw| qaqh_tool_core::v2::clean_capped(raw, 80))
+    }
+
+    pub fn target_summary(&self, target_files: &[String]) -> Option<String> {
+        if let Some(summary) = qaqh_tool_core::v2::format_target_files_summary(target_files) {
+            return Some(summary);
+        }
+        qaqh_tool_core::v2::extract_target_summary_from_map(&self.tool_name, |key| {
+            self.values.get(key).map(String::as_str)
+        })
+    }
+
+    fn step(&mut self, ch: char) {
+        if self.scan.in_hex {
+            self.consume_hex(ch);
+            return;
+        }
+        if self.scan.escaped {
+            self.scan.escaped = false;
+            self.consume_escape(ch);
+            return;
+        }
+        if self.scan.in_string {
+            match ch {
+                '\\' => self.scan.escaped = true,
+                '"' => self.close_string(),
+                other => self.deliver(other),
+            }
+            return;
+        }
+        match ch {
+            '{' | '[' => self.scan.depth += 1,
+            '}' | ']' => {
+                self.scan.depth = self.scan.depth.saturating_sub(1);
+                if self.scan.depth <= 1 {
+                    self.scan.want_value = false;
+                }
+            }
+            ':' => self.scan.want_value = self.scan.depth == 1,
+            ',' if self.scan.depth == 1 => self.scan.want_value = false,
+            '"' => self.open_string(),
+            _ => {}
+        }
+    }
+
+    fn open_string(&mut self) {
+        self.scan.in_string = true;
+        if self.scan.depth != 1 {
+            self.scan.string_is_key = false;
+            self.active_key = None;
+            return;
+        }
+        self.scan.string_is_key = !self.scan.want_value;
+        if self.scan.string_is_key {
+            self.scan.last_key.clear();
+            return;
+        }
+        self.scan.want_value = false;
+        if PREVIEW_KEYS.contains(&self.scan.last_key.as_str()) {
+            self.buf.clear();
+            self.active_key = Some(self.scan.last_key.clone());
+        } else {
+            self.active_key = None;
+        }
+    }
+
+    fn close_string(&mut self) {
+        self.scan.in_string = false;
+        if let Some(key) = self.active_key.take() {
+            let value = std::mem::take(&mut self.buf);
+            if !value.trim().is_empty() {
+                self.values.insert(key, value);
+            }
+        }
+    }
+
+    fn deliver(&mut self, ch: char) {
+        if self.scan.string_is_key {
+            self.scan.last_key.push(ch);
+            return;
+        }
+        if self.active_key.is_some() && self.buf.chars().count() < 512 {
+            self.buf.push(ch);
+        }
+    }
+
+    fn consume_escape(&mut self, ch: char) {
+        let decoded = match ch {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            '"' => '"',
+            '\\' => '\\',
+            '/' => '/',
+            'u' => {
+                self.scan.in_hex = true;
+                self.scan.hex_len = 0;
+                return;
+            }
+            other => {
+                self.deliver('\\');
+                other
+            }
+        };
+        self.deliver(decoded);
+    }
+
+    fn consume_hex(&mut self, ch: char) {
+        if !(ch.is_ascii_hexdigit() && self.scan.hex_len < 4) {
+            self.scan.in_hex = false;
+            self.deliver(ch);
+            return;
+        }
+        self.scan.hex_digits[self.scan.hex_len as usize] = ch as u8;
+        self.scan.hex_len += 1;
+        if self.scan.hex_len < 4 {
+            return;
+        }
+        self.scan.in_hex = false;
+        let digits = std::str::from_utf8(&self.scan.hex_digits)
+            .unwrap_or("000a")
+            .to_owned();
+        if let Some(decoded) = u32::from_str_radix(&digits, 16)
+            .ok()
+            .and_then(char::from_u32)
+        {
+            self.deliver(decoded);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +510,24 @@ mod tests {
     const EDIT_ARGS: &str =
         r#"{"file_path":"src/a.rs","old_string":"x\ny","new_string":"X\nY\nZ\n"}"#;
     const PATCH_ARGS: &str = r#"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-keep\n+KEEP\n context\n+plus\n*** End Patch\n"}"#;
+
+    #[test]
+    fn preview_extractor_streams_grep_and_description_across_chunks() {
+        let json = r#"{"description":"查找工具视图","pattern":"ToolCallView","path":"core/","glob":"*.rs"}"#;
+        let chars: Vec<char> = json.chars().collect();
+        for size in [1, 3, 7, usize::MAX] {
+            let mut preview = ArgPreviewExtractor::new("grep");
+            for chunk in chars.chunks(size) {
+                preview.push_fragment(&chunk.iter().collect::<String>());
+            }
+            assert_eq!(preview.description().as_deref(), Some("查找工具视图"), "chunk {size}");
+            assert_eq!(
+                preview.target_summary(&[]).as_deref(),
+                Some("ToolCallView · core/ (*.rs)"),
+                "chunk {size}"
+            );
+        }
+    }
 
     #[test]
     fn raw_patch_progress_matches_json_estimate_for_unicode_and_fragment_boundaries() {

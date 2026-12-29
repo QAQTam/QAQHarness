@@ -293,6 +293,7 @@ impl AcpAgent {
                     delta,
                     lines_added,
                     lines_removed,
+                    preview,
                     args_complete,
                     ..
                 } if turn.is_some() => {
@@ -304,6 +305,8 @@ impl AcpAgent {
                             &delta,
                             lines_added,
                             lines_removed,
+                            preview.as_ref().and_then(|p| p.description.as_deref()),
+                            preview.as_ref().and_then(|p| p.target_summary.as_deref()),
                             args_complete,
                         )
                         .await;

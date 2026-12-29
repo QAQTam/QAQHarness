@@ -56,6 +56,8 @@ impl ProgressSink for OwnerSink {
             update.lines_added,
             update.lines_removed,
             update.target_files,
+            update.description,
+            update.target_summary,
             update.args_complete,
         );
     }

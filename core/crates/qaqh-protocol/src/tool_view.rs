@@ -138,10 +138,26 @@ pub enum ToolArtifactView {
     SearchHits {
         /// 查询串。
         query: String,
+        /// 搜索根目录或目标文件（未指定为 `None`）。
+        scope_path: Option<String>,
+        /// 文件过滤 glob（如 `*.rs`；未指定为 `None`）。
+        glob: Option<String>,
+        /// 命中上下文行数（未指定为 `None`）。
+        context_lines: Option<u32>,
+        /// 是否为仅返回文件路径模式。
+        files_only: bool,
         /// 命中明细。
         hits: Vec<ToolSearchHitView>,
         /// 权威总命中数（截断时大于 `hits.len()`）。
         total_matches: Option<u64>,
+        /// 权威命中文件数（截断且未知总文件数时为 `None`）。
+        file_count: Option<u64>,
+        /// 扫描过的可见文件数（区分“无匹配”与“被过滤筛空”）。
+        files_scanned: Option<u64>,
+        /// 通过过滤实际搜索的文件数。
+        files_searched: Option<u64>,
+        /// 是否因预算/上限截断。
+        truncated: bool,
     },
     /// 执行会话输出。
     ExecOutput {
@@ -153,6 +169,10 @@ pub enum ToolArtifactView {
         exec_session_id: Option<String>,
         /// 是否已把控制权交还模型（长驻命令 yielded）。
         yielded: bool,
+        /// 权威输出行数（截断或未知为 `None`）。
+        line_count: Option<u64>,
+        /// 权威输出总字节数（含被省略字节；未知为 `None`）。
+        output_bytes: Option<u64>,
     },
     /// 子代理操作。
     SubagentOp {

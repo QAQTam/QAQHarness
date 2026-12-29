@@ -27,6 +27,9 @@ pub struct ToolInputProgress<'a> {
 
     pub target_files: Vec<String>,
 
+    pub description: Option<String>,
+    pub target_summary: Option<String>,
+
     pub args_complete: bool,
 }
 

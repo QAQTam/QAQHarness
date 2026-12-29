@@ -301,6 +301,8 @@ impl SessionOwner {
         lines_added: Option<u32>,
         lines_removed: Option<u32>,
         target_files: Vec<String>,
+        description: Option<String>,
+        target_summary: Option<String>,
         args_complete: bool,
     ) {
         let tool_call_id = match ToolCallId::new(call_id.to_string()) {
@@ -310,6 +312,12 @@ impl SessionOwner {
                 return;
             }
         };
+        let preview = (description.is_some() || target_summary.is_some()).then(|| {
+            Box::new(qaqh_protocol::ToolArgumentsPreview {
+                description,
+                target_summary,
+            })
+        });
         let tool_name = tool_name.to_string();
         let text = text.to_string();
         self.send_request(move |pump| {
@@ -322,6 +330,7 @@ impl SessionOwner {
                     lines_added,
                     lines_removed,
                     target_files,
+                    preview,
                     args_complete,
                 });
                 Ok(())
@@ -374,6 +383,9 @@ impl SessionOwner {
                 .map_err(|error| DbError::Corrupt(format!("turn id: {error}")))?,
             tool_name: tool_name.to_string(),
             description: db_store::tool_calls::extract_description_from_args_json(args_json),
+            target_summary: qaqh_tool_core::v2::extract_target_summary_from_args_json(
+                tool_name, args_json,
+            ),
             status,
             started_at_ms: db_store::util::now_ms() as u64,
             finished_at_ms: None,

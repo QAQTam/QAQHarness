@@ -77,6 +77,10 @@ pub struct ArgStream {
     pub lines: Option<(u32, u32)>,
     /// 内核认出的目标文件(仅 apply_patch 会填;缺席 = 没认出来)。
     pub target_files: Vec<String>,
+    /// 后端增量提取的短意图摘要。
+    pub description: Option<String>,
+    /// 后端增量提取的目标摘要（文件路径 / 命令首行 / 搜索词与范围）。
+    pub target_summary: Option<String>,
     /// 参数文本已吐完且形状合法(不代表已声明/已执行)。
     pub args_complete: bool,
 }

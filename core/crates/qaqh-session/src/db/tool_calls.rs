@@ -34,14 +34,7 @@ pub struct ToolCallUpsert {
 }
 
 pub fn extract_description_from_args_json(args_json: Option<&str>) -> Option<String> {
-    let raw = args_json?;
-    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let description = parsed.get("description")?.as_str()?.trim();
-    if description.is_empty() {
-        return None;
-    }
-    let truncated: String = description.chars().take(80).collect();
-    Some(truncated)
+    qaqh_tool_core::v2::extract_description_from_args_json(args_json)
 }
 
 pub fn upsert_tool_call(conn: &mut Connection, call: &ToolCallUpsert) -> rusqlite::Result<()> {
@@ -136,6 +129,7 @@ pub fn finish_tool_call(conn: &mut Connection, finish: &ToolCallFinish) -> rusql
          ON CONFLICT(call_id) DO UPDATE SET
             status = excluded.status,
             description = COALESCE(excluded.description, description),
+            args_json = COALESCE(excluded.args_json, args_json),
             exec_session_id = excluded.exec_session_id,
             interaction_id = excluded.interaction_id,
             output_text = excluded.output_text,

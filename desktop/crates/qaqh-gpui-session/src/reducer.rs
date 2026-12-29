@@ -354,10 +354,15 @@ fn apply_event(
             lines_added,
             lines_removed,
             target_files,
+            preview,
             args_complete,
             ..
         } => {
             arm_trace_tick(store, cx);
+            let (description, target_summary) = match preview {
+                Some(preview) => (preview.description, preview.target_summary),
+                None => (None, None),
+            };
             match store
                 .arg_stream
                 .iter_mut()
@@ -368,6 +373,12 @@ fn apply_event(
                     slot.text.push_str(&delta);
                     slot.lines = lines_added.zip(lines_removed);
                     slot.target_files = target_files;
+                    if description.is_some() {
+                        slot.description = description;
+                    }
+                    if target_summary.is_some() {
+                        slot.target_summary = target_summary;
+                    }
                     slot.args_complete = args_complete;
                 }
                 None => store.arg_stream.push(ArgStream {
@@ -376,6 +387,8 @@ fn apply_event(
                     text: delta,
                     lines: lines_added.zip(lines_removed),
                     target_files,
+                    description,
+                    target_summary,
                     args_complete,
                 }),
             }

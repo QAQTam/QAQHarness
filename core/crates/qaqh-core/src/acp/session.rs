@@ -18,6 +18,8 @@ impl Session {
         delta: &str,
         lines_added: Option<u32>,
         lines_removed: Option<u32>,
+        description: Option<&str>,
+        target_summary: Option<&str>,
         args_complete: bool,
     ) -> CardUpdate {
         let mut tools = self.tools.lock().await;
@@ -48,7 +50,7 @@ impl Session {
         }
         if args_complete {
             let args_value = serde_json::from_str::<serde_json::Value>(&record.args).ok();
-            let title = tool_title(tool_name, args_value.as_ref());
+            let title = tool_title(tool_name, description, target_summary);
             if !record.established {
                 record.established = true;
                 let mut call =
@@ -83,7 +85,11 @@ impl Session {
         match call.status {
             V3ToolCallStatus::Pending => {
                 let args_value = inline_args(call.args.as_ref());
-                let title = tool_title(&call.tool_name, args_value.as_ref());
+                let title = tool_title(
+                    &call.tool_name,
+                    call.description.as_deref(),
+                    call.target_summary.as_deref(),
+                );
                 let mut tools = self.tools.lock().await;
                 let Some(record) = tools.get_mut(&key) else {
 

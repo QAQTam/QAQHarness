@@ -42,6 +42,7 @@ fn tool_call(index: u64, status: ToolCallStatus) -> ToolCallView {
         turn_id: Some(TurnId::new(format!("trn_{:06}", index / 40)).expect("turn id")),
         tool_name: "exec".to_owned(),
         description: None,
+        target_summary: None,
         status,
         started_at_ms: index,
         finished_at_ms: None,

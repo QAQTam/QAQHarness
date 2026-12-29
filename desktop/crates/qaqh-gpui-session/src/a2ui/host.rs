@@ -439,6 +439,7 @@ mod tests {
             turn_id: Some(TurnId::new("turn-1").expect("tid")),
             tool_name: "a2ui".to_string(),
             description: Some("render surface".to_string()),
+            target_summary: None,
             status: ToolCallStatus::Succeeded,
             args: None,
             output: None,

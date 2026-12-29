@@ -258,6 +258,8 @@ pub struct ToolCallView {
     pub tool_name: String,
     /// 模型提供的短意图摘要（供折叠态直显）。
     pub description: Option<String>,
+    /// 后端提取的目标摘要（文件路径 / 命令首行 / 搜索词与范围）。
+    pub target_summary: Option<String>,
     /// 状态。
     pub status: ToolCallStatus,
     /// 开始时刻（毫秒）。
@@ -695,7 +697,7 @@ pub enum SessionEvent {
         /// 调用视图（装箱避免撑大 `SessionEvent`）。
         call: Box<ToolCallView>,
     },
-    /// 工具参数流式增量（`Replaceable`；`delta` 为增量，`lines_*`/`target_files`/`args_complete` 为最新估算快照）。
+    /// 工具参数流式增量（`Replaceable`；`delta` 为增量，`lines_*`/`target_files`/`preview`/`args_complete` 为最新估算快照）。
     ToolArgumentsDelta {
         /// 会话 id。
         session_id: SessionId,
@@ -711,6 +713,8 @@ pub enum SessionEvent {
         lines_removed: Option<u32>,
         /// 目标文件路径（如 `apply_patch`）。
         target_files: Vec<String>,
+        /// 后端增量提取的短意图与目标摘要（装箱以守住 `SessionEvent` ≤192 字节栈预算）。
+        preview: Option<Box<ToolArgumentsPreview>>,
         /// 参数文本是否已闭合完成。
         args_complete: bool,
     },
@@ -870,6 +874,15 @@ pub enum SessionEvent {
 
 const _: () = assert!(std::mem::size_of::<SessionEvent>() <= 192);
 const _: () = assert!(std::mem::size_of::<SessionEventFrame>() <= 216);
+
+/// 流式工具参数预览快照（装箱以守住 `SessionEvent` ≤192 字节栈预算）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolArgumentsPreview {
+    /// 后端增量提取的短意图摘要。
+    pub description: Option<String>,
+    /// 后端增量提取的目标摘要（文件路径 / 命令首行 / 搜索词与范围）。
+    pub target_summary: Option<String>,
+}
 
 /// 固定压缩摘要（**独立于 `turns` 窗口**：首屏与向上翻页都带着它）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

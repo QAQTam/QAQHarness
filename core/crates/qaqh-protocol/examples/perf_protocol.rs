@@ -269,6 +269,7 @@ fn main() {
                 turn_id: Some(TurnId::new("TRN-01JCQ9X8M2K7P4V6N8R0T2W001").expect("trn")),
                 tool_name: "exec_command".to_string(),
                 description: None,
+                target_summary: Some("cargo test -p qaqh-session".to_string()),
                 status: ToolCallStatus::Succeeded,
                 started_at_ms: 1_764_658_799_000,
                 finished_at_ms: Some(1_764_658_800_200),

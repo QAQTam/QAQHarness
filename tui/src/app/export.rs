@@ -372,6 +372,8 @@ mod tests {
                             },
                             exec_session_id: None,
                             yielded: false,
+                            line_count: Some(1),
+                            output_bytes: Some(10),
                         });
                         block_tool("b2", 1, c)
                     },

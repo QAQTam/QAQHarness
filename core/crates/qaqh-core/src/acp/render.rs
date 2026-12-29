@@ -72,19 +72,18 @@ pub(super) fn tool_kind(tool_name: &str) -> ToolKind {
     }
 }
 
-pub(super) const TITLE_KEYS: [&str; 7] = [
-    "path", "command", "file", "url", "query", "pattern", "skill",
-];
-
-pub(super) fn tool_title(tool_name: &str, args: Option<&serde_json::Value>) -> String {
-    let Some(serde_json::Value::Object(fields)) = args else {
-        return tool_name.to_owned();
-    };
-    for key in TITLE_KEYS {
-        if let Some(serde_json::Value::String(value)) = fields.get(key) {
-            let value: String = value.chars().take(96).collect();
-            return format!("{tool_name}: {value}");
-        }
+pub(super) fn tool_title(
+    tool_name: &str,
+    description: Option<&str>,
+    target_summary: Option<&str>,
+) -> String {
+    if let Some(target) = target_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        let value: String = target.chars().take(96).collect();
+        return format!("{tool_name}: {value}");
+    }
+    if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+        let value: String = desc.chars().take(96).collect();
+        return format!("{tool_name}: {value}");
     }
     tool_name.to_owned()
 }

@@ -172,26 +172,35 @@ impl AsyncTool for GlobTool {
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
             let query = args.pattern.clone();
-            GlobTool.execute(&ctx, args).map_err(to_failure).map(|output| ToolArtifact::SearchHits {
-                query,
-                hits: output
-                    .matches
-                    .iter()
-                    .map(|path| SearchHit {
-                        path: path.clone(),
-                        line: None,
-                        excerpt: String::new(),
-                        is_context: false,
-                    })
-                    .collect(),
-                total_matches: Some(output.count as u64),
-                meta: SearchOutcomeMeta {
-                    truncated: output.truncated,
-                    deadline_hit: output.deadline_hit,
-                    cancelled_hit: output.cancelled_hit,
-                    files_scanned: None,
-                    files_searched: None,
-                },
+            let scope_path = args.path.clone().filter(|s| !s.trim().is_empty());
+            GlobTool.execute(&ctx, args).map_err(to_failure).map(|output| {
+                let file_count = Some(output.count as u64);
+                ToolArtifact::SearchHits {
+                    query,
+                    hits: output
+                        .matches
+                        .iter()
+                        .map(|path| SearchHit {
+                            path: path.clone(),
+                            line: None,
+                            excerpt: String::new(),
+                            is_context: false,
+                        })
+                        .collect(),
+                    total_matches: Some(output.count as u64),
+                    meta: SearchOutcomeMeta {
+                        truncated: output.truncated,
+                        deadline_hit: output.deadline_hit,
+                        cancelled_hit: output.cancelled_hit,
+                        files_scanned: None,
+                        files_searched: None,
+                        scope_path,
+                        glob: None,
+                        context_lines: None,
+                        files_only: true,
+                        file_count,
+                    },
+                }
             })
         })
     }
@@ -226,13 +235,34 @@ impl AsyncTool for GrepTool {
         }
     }
 
+    fn display_meta(&self) -> qaqh_tool_core::v2::ToolDisplayMeta {
+        qaqh_tool_core::v2::ToolDisplayMeta::new(
+            qaqh_protocol::ToolIcon::Search,
+            "搜索内容",
+            "已搜索内容",
+        )
+    }
+
     fn run(&self, ctx: Arc<ToolCallContext>, args: Self::Args) -> BoxToolFuture {
         let tool = GrepTool {
             files: self.files.clone(),
         };
         qaqh_tool_core::v2::spawn_blocking_tool(move || {
             let query = args.pattern.clone();
+            let scope_path = args.path.clone().filter(|s| !s.trim().is_empty());
+            let glob = args.glob.clone().filter(|s| !s.trim().is_empty());
+            let context_lines = args.context.and_then(|c| u32::try_from(c).ok());
+            let files_only = args.files_only;
             tool.execute(&ctx, args).map_err(to_failure).map(|output| {
+                let file_count = if output.files_only {
+                    Some(output.count as u64)
+                } else if !output.truncated {
+                    let unique: std::collections::HashSet<&str> =
+                        output.matches.iter().map(|hit| hit.path.as_str()).collect();
+                    Some(unique.len() as u64)
+                } else {
+                    None
+                };
                 let mut hits: Vec<SearchHit> = output
                     .matches
                     .iter()
@@ -264,6 +294,11 @@ impl AsyncTool for GrepTool {
                         cancelled_hit: output.cancelled_hit,
                         files_scanned: Some(output.files_scanned as u64),
                         files_searched: Some(output.files_searched as u64),
+                        scope_path,
+                        glob,
+                        context_lines,
+                        files_only,
+                        file_count,
                     },
                 }
             })
@@ -914,6 +949,16 @@ mod tests {
         assert_eq!(*total_matches, Some(0));
         assert_eq!(meta.files_scanned, Some(1));
         assert_eq!(meta.files_searched, Some(0));
+        assert_eq!(meta.glob.as_deref(), Some("*.py"));
+        assert_eq!(meta.file_count, Some(0));
+        assert_eq!(
+            GrepTool {
+                files: FileRuntime::default(),
+            }
+            .display_meta()
+            .label_active,
+            "搜索内容"
+        );
         let rendered = qaqh_tool_core::v2::project_model(
             &filtered_out,
             &OutputBudget::default(),
@@ -934,6 +979,7 @@ mod tests {
         };
         assert_eq!(*total_matches, Some(200));
         assert!(meta.truncated, "{meta:?}");
+        assert_eq!(meta.file_count, None);
         let rendered_trunc = qaqh_tool_core::v2::project_model(
             &truncated_out,
             &OutputBudget::default(),
@@ -949,10 +995,12 @@ mod tests {
             .expect("decode ok")
             .await
             .expect("run ok");
-        let ToolArtifact::SearchHits { hits, total_matches, .. } = &files_only_out else {
+        let ToolArtifact::SearchHits { hits, total_matches, meta, .. } = &files_only_out else {
             panic!("grep must produce SearchHits");
         };
         assert_eq!(*total_matches, Some(1));
+        assert_eq!(meta.files_only, true);
+        assert_eq!(meta.file_count, Some(1));
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line, None);
         assert!(hits[0].excerpt.is_empty());

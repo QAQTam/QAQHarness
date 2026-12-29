@@ -1,6 +1,7 @@
 
 #![allow(clippy::result_large_err)]
 
+pub mod arg_preview;
 pub mod artifact;
 pub mod artifact_disk;
 pub mod dispatch;
@@ -13,6 +14,11 @@ pub mod turn;
 #[cfg(test)]
 mod tests;
 
+pub use arg_preview::{
+    clean_capped, extract_description_from_args_json, extract_target_summary_from_args_json,
+    extract_target_summary_from_map, first_line_capped, format_search_target,
+    format_target_files_summary,
+};
 pub use artifact::{
     extern_text_if_large, project_audit, project_model, project_model_for_tool, project_v3_view,
     ArtifactBlobStore,

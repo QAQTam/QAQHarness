@@ -862,6 +862,8 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         Some(2),
         Some(1),
         vec!["src/main.rs".into()],
+        Some("应用补丁".into()),
+        Some("src/main.rs".into()),
         false,
     );
     owner.tool_arguments_delta(
@@ -871,6 +873,8 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
         Some(3),
         Some(1),
         vec!["src/main.rs".into()],
+        Some("应用补丁".into()),
+        Some("src/main.rs".into()),
         true,
     );
     owner.provider_retrying(2, 5, 3, "429");
@@ -932,11 +936,15 @@ async fn p3_5e_gap_projections_preserve_rich_fields_deltas_images_and_ms_timesta
                 tool_name,
                 lines_added,
                 target_files,
+                preview,
                 args_complete,
                 ..
             } => {
                 assert_eq!(tool_name, "apply_patch");
                 assert_eq!(target_files, vec!["src/main.rs"]);
+                let preview = preview.as_deref().expect("preview present");
+                assert_eq!(preview.description.as_deref(), Some("应用补丁"));
+                assert_eq!(preview.target_summary.as_deref(), Some("src/main.rs"));
                 if args_complete {
                     assert_eq!(lines_added, Some(3));
                     saw_args_complete = true;

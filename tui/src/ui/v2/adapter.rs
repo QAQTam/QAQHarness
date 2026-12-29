@@ -763,10 +763,26 @@ fn artifact_header(artifact: Option<&ToolArtifactView>, tool: &ToolCard) -> Opti
                     }
                 }),
         }),
-        ToolArtifactView::SearchHits { query, .. } => Some(ToolHeader::Query {
-            query: query.clone(),
-            scope: None,
-        }),
+        ToolArtifactView::SearchHits {
+            query,
+            scope_path,
+            glob,
+            ..
+        } => {
+            let scope = match (
+                scope_path.as_deref().filter(|s| !s.is_empty()),
+                glob.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                (Some(path), Some(pattern)) => Some(format!("{path} ({pattern})")),
+                (Some(path), None) => Some(path.to_owned()),
+                (None, Some(pattern)) => Some(pattern.to_owned()),
+                (None, None) => None,
+            };
+            Some(ToolHeader::Query {
+                query: query.clone(),
+                scope,
+            })
+        }
         ToolArtifactView::WebDocument { url, .. } => Some(ToolHeader::Other {
             label: url.clone(),
         }),
@@ -843,14 +859,48 @@ fn artifact_outcome(artifact: Option<&ToolArtifactView>) -> Option<String> {
         ToolArtifactView::SearchHits {
             hits,
             total_matches,
+            file_count,
+            files_scanned,
+            files_searched,
+            truncated,
             ..
         } => {
             let total = total_matches.unwrap_or(hits.len() as u64);
-            if total > hits.len() as u64 {
-                Some(format!("{total} 处命中 · 显示前 {} 条", hits.len()))
+            let mut badge = if total > hits.len() as u64 {
+                format!("{total} 处命中 · 显示前 {} 条", hits.len())
             } else {
-                Some(format!("{total} 处命中"))
+                format!("{total} 处命中")
+            };
+            if let Some(files) = file_count {
+                badge.push_str(&format!(" · {files} 文件"));
             }
+            if *truncated {
+                badge.push_str(" · 截断");
+            }
+            if total == 0 {
+                if let (Some(scanned), Some(searched)) = (files_scanned, files_searched) {
+                    if *scanned == 0 {
+                        badge.push_str(" · 未扫描到文件");
+                    } else if *searched == 0 {
+                        badge.push_str(&format!(" · 0/{scanned} 文件匹配过滤"));
+                    }
+                }
+            }
+            Some(badge)
+        }
+        ToolArtifactView::ExecOutput {
+            line_count,
+            output_bytes,
+            ..
+        } => {
+            let mut parts = Vec::new();
+            if let Some(lines) = line_count {
+                parts.push(format!("{lines} 行"));
+            }
+            if let Some(bytes) = output_bytes {
+                parts.push(format!("{bytes} B"));
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
         }
         ToolArtifactView::ExploreMap {
             files_scanned,
@@ -1330,12 +1380,15 @@ mod tests {
                 },
                 exec_session_id: None,
                 yielded: false,
+                line_count: Some(1),
+                output_bytes: Some(4),
             },
             "bash",
         );
         let tool = tool_of(&model);
         assert_eq!(tool.exit_code, Some(3));
         assert_eq!(tool.output.as_deref(), Some("boom"));
+        assert_eq!(tool.outcome.as_deref(), Some("1 行 · 4 B"));
         assert!(matches!(tool.header, Some(ToolHeader::Shell { .. })));
     }
 
@@ -1350,6 +1403,8 @@ mod tests {
                 },
                 exec_session_id: None,
                 yielded: false,
+                line_count: Some(1),
+                output_bytes: Some(4),
             },
             "bash",
             crate::protocol::ToolCallStatus::Failed,
@@ -1364,18 +1419,29 @@ mod tests {
         let model = model_with_tool(
             crate::protocol::ToolArtifactView::SearchHits {
                 query: "fn main".into(),
+                scope_path: Some("src/".into()),
+                glob: Some("*.rs".into()),
+                context_lines: None,
+                files_only: false,
                 hits: vec![crate::protocol::ToolSearchHitView {
                     path: "src/main.rs".into(),
                     line: Some(12),
                     excerpt: "fn main() {".into(),
                 }],
                 total_matches: Some(9),
+                file_count: None,
+                files_scanned: Some(10),
+                files_searched: Some(5),
+                truncated: true,
             },
             "grep",
         );
         let tool = tool_of(&model);
         match tool.header.as_ref().expect("检索必须有头部") {
-            ToolHeader::Query { query, .. } => assert_eq!(query, "fn main"),
+            ToolHeader::Query { query, scope } => {
+                assert_eq!(query, "fn main");
+                assert_eq!(scope.as_deref(), Some("src/ (*.rs)"));
+            }
             other => panic!("头部应为 Query：{other:?}"),
         }
         let body = tool.output.as_deref().unwrap_or_default();
@@ -1383,7 +1449,7 @@ mod tests {
         assert!(!body.contains("处命中"), "摘要不得混进正文：{body}");
         assert_eq!(
             tool.outcome.as_deref(),
-            Some("9 处命中 · 显示前 1 条"),
+            Some("9 处命中 · 显示前 1 条 · 截断"),
             "截断结论必须进徽标且可见"
         );
     }

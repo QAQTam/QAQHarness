@@ -485,6 +485,8 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
         exec_session_id: Some("execs_01TEST".to_string()),
         yielded: false,
         log_path: Some("/tmp/execs_01TEST.log".to_string()),
+        line_count: None,
+        output_bytes: None,
     };
     let projected = project_model(&artifact, &budget, &fold);
     assert!(projected.continuation.is_some());
@@ -507,6 +509,8 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
         exec_session_id: Some("execs_01TEST".to_string()),
         yielded: true,
         log_path: None,
+        line_count: None,
+        output_bytes: None,
     };
     let running_out = project_model(&running_empty, &budget, &fold);
     assert_eq!(running_out.text, "[exec] running session=execs_01TEST\n(no new output)");
@@ -517,6 +521,8 @@ fn exec_output_preserves_head_and_tail_within_budget_and_handles_empty() {
         exec_session_id: None,
         yielded: false,
         log_path: None,
+        line_count: Some(0),
+        output_bytes: Some(0),
     };
     let done_out = project_model(&done_empty, &budget, &fold);
     assert_eq!(done_out.text, "[exec] exit=0\n(no output)");
@@ -535,6 +541,8 @@ fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/ok.log".to_string()),
+            line_count: None,
+            output_bytes: None,
         },
         &budget,
         &fold,
@@ -550,6 +558,8 @@ fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/ok.log".to_string()),
+            line_count: None,
+            output_bytes: None,
         },
         &budget,
         &fold,
@@ -568,6 +578,8 @@ fn exec_output_uses_tiered_exit_code_budgets_and_real_log_path() {
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/fail.log".to_string()),
+            line_count: None,
+            output_bytes: None,
         },
         &budget,
         &fold,
@@ -635,6 +647,7 @@ fn search_hits_surfaces_incomplete_and_filter_empty_metadata() {
             cancelled_hit: false,
             files_scanned: Some(142),
             files_searched: Some(0),
+            ..Default::default()
         },
     };
     let out = project_model(&incomplete, &budget, &fold);
@@ -652,6 +665,7 @@ fn search_hits_surfaces_incomplete_and_filter_empty_metadata() {
             cancelled_hit: true,
             files_scanned: Some(0),
             files_searched: Some(0),
+            ..Default::default()
         },
     };
     let out2 = project_model(&no_files, &budget, &fold);
@@ -679,6 +693,8 @@ fn exec_output_preserves_spill_notice_dedups_truncation_header_and_snaps_lines()
             exec_session_id: Some("execs_01TEST".to_string()),
             yielded: true,
             log_path: Some("/tmp/very-long-spill.log".to_string()),
+            line_count: None,
+            output_bytes: None,
         },
         &budget,
         &fold,
@@ -700,6 +716,8 @@ fn exec_output_preserves_spill_notice_dedups_truncation_header_and_snaps_lines()
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/dedup.log".to_string()),
+            line_count: None,
+            output_bytes: None,
         },
         &budget,
         &fold,
@@ -735,6 +753,8 @@ fn exec_output_preserves_spill_notice_dedups_truncation_header_and_snaps_lines()
             exec_session_id: None,
             yielded: false,
             log_path: Some("/tmp/fail-snap.log".to_string()),
+            line_count: None,
+            output_bytes: None,
         },
         &budget,
         &fold,

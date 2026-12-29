@@ -63,6 +63,10 @@ pub fn tool_call_view(conn: &Connection, call: &ToolCallRow) -> Result<ToolCallV
         .args_json
         .clone()
         .map(|text| ContentRef::Inline { text });
+    let target_summary = qaqh_tool_core::v2::extract_target_summary_from_args_json(
+        &call.tool_name,
+        call.args_json.as_deref(),
+    );
     Ok(ToolCallView {
         tool_call_id: ToolCallId::new(call.call_id.clone())
             .map_err(|error| DbError::Corrupt(format!("{who} id: {error}")))?,
@@ -72,6 +76,7 @@ pub fn tool_call_view(conn: &Connection, call: &ToolCallRow) -> Result<ToolCallV
         ),
         tool_name: call.tool_name.clone(),
         description: call.description.clone(),
+        target_summary,
         status: status_to_view(&call.status)?,
         started_at_ms: ms(call.started_at_ms),
         finished_at_ms: call.finished_at_ms.map(ms),

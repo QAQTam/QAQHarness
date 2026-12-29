@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::progress::{AssistantProgress, ProgressBlockKind, ProgressStream, ToolInputProgress};
 use crate::provider_job::PROGRESS_INTERVAL;
-use qaqh_tool_fs::arg_estimate::{ArgLineEstimator, RawPatchLineEstimator};
+use qaqh_tool_fs::arg_estimate::{ArgLineEstimator, ArgPreviewExtractor, RawPatchLineEstimator};
 
 pub(crate) fn due(last: &mut Option<Instant>) -> bool {
     match last {
@@ -76,6 +76,8 @@ pub(crate) fn publish_tool_input(display: &ProgressStream, entry: &mut ToolInput
 
     let delta = entry.text.get(entry.published_len..).unwrap_or("").to_string();
     let target_files = entry.target_files();
+    let description = entry.description();
+    let target_summary = entry.target_summary(&target_files);
     display.sink.tool_input(ToolInputProgress {
         turn_id: &display.blocks.turn_id,
         call_id: &entry.call_id,
@@ -84,6 +86,8 @@ pub(crate) fn publish_tool_input(display: &ProgressStream, entry: &mut ToolInput
         lines_added: estimate.map(|estimate| estimate.lines_added),
         lines_removed: estimate.map(|estimate| estimate.lines_removed),
         target_files,
+        description,
+        target_summary,
         args_complete: entry.completed,
     });
     entry.published_len = entry.text.len();
@@ -115,6 +119,7 @@ pub(crate) struct ToolInputStream {
 
     pub(crate) native: bool,
     pub(crate) estimator: Option<Estimator>,
+    preview: Option<ArgPreviewExtractor>,
 
     published_len: usize,
 
@@ -129,6 +134,7 @@ impl ToolInputStream {
             text: String::new(),
             native,
             estimator: None,
+            preview: (!native).then(|| ArgPreviewExtractor::new("")),
             published_len: 0,
             completed: false,
         }
@@ -144,6 +150,11 @@ impl ToolInputStream {
         if let Some(estimator) = &mut self.estimator {
             estimator.push_fragment(&self.text);
         }
+        self.preview = (!self.native).then(|| {
+            let mut preview = ArgPreviewExtractor::new(&self.name);
+            preview.push_fragment(&self.text);
+            preview
+        });
     }
 
     pub(crate) fn reseed(&mut self) {
@@ -159,6 +170,9 @@ impl ToolInputStream {
         }
         if let Some(estimator) = &mut self.estimator {
             estimator.push_fragment(fragment);
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.push_fragment(fragment);
         }
         self.text.push_str(fragment);
     }
@@ -198,6 +212,17 @@ impl ToolInputStream {
             .as_ref()
             .map(|estimator| estimator.target_files())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn description(&self) -> Option<String> {
+        self.preview.as_ref().and_then(ArgPreviewExtractor::description)
+    }
+
+    pub(crate) fn target_summary(&self, target_files: &[String]) -> Option<String> {
+        if let Some(preview) = &self.preview {
+            return preview.target_summary(target_files);
+        }
+        qaqh_tool_core::v2::format_target_files_summary(target_files)
     }
 }
 

@@ -302,6 +302,7 @@ fn tool_event(index: u64) -> SessionEvent {
             turn_id: None,
             tool_name: "read".to_string(),
             description: None,
+            target_summary: None,
             status: qaqh_protocol::ToolCallStatus::Running,
             started_at_ms: index,
             finished_at_ms: None,

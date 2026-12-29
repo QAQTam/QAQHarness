@@ -115,6 +115,16 @@ pub struct SearchOutcomeMeta {
     pub cancelled_hit: bool,
     pub files_scanned: Option<u64>,
     pub files_searched: Option<u64>,
+    #[serde(default)]
+    pub scope_path: Option<String>,
+    #[serde(default)]
+    pub glob: Option<String>,
+    #[serde(default)]
+    pub context_lines: Option<u32>,
+    #[serde(default)]
+    pub files_only: bool,
+    #[serde(default)]
+    pub file_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +236,12 @@ pub enum ToolArtifact {
 
         #[serde(default)]
         log_path: Option<String>,
+
+        #[serde(default)]
+        line_count: Option<u64>,
+
+        #[serde(default)]
+        output_bytes: Option<u64>,
     },
 
     SubagentOp {
@@ -531,6 +547,7 @@ pub fn project_model_for_tool(
             exec_session_id,
             yielded,
             log_path,
+            ..
         } => {
             let header = if *yielded {
                 let session_part = exec_session_id
@@ -844,8 +861,24 @@ pub enum V3ToolView {
     },
     SearchHits {
         query: String,
+        #[serde(default)]
+        scope_path: Option<String>,
+        #[serde(default)]
+        glob: Option<String>,
+        #[serde(default)]
+        context_lines: Option<u32>,
+        #[serde(default)]
+        files_only: bool,
         hits: Vec<SearchHit>,
         total_matches: Option<u64>,
+        #[serde(default)]
+        file_count: Option<u64>,
+        #[serde(default)]
+        files_scanned: Option<u64>,
+        #[serde(default)]
+        files_searched: Option<u64>,
+        #[serde(default)]
+        truncated: bool,
     },
     ExecOutput {
         exit_code: Option<i32>,
@@ -853,6 +886,10 @@ pub enum V3ToolView {
         exec_session_id: Option<String>,
         #[serde(default)]
         yielded: bool,
+        #[serde(default)]
+        line_count: Option<u64>,
+        #[serde(default)]
+        output_bytes: Option<u64>,
     },
     SubagentOp {
         op: SubagentOpKind,
@@ -961,23 +998,35 @@ pub fn project_v3_view(artifact: &ToolArtifact) -> V3ToolView {
             query,
             hits,
             total_matches,
-            ..
+            meta,
         } => V3ToolView::SearchHits {
             query,
+            scope_path: meta.scope_path,
+            glob: meta.glob,
+            context_lines: meta.context_lines,
+            files_only: meta.files_only,
             hits,
             total_matches,
+            file_count: meta.file_count,
+            files_scanned: meta.files_scanned,
+            files_searched: meta.files_searched,
+            truncated: meta.truncated,
         },
         ToolArtifact::ExecOutput {
             exit_code,
             output,
             exec_session_id,
             yielded,
+            line_count,
+            output_bytes,
             ..
         } => V3ToolView::ExecOutput {
             exit_code,
             output,
             exec_session_id,
             yielded,
+            line_count,
+            output_bytes,
         },
         ToolArtifact::SubagentOp {
             op,

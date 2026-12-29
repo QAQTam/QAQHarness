@@ -1,6 +1,6 @@
 # ADR-0067：TUI 工具输出投影——单权威去重与「摘要=结论徽标」
 
-- **状态**：`已采纳并完成实施（TUI 投影层 · 2026-12-06）`；契约层富计数演进 `未实施`（见 §4 台账与 §5 清单）
+- **状态**：`已取代 by [ADR-0098](0098-tool-call-view-single-source-and-search-contract.md)（2026-12-29）` — 本 ADR 已实施的 TUI 单权威去重不变式（`ToolResult` 不进 transcript、`call_id` 唯一键、结论走独立徽标）由 ADR-0098 完整吸收为全端统一契约，挂账未实施的契约层富计数（`file_count` / `ExecOutput` 规模锚）并入 ADR-0098 冻结收口；本文件保留以追溯。
 - **适用版本**：`27.0.0-alpha.2`（分支 `feat/27.0-e2-3-desktop-plugin-workbench`）
 - **上游依据**：[AGENTS.md](../../AGENTS.md)《项目宪法 v2》第 1/2/3/5/10/12/13 条、[ADR-0066](0066-tui-ringing-v3-projection.md)（`已采纳并完成实施`：TUI 单向投影 V3、`adapter` 唯一投影点）、[ADR-0046](0046-native-structured-visualization-no-webview.md)（`已采纳 · 未实施`——指无 WebView 可视化面；其 `ToolArtifactView` 结构化产出投影已于 `v4.10 P5-0` 冻结落地，见 `core/crates/qaqh-protocol/src/tool_view.rs`）
 

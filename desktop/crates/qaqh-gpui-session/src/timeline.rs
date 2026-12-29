@@ -36,9 +36,7 @@ use qaqh_gpui_kit::primitives::action_button;
 use qaqh_gpui_kit::settings::{self, MESSAGE_MAX_WIDTH_PX, MotionLevel};
 use qaqh_gpui_kit::theme::{ActiveTheme, Palette};
 
-use crate::activity_phrase::{
-    extract_streaming_description, live_answer_phrase, live_work_phrase, tool_description,
-};
+use crate::activity_phrase::{live_answer_phrase, live_work_phrase, tool_description};
 use crate::store::{ArgStream, SessionStore};
 use crate::tool_file_label;
 
@@ -687,6 +685,9 @@ fn tool_view_output_text(store: &SessionStore, tool: &ToolCallView) -> Option<St
         // ExploreMap 由 `explore_map_body` 渲染结构化视图，绝不把 24K 原文砸进时间线。
         return Some(String::new());
     }
+    if let Some(text) = tool_file_label::search_hits_output_text(view) {
+        return Some(text);
+    }
     let content = match view {
         ToolArtifactView::FileRead { content, .. } => Some(content),
         ToolArtifactView::FileMutation { diff, .. } => Some(diff),
@@ -892,22 +893,24 @@ fn tool_view_detail_lines(tool: &ToolCallView) -> Vec<(String, String)> {
             lines.push(("来源".into(), source.clone()));
             lines.push(("类型".into(), mime.clone()));
         }
-        ToolArtifactView::SearchHits {
-            query,
-            hits,
-            total_matches,
-        } => {
-            lines.push(("查询".into(), query.clone()));
-            let total = total_matches
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| hits.len().to_string());
-            lines.push(("命中".into(), format!("{} 条（共 {total}）", hits.len())));
+        ToolArtifactView::SearchHits { .. } => {
+            if let Some(search_lines) = tool_file_label::search_hits_detail_lines(view) {
+                lines.extend(search_lines);
+            }
         }
         ToolArtifactView::ExecOutput {
-            exit_code, yielded, ..
+            exit_code,
+            yielded,
+            line_count,
+            output_bytes,
+            ..
         } => {
             if let Some(code) = exit_code {
                 lines.push(("退出码".into(), code.to_string()));
+            }
+            if let Some(scale) = tool_file_label::exec_output_scale_line(*line_count, *output_bytes)
+            {
+                lines.push(scale);
             }
             if *yielded {
                 lines.push(("状态".into(), "已交还模型（长驻命令）".into()));
@@ -1087,7 +1090,7 @@ fn tool_card(
     };
     let description = tool_description(tool);
     let fork_suffix = fork_suffix(name, args.as_ref());
-    let file_label = tool_file_label::label(store.tool_catalog.as_ref(), tool, args.as_ref());
+    let file_label = tool_file_label::label(store.tool_catalog.as_ref(), tool);
     let title = if let Some(label) = &file_label {
         format!("{}{}", label.title, fork_suffix)
     } else if let Some(description) = description {
@@ -1226,7 +1229,7 @@ fn tool_card(
                 )),
         );
     }
-    if !is_exec && let Some(args) = &args {
+    if !is_exec && tool.view.is_none() && let Some(args) = &args {
         body = body.children(args_summary(args).map(|summary| {
             div()
                 .px_2p5()
@@ -1430,11 +1433,17 @@ fn render_arg_stream_item(
         text,
         lines,
         target_files,
+        description,
+        target_summary,
         args_complete,
     } = stream;
-    let streaming_description = extract_streaming_description(text);
+    let streaming_description = description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if tool_status_only(tool_name) {
         let title = streaming_description
+            .map(ToOwned::to_owned)
             .or_else(|| tool_summary(store, tool_name, ToolCallStatus::Pending))
             .unwrap_or_else(|| format!("正在准备 {tool_name}"));
         return tool_status_line(tool_name, title, ToolCallStatus::Pending, t).into_any_element();
@@ -1443,7 +1452,7 @@ fn render_arg_stream_item(
         .map(|desc| format!("{desc}  ·  {tool_name}"))
         .unwrap_or_else(|| format!("正在准备 {tool_name}"));
     if let Some(targets) =
-        tool_file_label::streaming_title(store.tool_catalog.as_ref(), tool_name, target_files)
+        tool_file_label::streaming_title(target_summary.as_deref(), target_files)
     {
         title.push_str(&format!("  ·  {targets}"));
     }
@@ -1545,9 +1554,13 @@ fn viewport_title(store: &SessionStore, indices: &[usize], live: bool) -> String
             }
         }
         if let Some(stream) = store.arg_stream.last()
-            && let Some(desc) = extract_streaming_description(&stream.text)
+            && let Some(desc) = stream
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
-            latest = Some(desc);
+            latest = Some(desc.to_owned());
         }
     }
     latest.unwrap_or_else(|| {
@@ -3622,6 +3635,7 @@ mod unref_tool_tests {
             turn_id: None,
             tool_name: "exec_command".to_string(),
             description: None,
+            target_summary: None,
             status,
             started_at_ms: 1,
             finished_at_ms: None,
@@ -3679,39 +3693,13 @@ mod unref_tool_tests {
     }
 
     #[test]
-    fn extract_streaming_description_reads_partial_and_complete_json() {
-        assert_eq!(
-            extract_streaming_description("{\"description\":\"正在读"),
-            None
-        );
-        assert_eq!(
-            extract_streaming_description(
-                "{\"description\":\"读取配置文件\",\"cmd\":\"cat Cargo.toml"
-            ),
-            Some("读取配置文件".to_string())
-        );
-        assert_eq!(
-            extract_streaming_description("{\"cmd\":\"ls\",\"description\":\"列出目录\"}"),
-            Some("列出目录".to_string())
-        );
-        assert_eq!(
-            extract_streaming_description("{\"description\":\"   \"}"),
-            None
-        );
-    }
-
-    #[test]
-    fn tool_description_trims_and_streaming_description_is_readable() {
+    fn tool_description_trims_and_ignores_blank() {
         let mut call = sample_tool("call-with-desc", ToolCallStatus::Succeeded);
         assert_eq!(tool_description(&call), None);
         call.description = Some("  检查工作区配置  ".to_string());
         assert_eq!(tool_description(&call), Some("检查工作区配置"));
-        assert_eq!(
-            extract_streaming_description(
-                "{\"description\":\"批量扫描模块\",\"code\":\"await tools."
-            ),
-            Some("批量扫描模块".to_string())
-        );
+        call.description = Some("   ".to_string());
+        assert_eq!(tool_description(&call), None);
     }
 
     #[gpui_kit::test]
