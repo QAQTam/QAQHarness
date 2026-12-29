@@ -69,7 +69,7 @@ fn big_payload_blobs_and_model_projection_carries_continuation_hint() {
     ));
 
     let v3 = project_v3_view(&artifact);
-    let super::artifact::V3ToolView::FileRead { content: v3_content, .. } = &v3 else {
+    let super::artifact_view::V3ToolView::FileRead { content: v3_content, .. } = &v3 else {
         panic!("v3 view kind must mirror the artifact");
     };
     assert_eq!(v3_content, &content);
@@ -164,7 +164,7 @@ fn projections_roundtrip_through_postcard_without_json_values() {
         assert!(!bytes.is_empty());
     }
 
-    let decoded: super::artifact::V3ToolView =
+    let decoded: super::artifact_view::V3ToolView =
         postcard::from_bytes(&postcard::to_stdvec(&v3).unwrap()).expect("roundtrip");
     assert_eq!(decoded, v3);
 }
@@ -806,7 +806,7 @@ fn file_mutation_omits_full_unified_diff_from_model_text_while_keeping_v3_diff()
     assert!(model.text.len() < 200, "model text too large: {}", model.text.len());
 
     let v3 = project_v3_view(&artifact);
-    let super::artifact::V3ToolView::FileMutation {
+    let super::artifact_view::V3ToolView::FileMutation {
         diff: ContentRef2::Inline { text: v3_diff },
         ..
     } = v3

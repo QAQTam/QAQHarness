@@ -3,6 +3,7 @@
 
 pub mod arg_preview;
 pub mod artifact;
+pub mod artifact_view;
 pub mod artifact_disk;
 pub mod dispatch;
 pub mod failure;
@@ -20,13 +21,14 @@ pub use arg_preview::{
     format_target_files_summary,
 };
 pub use artifact::{
-    extern_text_if_large, project_audit, project_model, project_model_for_tool, project_v3_view,
+    extern_text_if_large, project_audit, project_model, project_model_for_tool,
     ArtifactBlobStore,
     AuditArtifactFacts, AuditResource, AuditResourceOp, Continuation, ExploreEntry,
     ExploreLangCount, FoldPolicy, InMemoryBlobStore, McpServerCatalog, McpToolInfo,
-    ModelToolOutput, ToolArtifact, V3ToolView,
+    ModelToolOutput, ToolArtifact,
     ContentRef2, DEFAULT_INLINE_TEXT_LIMIT,
 };
+pub use artifact_view::{project_v3_view, V3ToolView};
 pub use artifact_disk::{
     DiskArtifactBlobStore, DEFAULT_ARTIFACT_BUDGET_BYTES,
 };
