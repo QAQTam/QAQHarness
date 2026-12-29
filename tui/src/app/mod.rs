@@ -6,15 +6,21 @@
 /// 账号面（ChatGPT 套餐 / DeepSeek 账号）的纯状态与判定逻辑。
 pub mod account;
 mod account_ops;
+mod action_ops;
 pub(crate) mod anim;
+mod api;
 /// 用系统浏览器打开授权页（只放行 http(s)）。
 pub mod browser;
 mod composer_ops;
+mod conn;
 pub(crate) mod conversation_transcript;
+mod dispatch;
 pub(crate) mod exec_panel;
 pub(crate) mod export;
 mod interaction;
 pub(crate) mod keymap;
+mod overlay;
+mod overlay_keys;
 mod overlay_ops;
 pub(crate) mod pager;
 mod paste_guard;
@@ -25,6 +31,7 @@ pub mod remote;
 pub(crate) mod remote_ops;
 pub mod render_line;
 pub mod session;
+mod session_events;
 mod session_ops;
 pub mod settings;
 mod settings_ops;
@@ -33,23 +40,17 @@ pub mod slash;
 pub mod subagent;
 pub mod team;
 pub mod timeline_model;
-pub(crate) mod transcript_view;
 mod transcript_ops;
+pub(crate) mod transcript_view;
 /// RingingV3 权威载荷的测试构造器（快照/事件/工具视图）。
 #[cfg(test)]
 pub(crate) mod v3_fixtures;
-mod action_ops;
-mod api;
-mod conn;
-mod dispatch;
-mod overlay;
-mod session_events;
 
 pub use api::ApiCtx;
-pub use conn::{reconcile_conn, ConnPhase, StartupIntent, StreamIssues};
+pub use conn::{ConnPhase, StartupIntent, StreamIssues, reconcile_conn};
 pub use overlay::{
-    prune_session_id_bound_overlays, AttachSubmit, ConfirmAction, Overlay, Toast, WorkspacePick,
-    WorkspacePickAction,
+    AttachSubmit, ConfirmAction, Overlay, Toast, WorkspacePick, WorkspacePickAction,
+    prune_session_id_bound_overlays,
 };
 pub(crate) use overlay::{ManagerRow, WorkspacePickTarget};
 
@@ -66,11 +67,10 @@ use crate::app::slash::SlashCmd;
 use crate::protocol::{
     ActivityState, BlockKind, CommandInteractionResolution, CommandRequest, CommandResponse,
     ConfigDto, ConfigRequest, ConfigResponse, ContentHash, ContentRef, ControlRequest,
-    ControlResponse, ImageRefView, InputId, InteractionId, InteractionKind,
-    InteractionView, PairingRequest, PairingResponse, SessionEvent, SessionEventFrame, SessionId,
-    SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, TeamOverview,
-    TodoListSnapshot, TranscriptPage, TurnTerminal, WorkspaceEntry, WorkspaceId, WorkspaceRequest,
-    WorkspaceResponse,
+    ControlResponse, ImageRefView, InputId, InteractionId, InteractionKind, InteractionView,
+    PairingRequest, PairingResponse, SessionEvent, SessionEventFrame, SessionId, SessionRequest,
+    SessionResponse, SessionSnapshot, SessionSummary, TeamOverview, TodoListSnapshot,
+    TranscriptPage, TurnTerminal, WorkspaceEntry, WorkspaceId, WorkspaceRequest, WorkspaceResponse,
 };
 use crate::runtime::{ConnEvent, Runtime, RuntimeMsg, StreamKey};
 use session::{
@@ -413,8 +413,7 @@ pub struct App {
 impl App {
     pub(crate) fn has_work_indicator(&self) -> bool {
         self.sessions.values().any(|session| {
-            session.streaming.is_some()
-                || session.activity == Some(ActivityState::Running)
+            session.streaming.is_some() || session.activity == Some(ActivityState::Running)
         }) || self
             .activity_cache
             .values()
@@ -587,7 +586,6 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or_default()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,10 +621,7 @@ mod tests {
     #[test]
     fn event_cursor_drops_replayed_frames_and_gates_after_resync() {
         let mut cursor = session::EventCursor::default();
-        let first = fx::frame(
-            5,
-            fx::answer_delta("b1", "第一条"),
-        );
+        let first = fx::frame(5, fx::answer_delta("b1", "第一条"));
         assert!(cursor.accept(&first), "首帧必须放行");
         assert_eq!(cursor.last_seq, 5);
 
@@ -771,7 +766,10 @@ mod tests {
             .as_ref()
             .expect("工具块必须带上工具卡");
         assert_eq!(tool.name, "bash");
-        assert_eq!(tool.state, crate::app::transcript_view::TimelineToolState::Succeeded);
+        assert_eq!(
+            tool.state,
+            crate::app::transcript_view::TimelineToolState::Succeeded
+        );
     }
 
     /// **流式归位**：`AnswerDelta` 先于 `TimelineAppended` 到达时块落在最新回合，
@@ -804,18 +802,21 @@ mod tests {
     fn timeline_truncated_removes_turns_and_clears_pins() {
         let (mut app, _rx) = app();
         open(&mut app);
-        session_mut(&mut app).timeline.turns.push(crate::app::timeline_model::Turn {
-            turn_id: "t1".into(),
-            turn_index: Some(1),
-            started_at_ms: None,
-            user_text: "第一轮".into(),
-            state: crate::app::transcript_view::TimelineTurnState::Completed,
-            failure: None,
-            sealed: true,
-            offloaded: false,
-            thinking: Default::default(),
-            rounds: Vec::new(),
-        });
+        session_mut(&mut app)
+            .timeline
+            .turns
+            .push(crate::app::timeline_model::Turn {
+                turn_id: "t1".into(),
+                turn_index: Some(1),
+                started_at_ms: None,
+                user_text: "第一轮".into(),
+                state: crate::app::transcript_view::TimelineTurnState::Completed,
+                failure: None,
+                sealed: true,
+                offloaded: false,
+                thinking: Default::default(),
+                rounds: Vec::new(),
+            });
         session_mut(&mut app).pinned_user_turn = Some("t1".into());
 
         app.handle(AppMsg::Runtime(RuntimeMsg::SessionEvent {
@@ -833,7 +834,10 @@ mod tests {
 
         let state = session(&app);
         assert!(state.timeline.turns.is_empty(), "被删回合必须整枝");
-        assert!(state.pinned_user_turn.is_none(), "指向已删回合的 pin 必须解开");
+        assert!(
+            state.pinned_user_turn.is_none(),
+            "指向已删回合的 pin 必须解开"
+        );
         assert_eq!(state.cursor.timeline_epoch(), 2, "代际必须跟随事件");
     }
 
@@ -946,11 +950,7 @@ mod tests {
         let mut issues = StreamIssues::default();
         issues.raise(StreamKey::Session("s1".into()), "重连中".to_string());
         let (phase, error) = reconcile_conn(&ConnPhase::Ready, &issues, None);
-        assert_eq!(
-            phase,
-            ConnPhase::ReadyWithIssue,
-            "单流告警不是连接丢失"
-        );
+        assert_eq!(phase, ConnPhase::ReadyWithIssue, "单流告警不是连接丢失");
         assert_eq!(error.as_deref(), Some("重连中"), "告警文案必须上屏");
 
         let mut issues = StreamIssues::default();
