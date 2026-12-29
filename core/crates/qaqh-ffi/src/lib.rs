@@ -10,22 +10,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
+use qaqh_core::runtime::local::LocalClient;
+use qaqh_core::runtime::{BootOptions, CoreRuntime};
 use qaqh_protocol::{
     CommandInteractionResolution, CommandRequest, CommandResponse, ConfigRequest, ConfigResponse,
     ContentHash, ContentRef, ControlRequest, ControlResponse, ImageRefView, InputId, InteractionId,
     JsonText, ModelSelection, ModelSelectionOptions, SessionId, SessionRequest, SessionResponse,
     SystemRequest, SystemResponse,
 };
-use qaqh_core::runtime::local::LocalClient;
-use qaqh_core::runtime::{BootOptions, CoreRuntime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
 pub use bridge_tools::MobileToolBridge;
 pub use error::CoreError;
 pub use types::{
-    HostHealth, MobileAskAnswer, MobileBlockView, MobileEventListener, MobileInteractionView,
-    MobileImageRef, MobilePermissionScope, MobileSessionEvent, MobileSessionSnapshot,
+    HostHealth, MobileAskAnswer, MobileBlockView, MobileEventListener, MobileImageRef,
+    MobileInteractionView, MobilePermissionScope, MobileSessionEvent, MobileSessionSnapshot,
     MobileSessionSummary, MobileSubscription, MobileToolCallView, MobileUploadedBlob,
     ProviderCatalogSnapshot, SubscriptionAttached,
 };
@@ -297,7 +297,11 @@ impl MobileHost {
             .as_deref()
             .or_else(|| {
                 let trimmed = mime_type.trim();
-                if trimmed.is_empty() { None } else { Some(trimmed) }
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
             })
             .unwrap_or("application/octet-stream");
         let hash_hex = self.rt.block_on(async {
@@ -351,10 +355,8 @@ impl MobileHost {
         }
         let mut attachments = Vec::with_capacity(attachment_hashes.len());
         for hex in attachment_hashes {
-            let hash = ContentHash::from_hex(&hex).map_err(|error| {
-                CoreError::InvalidArgument {
-                    detail: format!("invalid attachment hash: {error}"),
-                }
+            let hash = ContentHash::from_hex(&hex).map_err(|error| CoreError::InvalidArgument {
+                detail: format!("invalid attachment hash: {error}"),
             })?;
             attachments.push(ContentRef::Blob { hash, len: 0 });
         }
