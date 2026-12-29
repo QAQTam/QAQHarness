@@ -24,6 +24,47 @@ pub(crate) fn on_enter(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) 
     sync_active(daemon, cx);
 }
 
+pub(crate) fn start_session_with_prompt(
+    daemon: &mut DaemonStore,
+    from_session_id: SessionId,
+    title: Option<String>,
+    prompt: String,
+) {
+    if daemon.creating_session {
+        return;
+    }
+    let cwd = daemon
+        .sessions
+        .iter()
+        .find(|row| row.id == from_session_id)
+        .and_then(|row| row.cwd.clone())
+        .or_else(|| {
+            daemon
+                .workspaces
+                .get(daemon.new_workspace)
+                .map(|w| w.path.clone())
+        });
+    daemon.pending_first_message =
+        Some(qaqh_gpui_session::store::PendingFirstMessage::UserPrompt(prompt));
+    daemon.creating_session = daemon
+        .requests
+        .unbounded_send(qaqh_gpui_wire::bridge::BridgeRequest::Session(
+            qaqh_protocol::SessionRequest::Create {
+                title,
+                cwd,
+                tool_mode: None,
+                model_selection: daemon.new_model.clone(),
+                custom_tools: None,
+                handoff_from: None,
+                backend: Some(daemon.selected_backend.clone()),
+            },
+        ))
+        .is_ok();
+    if !daemon.creating_session {
+        daemon.pending_first_message = None;
+    }
+}
+
 pub(crate) fn sync_active(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
     let active = daemon.section == PrimarySection::GitHub;
     let current = daemon.current.clone();
