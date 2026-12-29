@@ -224,7 +224,7 @@ pub(crate) fn apply_deferred_projection(
 mod tests {
     use super::*;
     use qaqh_tool_core::model::{Role, ToolCall};
-    use qaqh_tool_core::tool_payload::ToolResult;
+    use qaqh_tool_core::tool_payload::ToolOutputPayload;
 
     fn test_manager() -> ToolManager {
         let manager = crate::tool_registration::build_tool_manager(std::sync::Arc::new(
@@ -345,7 +345,7 @@ mod tests {
                     ContentPart::ToolResult {
                         tool_use_id: "c-cat".into(),
                         name: None,
-                        result: ToolResult::ok(
+                        result: ToolOutputPayload::ok(
                             serde_json::json!({
                                 "status": "ok",
                                 "catalog_only": true,
@@ -357,7 +357,7 @@ mod tests {
                     ContentPart::ToolResult {
                         tool_use_id: "c-1".into(),
                         name: None,
-                        result: ToolResult::ok(
+                        result: ToolOutputPayload::ok(
                             serde_json::json!({
                                 "status": "ok",
                                 "catalog_only": false,
@@ -369,7 +369,7 @@ mod tests {
                     ContentPart::ToolResult {
                         tool_use_id: "c-err".into(),
                         name: None,
-                        result: ToolResult::error(
+                        result: ToolOutputPayload::error(
                             serde_json::json!({
                                 "loaded": ["delete"],
                             })
@@ -379,7 +379,7 @@ mod tests {
                     ContentPart::ToolResult {
                         tool_use_id: "c-2".into(),
                         name: None,
-                        result: ToolResult::ok(
+                        result: ToolOutputPayload::ok(
                             serde_json::json!({
                                 "status": "ok",
                                 "catalog_only": false,
