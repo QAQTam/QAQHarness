@@ -99,3 +99,16 @@
 ## 2026-12-30 修订：会话列表按名册归组
 
 状态：`已采纳（已实施）`。`PROTOCOL_REV` 29 → 30。`SessionSummary` 增加 `roster: Option<SessionRoster>`（角色、稳定名、当前链头、lead 链头）。列表投影把非 lead 成员的整条 handoff 链标成 `Teammate`，桌面侧栏不再把这些会话画成用户对话，而是挂在 lead 当前链头下面；标题栏在查看队友时为 `workspace / 会话标题 / 队友名`，角色名不上屏。不恢复 `team_mode`。
+
+## 2026-12-30 修订：完成静默单通道与失败 `Interject` 无结果轨迹
+
+状态：`已采纳（实施中）`。
+
+- **背景**：非 lead 队友保留 `send_message` 后，显式 `send_message(to="lead")` 与 `route_turn_terminal` 对 `TurnTerminal::Completed` 的自动推送（原 `envelope.delivery = Queue` 却硬编码 `input_purpose = TriggerTurn`）会并发触发 lead 两次回合；且原 `body` 直接拼接回合内全部 `BlockKind::Answer` 块，断流/失败时会把中途过程性文本误送给 lead。
+- **决策**：
+  1. **`Completed` 静默**：`route_turn_terminal` 不再自动推送 `TurnTerminal::Completed`；正常汇报统一由队友显式调用 `send_message` 完成（漏调则静默，不兜底双发）。
+  2. **`Failed` 立即 `Interject`**：`route_turn_terminal` 对 `TurnTerminal::Failed` 使用 `InterAgentDelivery::Interject` + `InputPurpose::Interject`（lead 忙碌时并入当前回合下一轮次边界，空闲时直接唤醒报错回合）。
+  3. **去正文、带无 `result` 工具轨迹**：失败消息不再读取 `turn_answer_text`；改为直接从 SQLite `tool_calls` 表按执行顺序读取 `(tool_name, status, args_json)`（**严禁**携带 `output_text` / `result` 载荷），连同 `session_id`、`turn_id`、`error_code`、`error` 注入 lead，复用 SQLite 单权威，不创建临时 log 文件。轨迹单条参数按 UTF-8 边界截断（200B），最多保留最近 32 条并显式标注省略数。
+  4. **`Cancelled` / `Interrupted` 保持静默**。
+  5. **提示词同律**：更新 `TEAMMATE_IDENTITY_PROMPT`、`spawn_teammate` 回执与 `[Team policy]`，消除“final answer 自动回传”的旧口径。
+- **被否选项**：仅改提示词要求队员说“我已经完成我的任务”（`route_turn_terminal` 仍二次触发 lead）、写入临时 log 文件（引入第二权威与清理债务）、失败时继续携带 `turn_answer_text`（泄露中途文本）。

@@ -27,8 +27,9 @@ pub use host::{
 
 const TEAMMATE_IDENTITY_PROMPT: &str = "\
 You are an equal teammate engineer in a QAQ-Harness agent team. Work autonomously on the
-assigned task, report back to the team lead via your final answer, never take unauthorized
-actions, and complete the task faithfully.";
+assigned task. Completed turns are not automatically forwarded: when finished, report your
+result explicitly via `send_message` to the assigning teammate/lead, then give a brief
+closing note. Never take unauthorized actions, and complete the task faithfully.";
 
 const WAIT_AGENT_MIN_TIMEOUT_MS: u64 = 1_000;
 const WAIT_AGENT_DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -604,7 +605,7 @@ async fn handle_spawn_subagent(
         "[SUBAGENT] teammate '{name}' session created (member={member_id}, head={child_session_id}); task delivered"
     );
     let content = format!(
-        "Colleague '{name}' spawned (session {child_session_id}); task delivered. Address it by name or session id: send_message(to=\"{name}\"), wait_teammate(targets=[\"{child_session_id}\"]), interrupt_teammate(target=\"{child_session_id}\"). Its final answer arrives as a message when the turn ends — do not poll."
+        "Colleague '{name}' spawned (session {child_session_id}); task delivered. Address it by name or session id: send_message(to=\"{name}\"), wait_teammate(targets=[\"{child_session_id}\"]), interrupt_teammate(target=\"{child_session_id}\"). Completed turns do not auto-report; teammates reply explicitly via send_message (failures notify automatically). Do not poll."
     );
     Ok(SpawnSubagentOutput {
         session_id: child_session_id,

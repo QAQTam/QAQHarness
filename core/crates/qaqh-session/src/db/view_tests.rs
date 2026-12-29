@@ -301,3 +301,89 @@ fn tool_call_description_persists_from_args_and_projects_into_view() {
         .expect("project view");
     assert_eq!(view.description.as_deref(), Some("读取主模块入口"));
 }
+
+#[test]
+fn turn_tool_call_trace_excludes_results_and_orders_by_start() {
+    let (_dir, db) = open_db();
+    db.write_blocking(|conn| {
+        seed_session(conn, "ses-trace");
+        crate::db::turns::start_turn(conn, "turn-t", "ses-trace", None)?;
+        db_store::tool_calls::upsert_tool_call(
+            conn,
+            &db_store::tool_calls::ToolCallUpsert {
+                call_id: "call-1".to_string(),
+                session_id: "ses-trace".to_string(),
+                turn_id: "turn-t".to_string(),
+                tool_name: "read".to_string(),
+                args_json: Some(r#"{"path":"src/lib.rs"}"#.to_string()),
+                status: "succeeded",
+            },
+        )?;
+        db_store::tool_calls::finish_tool_call(
+            conn,
+            &db_store::tool_calls::ToolCallFinish {
+                call_id: "call-1".to_string(),
+                session_id: "ses-trace".to_string(),
+                turn_id: "turn-t".to_string(),
+                tool_name: "read".to_string(),
+                args_json: Some(r#"{"path":"src/lib.rs"}"#.to_string()),
+                status: "succeeded",
+                exec_session_id: None,
+                interaction_id: None,
+                output_text: Some("SECRET-RESULT-PAYLOAD".to_string()),
+                output_content_id: None,
+                output_truncated: false,
+                diff_text: None,
+                code_delta: None,
+                metrics: None,
+                effects: Vec::new(),
+                view: None,
+                failure: None,
+            },
+        )?;
+        db_store::tool_calls::upsert_tool_call(
+            conn,
+            &db_store::tool_calls::ToolCallUpsert {
+                call_id: "call-2".to_string(),
+                session_id: "ses-trace".to_string(),
+                turn_id: "turn-t".to_string(),
+                tool_name: "write".to_string(),
+                args_json: Some(r#"{"path":"src/out.rs"}"#.to_string()),
+                status: "failed",
+            },
+        )?;
+        crate::db::turns::start_turn(conn, "turn-other", "ses-trace", None)?;
+        db_store::tool_calls::upsert_tool_call(
+            conn,
+            &db_store::tool_calls::ToolCallUpsert {
+                call_id: "call-other".to_string(),
+                session_id: "ses-trace".to_string(),
+                turn_id: "turn-other".to_string(),
+                tool_name: "exec_command".to_string(),
+                args_json: Some(r#"{"cmd":"ignored"}"#.to_string()),
+                status: "succeeded",
+            },
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .expect("seed trace");
+
+    let trace = db
+        .read_blocking(|conn| view::turn_tool_call_trace(conn, "ses-trace", "turn-t"))
+        .expect("read trace");
+    assert_eq!(
+        trace,
+        vec![
+            view::TurnToolCallTraceEntry {
+                tool_name: "read".to_string(),
+                status: "succeeded".to_string(),
+                args_json: Some(r#"{"path":"src/lib.rs"}"#.to_string()),
+            },
+            view::TurnToolCallTraceEntry {
+                tool_name: "write".to_string(),
+                status: "failed".to_string(),
+                args_json: Some(r#"{"path":"src/out.rs"}"#.to_string()),
+            },
+        ]
+    );
+}

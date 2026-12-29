@@ -20,7 +20,9 @@ enum Plan {
         args: &'static str,
     },
     Fail,
+    Fatal,
     Delayed(u64, &'static str),
+    DelayedFatal(u64),
 }
 
 struct Rule {
@@ -74,9 +76,14 @@ fn render(plan: &Plan) -> (u16, String) {
         Plan::Content(text) => (200, sse_content(text)),
         Plan::Tool { call, name, args } => (200, sse_tool_call(call, name, args)),
         Plan::Fail => (500, "upstream unavailable".to_string()),
+        Plan::Fatal => (400, "invalid request".to_string()),
         Plan::Delayed(ms, text) => {
             std::thread::sleep(Duration::from_millis(*ms));
             (200, sse_content(text))
+        }
+        Plan::DelayedFatal(ms) => {
+            std::thread::sleep(Duration::from_millis(*ms));
+            (400, "invalid request".to_string())
         }
     }
 }
@@ -381,6 +388,7 @@ async fn lead_handoff_preserves_running_teammates_and_routes_result_to_successor
                 },
             ),
             rule("T1-SUCCESSOR-DOC", Plan::Content("T1-successor-ready")),
+            rule("T1-TASK-FAIL", Plan::Fatal),
             rule("T1-TASK-C", Plan::Delayed(1500, "T1-c-final-answer")),
         ],
         Plan::Content("T1-ok"),
@@ -397,7 +405,10 @@ async fn lead_handoff_preserves_running_teammates_and_routes_result_to_successor
     .await;
 
     harness.user_prompt(&lead, "T1-SEAL handoff please").await;
-    poll_until("lead sealed", || harness.handed_off(&lead)).await;
+    poll_until("lead sealed and idle", || {
+        harness.handed_off(&lead) && harness.state(&lead) == Some(ActivityState::Idle)
+    })
+    .await;
 
     harness.force_fork_ready(&lead);
     let successors = harness.service.sweep_handoff_forks().await;
@@ -416,28 +427,18 @@ async fn lead_handoff_preserves_running_teammates_and_routes_result_to_successor
         .expect("lead member row");
     assert_eq!(lead_member.head_session_id, successor);
 
-    poll_until("successor routed teammate result", || {
-        harness.captured_has(&["qaqh_teammate_result", "T1-c-final-answer"])
+    poll_until("coder1 completes", || {
+        harness
+            .last_terminal(&coder.child_session_id)
+            .is_some_and(|(_, terminal)| matches!(terminal, TurnTerminal::Completed))
     })
     .await;
-    assert!(
-        !harness.captured_has(&["qaqh_teammate_result", "T1-SEAL"]),
-        "terminal result must route to successor, never back to the sealed lead"
-    );
-
-    poll_until("successor finished routing turn", || {
-        harness.state(&successor) == Some(ActivityState::Idle)
-            && harness
-                .last_terminal(&successor)
-                .is_some_and(|(_, terminal)| matches!(terminal, TurnTerminal::Completed))
-    })
-    .await;
-    let (terminal_turn, _) = harness.last_terminal(&successor).expect("successor turn");
+    tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
-        harness.answer(&successor, &terminal_turn),
-        "T1-successor-got-final"
+        harness.captured_count(&["qaqh_teammate_result"]),
+        0,
+        "completed teammate turn must remain silent without explicit send_message"
     );
-
     let listed = harness
         .service
         .list_agents(&successor)
@@ -455,6 +456,31 @@ async fn lead_handoff_preserves_running_teammates_and_routes_result_to_successor
             .as_ref()
             .and_then(|outcome| outcome.answer.as_deref()),
         Some("T1-c-final-answer")
+    );
+
+    harness
+        .trigger_teammate(&successor, "coder1", "T1-TASK-FAIL trigger error")
+        .await;
+    poll_until("successor routed teammate failure", || {
+        harness.captured_has(&["qaqh_teammate_result", "state=\\\"error\\\""])
+    })
+    .await;
+    assert!(
+        !harness.captured_has(&["qaqh_teammate_result", "T1-SEAL"]),
+        "terminal failure must route to successor, never back to the sealed lead"
+    );
+
+    poll_until("successor finished routing turn", || {
+        harness.state(&successor) == Some(ActivityState::Idle)
+            && harness
+                .last_terminal(&successor)
+                .is_some_and(|(_, terminal)| matches!(terminal, TurnTerminal::Completed))
+    })
+    .await;
+    let (terminal_turn, _) = harness.last_terminal(&successor).expect("successor turn");
+    assert_eq!(
+        harness.answer(&successor, &terminal_turn),
+        "T1-successor-got-final"
     );
 
     harness.dir.close().expect("cleanup");
@@ -476,6 +502,7 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
                     args: "{\"handoff_doc\":\"T2-C2-DOC finish the audit\",\"work_summary\":\"T2 partial\"}",
                 },
             ),
+            rule("T2-C2-FAIL", Plan::Fatal),
             rule("T2-C2-DOC", Plan::Delayed(700, "T2-c2-real-final")),
         ],
         Plan::Content("T2-ok"),
@@ -483,11 +510,12 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
     .await;
     let lead = harness.create_session("T2 lead").await;
     let coder = harness.spawn_teammate(&lead, "coder2").await;
-    let trigger_message_id = harness
+    let _trigger_message_id = harness
         .trigger_teammate(&lead, "coder2", "T2-C-SEAL go")
         .await;
-    poll_until("coder2 sealed", || {
+    poll_until("coder2 sealed and idle", || {
         harness.handed_off(&coder.child_session_id)
+            && harness.state(&coder.child_session_id) == Some(ActivityState::Idle)
     })
     .await;
     assert_eq!(
@@ -538,8 +566,18 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
     assert_eq!(member.interaction_policy, "interactive");
     assert_eq!(member.reply_to_member_id.as_deref(), Some(lead.as_str()));
 
-    poll_until("lead receives real finish", || {
-        harness.captured_has(&["qaqh_teammate_result", "T2-c2-real-final"])
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        harness.captured_count(&["qaqh_teammate_result"]),
+        0,
+        "completed successor turn must stay silent without explicit send_message"
+    );
+
+    let fail_trigger_id = harness
+        .trigger_teammate(&lead, "coder2", "T2-C2-FAIL trigger failure")
+        .await;
+    poll_until("lead receives successor failure", || {
+        harness.captured_has(&["qaqh_teammate_result", "state=\\\"error\\\""])
     })
     .await;
     poll_until("lead routing turn settles", || {
@@ -554,8 +592,8 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
         .expect("lead routed turn carries the inter-agent envelope");
     assert_eq!(
         routed.reply_to.as_deref(),
-        Some(trigger_message_id.as_str()),
-        "routed terminal must reply to the original trigger message id across the handoff chain"
+        Some(fail_trigger_id.as_str()),
+        "routed failure must reply to the trigger message id on the successor head"
     );
     assert_eq!(routed.root_session_id.as_str(), coder.team_id.as_str());
     assert_eq!(routed.author, successor);
@@ -707,7 +745,7 @@ async fn idle_unload_on_idle_lead_never_evicts_busy_teammate() {
                 "qaqh_teammate_result",
                 Plan::Content("T5-lead-revived"),
             ),
-            rule("T5-TASK-C", Plan::Delayed(1800, "T5-c-final")),
+            rule("T5-TASK-C", Plan::DelayedFatal(1800)),
         ],
         Plan::Content("T5-ok"),
     )
@@ -737,14 +775,14 @@ async fn idle_unload_on_idle_lead_never_evicts_busy_teammate() {
         "teammate keeps running after the lead left memory"
     );
 
-    poll_until("teammate completes", || {
+    poll_until("teammate fails", || {
         harness
             .last_terminal(&coder.child_session_id)
-            .is_some_and(|(_, terminal)| matches!(terminal, TurnTerminal::Completed))
+            .is_some_and(|(_, terminal)| matches!(terminal, TurnTerminal::Failed { .. }))
     })
     .await;
-    poll_until("lead cold-loaded to receive result", || {
-        harness.captured_has(&["qaqh_teammate_result", "T5-c-final"])
+    poll_until("lead cold-loaded to receive failure interject", || {
+        harness.captured_has(&["qaqh_teammate_result", "state=\\\"error\\\""])
     })
     .await;
     poll_until("revived lead settles routing turn", || {
