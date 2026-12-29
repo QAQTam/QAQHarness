@@ -719,8 +719,8 @@ async fn cancelled_child_terminal_does_not_retrigger_parent() {
         .expect("tree lock")
         .route_turn_terminal(completed_notice);
     assert!(
-        parent_loop.active_turn().is_some(),
-        "非取消终态必须照旧回传唤醒父会话"
+        parent_loop.active_turn().is_none(),
+        "Completed 终态必须静默不唤醒父会话(改由显式 send_message 汇报)"
     );
 }
 
@@ -1418,28 +1418,12 @@ async fn sealed_child_completed_does_not_retrigger_parent() {
         notice
     };
     tree.lock().expect("tree lock").route_turn_terminal(notice);
-    let mut delivered = false;
-    for _ in 0..300 {
-        if parent_loop.turn_inflight() {
-            delivered = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        delivered,
-        "对照组:未封箱子会话 Completed 必须照常回传唤醒父会话(自动回调支柱)"
-    );
-
-    for _ in 0..1500 {
-        if !parent_loop.turn_inflight() && parent_loop.active_turn().is_none() {
-            break;
-        }
+    for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
         !parent_loop.turn_inflight(),
-        "对照组父回合必须先收口,再进入封箱组断言"
+        "未封箱子会话 Completed 也不得自动推送唤醒父会话(单通道 send_message)"
     );
 
     service
@@ -1812,5 +1796,217 @@ fn format_probe_value_prefixes_bare_versions() {
     assert_eq!(
         format_probe_value("rustc", "rustc 1.85.0 (4d91de4e4 2025-02-17)"),
         "rustc 1.85.0 (4d91de4e4 2025-02-17)"
+    );
+}
+
+#[tokio::test]
+async fn failed_teammate_interjects_busy_lead_with_result_free_trace_and_no_midturn_answer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env_guard = crate::test_env::ENV_LOCK.lock().await;
+    let service = crate::test_env::isolated_service(&_env_guard);
+    if ROUTE_PROVIDER_SEEDED.get().is_none() {
+        seed_route_provider(&service).await;
+        let _ = ROUTE_PROVIDER_SEEDED.set(());
+    }
+    let stop_url = sse_stop_server(0);
+    let owners = service.owners.clone();
+    let nonce = ulid::Ulid::generate();
+    let parent = format!("ses-fail-trace-parent-{nonce}");
+    let child = format!("ses-fail-trace-child-{nonce}");
+    let turn_id = format!("turn-fail-trace-{nonce}");
+    let answer_block_id = format!("blk-midturn-ans-{nonce}");
+    let call_id = format!("call-trace-{nonce}");
+    let active_turn_raw = format!("turn-lead-busy-{nonce}");
+    let active_input_raw = format!("input-lead-busy-{nonce}");
+    owners
+        .ensure_session(&parent, None, true)
+        .expect("parent row");
+    owners
+        .ensure_session(&child, Some(&parent), true)
+        .expect("child row");
+
+    let parent_loop = assemble_loop_for_test(&owners, dir.path(), &parent, &stop_url);
+    let _child_loop = assemble_loop_for_test(&owners, dir.path(), &child, &stop_url);
+
+    owners
+        .db()
+        .write_blocking({
+            let child = child.clone();
+            let turn_id = turn_id.clone();
+            let answer_block_id = answer_block_id.clone();
+            let call_id = call_id.clone();
+            move |conn| {
+                qaqh_session::db::turns::start_turn(conn, &turn_id, &child, None)?;
+                let answer_view = qaqh_protocol::BlockView {
+                    block_id: qaqh_protocol::BlockId::new(answer_block_id.clone()).unwrap(),
+                    turn_id: Some(qaqh_protocol::TurnId::new(turn_id.clone()).unwrap()),
+                    ord: 1,
+                    kind: qaqh_protocol::BlockKind::Answer,
+                    content: qaqh_protocol::ContentRef::Inline {
+                        text: "MIDTURN-ASSISTANT-NOISE".to_string(),
+                    },
+                    tool_call_id: None,
+                    created_at_ms: 0,
+                    actor: Some(qaqh_protocol::BlockActor::Agent),
+                    purpose: None,
+                    model: None,
+                    usage: None,
+                    generated_ms: None,
+                    images: Vec::new(),
+                    attachments: Vec::new(),
+                    inter_agent: None,
+                    subagent_terminal: None,
+                };
+                qaqh_session::db::timeline::append_block(
+                    conn,
+                    &qaqh_session::db::timeline::NewBlock {
+                        block_id: answer_block_id,
+                        session_id: child.clone(),
+                        turn_id: Some(turn_id.clone()),
+                        kind: "answer".to_string(),
+                        text: Some("MIDTURN-ASSISTANT-NOISE".to_string()),
+                        call_id: None,
+                        payload_json: serde_json::to_string(&answer_view).unwrap(),
+                    },
+                )?;
+                qaqh_session::db::tool_calls::upsert_tool_call(
+                    conn,
+                    &qaqh_session::db::tool_calls::ToolCallUpsert {
+                        call_id: call_id.clone(),
+                        session_id: child.clone(),
+                        turn_id: turn_id.clone(),
+                        tool_name: "exec_command".to_string(),
+                        args_json: Some(r#"{"cmd":"cargo test"}"#.to_string()),
+                        status: "succeeded",
+                    },
+                )?;
+                qaqh_session::db::tool_calls::finish_tool_call(
+                    conn,
+                    &qaqh_session::db::tool_calls::ToolCallFinish {
+                        call_id,
+                        session_id: child.clone(),
+                        turn_id,
+                        tool_name: "exec_command".to_string(),
+                        args_json: Some(r#"{"cmd":"cargo test"}"#.to_string()),
+                        status: "succeeded",
+                        exec_session_id: None,
+                        interaction_id: None,
+                        output_text: Some("SECRET-TOOL-RESULT".to_string()),
+                        output_content_id: None,
+                        output_truncated: false,
+                        diff_text: None,
+                        code_delta: None,
+                        metrics: None,
+                        effects: Vec::new(),
+                        view: None,
+                        failure: None,
+                    },
+                )?;
+                Ok::<_, qaqh_session::db::DbError>(())
+            }
+        })
+        .expect("seed child failed turn");
+
+    // Hold lead in an active turn without running provider to observe steer injection directly.
+    let active_turn_id = qaqh_protocol::TurnId::new(active_turn_raw).unwrap();
+    let active_input_id = qaqh_protocol::InputId::new(active_input_raw.clone()).unwrap();
+    {
+        let mut sm = parent_loop.engine.sm.lock().expect("sm lock");
+        sm.active_turn = Some(crate::turn_engine::state::ActiveTurnState::start(
+            crate::turn_engine::state::QueuedTurnInput {
+                text: "working".to_string(),
+                message_id: Some(active_input_raw.clone()),
+                as_system: false,
+                purpose: qaqh_protocol::InputPurpose::TriggerTurn,
+                widget_context: None,
+                images: Vec::new(),
+                attachments: Vec::new(),
+                inter_agent: None,
+                subagent_terminal: None,
+                turn_config: parent_loop.turn_config(),
+            },
+            active_turn_id.clone(),
+            active_input_id,
+        ));
+    }
+    *parent_loop.runtime.lock().expect("runtime lock") =
+        Some(crate::turn_runtime::TurnRuntime::new(None));
+    parent_loop
+        .owner
+        .start_turn(active_turn_id.as_str(), Some(active_input_raw))
+        .await
+        .expect("persist lead active turn");
+
+    let mut registry = AgentRegistry::new(owners);
+    registry
+        .teams
+        .register(team_member(&parent, "m-lead", "lead", &parent, None));
+    registry.teams.register(team_member(
+        &parent,
+        child.as_str(),
+        "coder",
+        child.as_str(),
+        Some("m-lead"),
+    ));
+    registry.instances.insert(
+        parent.clone(),
+        AgentInstance {
+            session_id: parent.clone(),
+            loop_: std::sync::Arc::clone(&parent_loop),
+        },
+    );
+
+    let trigger = crate::session_input::InterAgentEnvelope {
+        message_id: "trig-fail-1".to_string(),
+        root_session_id: parent.clone(),
+        author: parent.clone(),
+        recipient: child.clone(),
+        other_recipients: Vec::new(),
+        task_id: None,
+        reply_to: None,
+        causation_id: None,
+        delivery: crate::session_input::InterAgentDelivery::Trigger,
+        created_at_ms: 1,
+    };
+    registry.route_turn_terminal(crate::session_loop::TurnTerminalNotice {
+        session_id: child.clone(),
+        turn_id: turn_id.to_string(),
+        terminal: qaqh_protocol::TurnTerminal::Failed {
+            code: "provider_incomplete".to_string(),
+            message: "stream dropped".to_string(),
+        },
+        error: Some("stream dropped".to_string()),
+        trigger: Some(trigger),
+    });
+
+    assert_eq!(
+        parent_loop.engine.queued_inputs(),
+        0,
+        "busy lead must receive failure via Interject steer, not queued behind active turn"
+    );
+    let steers = parent_loop
+        .runtime
+        .lock()
+        .expect("runtime lock")
+        .as_ref()
+        .expect("runtime present")
+        .steers
+        .clone();
+    assert_eq!(steers.len(), 1, "expected one interjected failure notice");
+    let body = &steers[0];
+    assert!(body.contains("state=\"error\""), "missing error state: {body}");
+    assert!(body.contains(&format!("session_id: {child}")), "missing session_id: {body}");
+    assert!(body.contains(&format!("turn_id: {turn_id}")), "missing turn_id: {body}");
+    assert!(body.contains("provider_incomplete"), "missing error code: {body}");
+    assert!(body.contains("stream dropped"), "missing error message: {body}");
+    assert!(body.contains("exec_command [succeeded]"), "missing tool trace: {body}");
+    assert!(body.contains("cargo test"), "missing tool args: {body}");
+    assert!(
+        !body.contains("MIDTURN-ASSISTANT-NOISE"),
+        "mid-turn assistant text must not leak into failure notice: {body}"
+    );
+    assert!(
+        !body.contains("SECRET-TOOL-RESULT"),
+        "tool result payload must not leak into failure notice: {body}"
     );
 }

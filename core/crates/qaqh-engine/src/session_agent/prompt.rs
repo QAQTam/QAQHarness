@@ -296,7 +296,8 @@ fn desktop_system_prompt(
              (compare-and-set: a stale claim fails, re-read and retry), perform the work, \
              then task_close complete. Task readiness never starts an owner. Task changes \
              never notify anyone: when a teammate must act on a task, send them a message; \
-             completion answers arrive automatically when their turn ends. The root agent \
+             completed turns are silent unless the teammate calls send_message (failures \
+             notify automatically with error details and a result-free tool trace). The root agent \
              must wait_teammate for required teammates (by session id) before giving the \
              final answer. For broad multi-file codebase surveys, delegate read-only \
              exploration to a teammate and return a concise summary so raw file dumps \

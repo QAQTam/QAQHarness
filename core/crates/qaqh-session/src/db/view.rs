@@ -461,3 +461,38 @@ pub fn turn_inter_agent_view(
     let block = parse_typed::<BlockView>("block", "inter-agent input payload", &payload)?;
     Ok(block.inter_agent)
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnToolCallTraceEntry {
+    pub tool_name: String,
+    pub status: String,
+    pub args_json: Option<String>,
+}
+
+/// Ordered tool-call trace for one turn without output/result payloads.
+pub fn turn_tool_call_trace(
+    conn: &Connection,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Vec<TurnToolCallTraceEntry>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT tool_name, status, args_json
+         FROM tool_calls
+         WHERE session_id = ?1 AND turn_id = ?2
+         ORDER BY started_at_ms, rowid",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![session_id, turn_id], |row| {
+            Ok(TurnToolCallTraceEntry {
+                tool_name: row.get(0)?,
+                status: row.get(1)?,
+                args_json: row.get(2)?,
+            })
+        })
+        .map_err(rusqlite_error)?;
+    let mut entries = Vec::new();
+    for row in rows {
+        entries.push(row.map_err(rusqlite_error)?);
+    }
+    Ok(entries)
+}

@@ -145,26 +145,15 @@ impl AgentRegistry {
         };
         let parent = target.head_session_id.clone();
 
-        if matches!(notice.terminal, TurnTerminal::Completed) {
-            let sealed = self
-                .owners
-                .db()
-                .read_blocking(|conn| {
-                    qaqh_session::db::handoff::session_handed_off(conn, &notice.session_id)
-                })
-                .unwrap_or(false);
-            if sealed {
+        let (error_code, error_message) = match notice.terminal {
+            TurnTerminal::Completed => {
                 log::info!(
-                    "[team] child {} turn {} sealed by handoff; successor owns continuation, no premature Completed push",
+                    "[team] child {} turn {} completed silently; explicit send_message owns completion delivery",
                     notice.session_id,
                     notice.turn_id
                 );
                 return;
             }
-        }
-        let (kind, state_tag, exit) = match notice.terminal {
-            TurnTerminal::Completed => (SubagentTerminalKind::Completed, "completed", 0),
-
             TurnTerminal::Cancelled { .. } | TurnTerminal::Interrupted { .. } => {
                 log::info!(
                     "[team] child {} turn {} cancelled; answer recoverable from child DB, no parent retrigger",
@@ -173,30 +162,34 @@ impl AgentRegistry {
                 );
                 return;
             }
-            TurnTerminal::Failed { .. } => (SubagentTerminalKind::Failed, "error", 1),
+            TurnTerminal::Failed { code, message } => (code, message),
         };
-        let answer = self
+        let trace_section = self
             .owners
             .db()
             .read_blocking({
                 let session_id = notice.session_id.clone();
                 let turn_id = notice.turn_id.clone();
-                move |conn| qaqh_session::db::view::turn_answer_text(conn, &session_id, &turn_id)
+                move |conn| qaqh_session::db::view::turn_tool_call_trace(conn, &session_id, &turn_id)
             })
-            .unwrap_or_default();
+            .map(|entries| format_tool_call_trace(&entries))
+            .unwrap_or_else(|error| {
+                log::error!(
+                    "[team] tool call trace query failed for {} turn {}: {error}",
+                    notice.session_id,
+                    notice.turn_id
+                );
+                format!("tool_calls: (trace unavailable: {error})")
+            });
         let name = child.name.clone();
-        let header = if matches!(kind, SubagentTerminalKind::Failed) {
-            format!("teammate '{name}' failed (exit={exit})")
-        } else {
-            format!("teammate '{name}' completed")
-        };
-        let body = if answer.trim().is_empty() {
+        let error_text = if error_message.trim().is_empty() {
             notice.error.clone().unwrap_or_default()
         } else {
-            answer
+            error_message
         };
         let text = format!(
-            "<qaqh_teammate_result name=\"{name}\" state=\"{state_tag}\" exit=\"{exit}\">\n{header}\n{body}\n</qaqh_teammate_result>"
+            "<qaqh_teammate_result name=\"{name}\" state=\"error\" exit=\"1\">\nteammate '{name}' failed (exit=1)\nsession_id: {}\nturn_id: {}\nerror_code: {error_code}\nerror: {error_text}\n{trace_section}\n</qaqh_teammate_result>",
+            notice.session_id, notice.turn_id
         );
         let message_id = format!("teammate-result:{}:{}", notice.session_id, notice.turn_id);
         let envelope = InterAgentEnvelope {
@@ -208,34 +201,69 @@ impl AgentRegistry {
             task_id: None,
             reply_to: Some(trigger.message_id.clone()),
             causation_id: None,
-            delivery: InterAgentDelivery::Queue,
+            delivery: InterAgentDelivery::Interject,
             created_at_ms: unix_ms(),
         };
         let input = SessionTurnInput {
             text,
             message_id: Some(message_id),
-            input_purpose: qaqh_protocol::InputPurpose::TriggerTurn,
+            input_purpose: qaqh_protocol::InputPurpose::Interject,
             inter_agent: Some(envelope),
             subagent_terminal: Some(SubagentTerminalView {
                 child_session_id: qaqh_protocol::SessionId::new(notice.session_id.clone())
                     .expect("child session ids are registry-generated"),
                 parent_call_id: qaqh_protocol::ToolCallId::new(trigger.message_id)
                     .expect("trigger message ids are kernel-generated"),
-                terminal: kind,
+                terminal: SubagentTerminalKind::Failed,
             }),
             ..Default::default()
         };
         if let Err(error) = self.dispatch(&parent, &InternalSessionCommand::SendInput(input)) {
             log::warn!(
-                "[team] terminal return to head {parent} failed: {error}; answer recoverable from child {} turn {}",
+                "[team] terminal return to head {parent} failed: {error}; trace recoverable from child {} turn {}",
                 notice.session_id,
                 notice.turn_id
             );
         } else {
             log::info!(
-                "[team] terminal return delivered to head {parent} (child={}, state={state_tag})",
+                "[team] failure interject delivered to head {parent} (child={}, code={error_code})",
                 notice.session_id
             );
         }
     }
+}
+
+const MAX_TRACE_ENTRIES: usize = 32;
+const MAX_TRACE_ARGS_BYTES: usize = 200;
+
+fn format_tool_call_trace(entries: &[qaqh_session::db::view::TurnToolCallTraceEntry]) -> String {
+    if entries.is_empty() {
+        return "tool_calls: (none)".to_string();
+    }
+    let omitted = entries.len().saturating_sub(MAX_TRACE_ENTRIES);
+    let shown = &entries[omitted..];
+    let mut out = String::from("tool_calls:");
+    if omitted > 0 {
+        out.push_str(&format!("\n- ... ({omitted} earlier call(s) omitted)"));
+    }
+    for entry in shown {
+        out.push_str(&format!("\n- {} [{}]", entry.tool_name, entry.status));
+        if let Some(args) = entry.args_json.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let single_line = args.replace(['\r', '\n'], " ");
+            out.push(' ');
+            out.push_str(&truncate_utf8_bytes(&single_line, MAX_TRACE_ARGS_BYTES));
+        }
+    }
+    out
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...(truncated)", &text[..end])
 }
