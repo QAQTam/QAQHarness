@@ -1,0 +1,557 @@
+//! L2 跨平台无头 UI 交互与布局回归套件（ADR-0096 Phase 2）。
+//!
+//! 基于 `#[gpui_kit::test]` + `TestAppContext` + `TestWindowExt`/`TestQueryExt`，
+//! 在真实 `Root` 视图树中执行帧渲染、语义查询、点击、文本输入与按键派发。
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use gpui_kit::base::Root;
+use gpui_kit::component::text::TextView;
+use gpui_kit::test::{TestQueryExt as _, TestSupportExt as _, TestWindowExt as _};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Render, Role, SharedString, TestAppContext, Window,
+    WindowHandle, div, prelude::*, px, size,
+};
+use qaqh_gpui_kit::theme::ActiveTheme as _;
+use qaqh_gpui_wire::delivery::DeliveryState;
+use qaqh_protocol::a2ui::{
+    A2uiAction, A2uiButtonVariant, A2uiComponent, A2uiComponentKind, A2uiSurfaceOp, A2uiTabItem,
+    A2uiTextVariant, BoundBool, BoundString, DEFAULT_CATALOG_ID, SurfaceRegistry,
+};
+use qaqh_protocol::{
+    BlockActor, BlockId, BlockKind, BlockView, ContentRef, DeliveryClass, FrameMeta,
+    InputPurpose, SessionEvent, SessionEventFrame, SessionId,
+};
+
+use crate::a2ui::{A2uiEvent, A2uiEventHandler, SurfaceEntityCache, render_surface};
+use crate::blob_cache::SharedBlobCache;
+use crate::composer;
+use crate::persist::Draft;
+use crate::store::{SessionStore, StreamState};
+use crate::terminal_view::TerminalView;
+use crate::timeline::{TimelineItem, build_timeline_items};
+use crate::timeline_overlay::TimelineOverlay;
+
+fn init_test_app(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        qaqh_gpui_kit::settings::init(cx);
+        gpui_kit::init(cx);
+        qaqh_gpui_kit::theme::init(cx);
+    });
+}
+
+fn open_root<V: Render>(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> (WindowHandle<Root>, Entity<V>) {
+    let mut content = None;
+    let window = cx.open_window(size(px(1024.), px(768.)), |window, cx| {
+        let view = build(window, cx);
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    (window, content.expect("root builder executed"))
+}
+
+struct ComposerHarness {
+    store: Entity<SessionStore>,
+}
+
+impl Render for ComposerHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.colors();
+        let rendered = self
+            .store
+            .update(cx, |store, cx| composer::render(store, cx, &t));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(rendered)
+    }
+}
+
+#[gpui_kit::test]
+fn composer_click_send_button_clears_input_and_emits_optimistic_bubble(cx: &mut TestAppContext) {
+    crate::persist_writer::isolated_test_run(|| {
+        init_test_app(cx);
+        cx.update(|cx| {
+            qaqh_gpui_kit::settings::update(cx, |s| {
+                s.appearance.motion_level = qaqh_gpui_kit::settings::MotionLevel::Off;
+            });
+        });
+        crate::persist::load().expect("seed isolated workbench");
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let seed = SessionId::new("ses_ui_composer").expect("sid");
+
+        let (window, harness) = open_root(cx, |window, cx| {
+            let store = cx.new(|cx| {
+                let mut store = SessionStore::new(
+                    seed,
+                    tx,
+                    Draft::default(),
+                    SharedBlobCache::default(),
+                    window,
+                    cx,
+                );
+                store.stream = StreamState::Open;
+                store.snapshot_pending = false;
+                store
+            });
+            cx.new(|_| ComposerHarness { store })
+        });
+
+        let store = cx.update(|cx| harness.read(cx).store.clone());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let send = window.find_by_label("发送消息");
+            assert!(send.visible());
+            assert_eq!(send.role(), Some(Role::Button));
+            assert!(send.bounds().size.width > px(0.));
+
+            store.update(cx, |store, cx| {
+                store.composer.update(cx, |field, cx| {
+                    field.focus(window, cx);
+                });
+            });
+            window.render_frame(cx);
+            window.input("中文测试消息", cx);
+            assert_eq!(store.read(cx).composer.read(cx).value(), "中文测试消息");
+
+            window.click("composer-send", cx);
+            assert_eq!(store.read(cx).composer.read(cx).value(), "");
+            assert_eq!(
+                store.read(cx).outbox.as_ref().map(|o| o.state),
+                Some(DeliveryState::Sending)
+            );
+            let proj = build_timeline_items(store.read(cx));
+            assert!(matches!(
+                proj.items.last(),
+                Some(TimelineItem::Optimistic(text)) if text == "中文测试消息"
+            ));
+        })
+        .expect("update composer window");
+    });
+}
+
+#[gpui_kit::test]
+fn session_optimistic_bubble_resolves_after_authoritative_frame_and_render(
+    cx: &mut TestAppContext,
+) {
+    crate::persist_writer::isolated_test_run(|| {
+        init_test_app(cx);
+        cx.update(|cx| {
+            qaqh_gpui_kit::settings::update(cx, |s| {
+                s.appearance.motion_level = qaqh_gpui_kit::settings::MotionLevel::Off;
+            });
+        });
+        crate::persist::load().expect("seed isolated workbench");
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let seed = SessionId::new("ses_ui_optimistic_render").expect("sid");
+
+        let (window, harness) = open_root(cx, |window, cx| {
+            let store = cx.new(|cx| {
+                let mut store = SessionStore::new(
+                    seed,
+                    tx,
+                    Draft::default(),
+                    SharedBlobCache::default(),
+                    window,
+                    cx,
+                );
+                store.stream = StreamState::Open;
+                store.snapshot_pending = false;
+                store
+            });
+            cx.new(|_| ComposerHarness { store })
+        });
+
+        let store = cx.update(|cx| harness.read(cx).store.clone());
+        cx.update_window(window.into(), |_, window, cx| {
+            store.update(cx, |store, cx| {
+                store
+                    .composer
+                    .update(cx, |c, cx| c.set_value("确认回执", window, cx));
+                assert_eq!(store.composer_send(window, cx), None);
+                if let Some(outbox) = &mut store.outbox {
+                    outbox.state = DeliveryState::Accepted;
+                }
+            });
+            window.render_frame(cx);
+
+            store.update(cx, |store, cx| {
+                let frame = SessionEventFrame {
+                    meta: FrameMeta {
+                        seq: 1,
+                        server_ts_ms: 1,
+                        delivery: DeliveryClass::Reliable,
+                    },
+                    event: SessionEvent::TimelineAppended {
+                        session_id: store.session_id.clone(),
+                        block: Box::new(BlockView {
+                            block_id: BlockId::new("blk-ui-auth").expect("bid"),
+                            ord: 1,
+                            turn_id: None,
+                            kind: BlockKind::User,
+                            content: ContentRef::Inline {
+                                text: "确认回执".into(),
+                            },
+                            tool_call_id: None,
+                            created_at_ms: 1,
+                            actor: Some(BlockActor::User),
+                            purpose: Some(InputPurpose::TriggerTurn),
+                            model: None,
+                            usage: None,
+                            generated_ms: None,
+                            images: Vec::new(),
+                            attachments: Vec::new(),
+                            inter_agent: None,
+                            subagent_terminal: None,
+                        }),
+                    },
+                };
+                assert!(crate::reducer::apply_frame(store, frame, cx));
+            });
+            window.render_frame(cx);
+
+            let proj = build_timeline_items(store.read(cx));
+            assert!(
+                !proj
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, TimelineItem::Optimistic(_)))
+            );
+            assert_eq!(
+                store.read(cx).outbox.as_ref().map(|o| o.state),
+                Some(DeliveryState::Succeeded)
+            );
+        })
+        .expect("update optimistic window");
+    });
+}
+
+struct OverlayHarness {
+    store: Entity<SessionStore>,
+    overlay: Entity<TimelineOverlay>,
+}
+
+impl Render for OverlayHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list_state = self.store.read(cx).timeline_list.clone();
+        div()
+            .relative()
+            .size_full()
+            .child(
+                gpui_kit::list(list_state, |ix, _, _| {
+                    div()
+                        .h(px(60.))
+                        .w_full()
+                        .child(SharedString::from(format!("row-{ix}")))
+                        .into_any_element()
+                })
+                .size_full(),
+            )
+            .child(self.overlay.clone())
+    }
+}
+
+#[gpui_kit::test]
+fn timeline_overlay_jump_bottom_button_exposes_a11y_and_resumes_tail(cx: &mut TestAppContext) {
+    crate::persist_writer::isolated_test_run(|| {
+        init_test_app(cx);
+        cx.update(|cx| {
+            qaqh_gpui_kit::settings::update(cx, |s| {
+                s.appearance.motion_level = qaqh_gpui_kit::settings::MotionLevel::Off;
+            });
+        });
+        crate::persist::load().expect("seed isolated workbench");
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let seed = SessionId::new("ses_ui_overlay").expect("sid");
+
+        let (window, harness) = open_root(cx, |window, cx| {
+            let store = cx.new(|cx| {
+                let store = SessionStore::new(
+                    seed,
+                    tx,
+                    Draft::default(),
+                    SharedBlobCache::default(),
+                    window,
+                    cx,
+                );
+                store.timeline_list.reset(80);
+                store.timeline_list.scroll_to_end();
+                store
+            });
+            let overlay = cx.new(|cx| TimelineOverlay::new(store.downgrade(), cx));
+            cx.new(|_| OverlayHarness { store, overlay })
+        });
+        let (store_ent, overlay_ent) = cx.update(|cx| {
+            let h = harness.read(cx);
+            (h.store.clone(), h.overlay.clone())
+        });
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("scroll-to-latest-msg").is_none(),
+                "跟随底部时不得显示回底浮标"
+            );
+
+            store_ent.update(cx, |store, _| {
+                store.timeline_list.scroll_to_reveal_item(0);
+            });
+            overlay_ent.update(cx, |overlay, cx| {
+                overlay.pause_for_navigation(cx);
+            });
+            window.render_frame(cx);
+            let jump = window.find_by_label("回到最新消息");
+            assert_eq!(jump.role(), Some(Role::Button));
+            assert!(jump.visible());
+            assert!(jump.bounds().size.width > px(0.));
+            assert!(!overlay_ent.read(cx).is_following_tail(true));
+
+            window.click("scroll-to-latest-msg", cx);
+            window.render_frame(cx);
+            assert!(overlay_ent.read(cx).is_following_tail(true));
+        })
+        .expect("update overlay window");
+    });
+}
+
+struct A2uiHarness {
+    registry: SurfaceRegistry,
+    cache: SurfaceEntityCache,
+    events: Rc<RefCell<Vec<A2uiEvent>>>,
+}
+
+impl Render for A2uiHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(doc) = self.registry.get("ui-surf") else {
+            return div().into_any_element();
+        };
+        let events = self.events.clone();
+        let handler: A2uiEventHandler = Rc::new(move |ev, _| {
+            events.borrow_mut().push(ev);
+        });
+        div()
+            .size_full()
+            .p_4()
+            .child(render_surface(doc, &self.cache, &handler, cx))
+            .into_any_element()
+    }
+}
+
+#[gpui_kit::test]
+fn a2ui_surface_button_click_emits_event_and_delete_surface_gcs_cache(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let mut registry = SurfaceRegistry::default();
+    registry
+        .apply_op(A2uiSurfaceOp::CreateSurface {
+            surface_id: "ui-surf".into(),
+            catalog_id: DEFAULT_CATALOG_ID.into(),
+            root_id: "root".into(),
+            components: vec![
+                A2uiComponent {
+                    id: "root".into(),
+                    kind: A2uiComponentKind::Column {
+                        children: vec!["tabs".into(), "btn".into()],
+                        gap: Some(8),
+                        align: None,
+                    },
+                },
+                A2uiComponent {
+                    id: "tabs".into(),
+                    kind: A2uiComponentKind::Tabs {
+                        tabs: vec![
+                            A2uiTabItem {
+                                id: "t1".into(),
+                                label: BoundString::literal("概览"),
+                                child: "txt".into(),
+                            },
+                            A2uiTabItem {
+                                id: "t2".into(),
+                                label: BoundString::literal("详情"),
+                                child: "txt".into(),
+                            },
+                        ],
+                        selected_index: None,
+                    },
+                },
+                A2uiComponent {
+                    id: "txt".into(),
+                    kind: A2uiComponentKind::Text {
+                        text: BoundString::literal("原生 A2UI"),
+                        variant: A2uiTextVariant::Plain,
+                    },
+                },
+                A2uiComponent {
+                    id: "btn".into(),
+                    kind: A2uiComponentKind::Button {
+                        label: BoundString::literal("执行检查"),
+                        variant: A2uiButtonVariant::Primary,
+                        disabled: BoundBool::literal(false),
+                        action: Some(A2uiAction {
+                            name: "run_check".into(),
+                            context: Vec::new(),
+                        }),
+                    },
+                },
+            ],
+            data_model: qaqh_protocol::a2ui::A2uiValue::Object(BTreeMap::new()),
+            functions: Vec::new(),
+        })
+        .expect("create surface");
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let events_for_sync = events.clone();
+    let handler: A2uiEventHandler = Rc::new(move |ev, _| {
+        events_for_sync.borrow_mut().push(ev);
+    });
+    let (window, harness) = open_root(cx, |window, cx| {
+        let mut cache = SurfaceEntityCache::default();
+        let doc = registry.get("ui-surf").expect("surface exists");
+        cache.sync_surface(doc, &handler, window, cx);
+        cx.new(|_| A2uiHarness {
+            registry,
+            cache,
+            events: events.clone(),
+        })
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let btn = window.find("a2ui-btn-ui-surf-btn");
+        assert!(btn.visible());
+        assert!(btn.bounds().size.width > px(0.));
+
+        window.click("a2ui-btn-ui-surf-btn", cx);
+        let fired = events.borrow();
+        assert_eq!(fired.len(), 1);
+        assert!(matches!(
+            &fired[0],
+            A2uiEvent::ButtonClicked {
+                surface_id,
+                component_id,
+                action: Some(act),
+            } if surface_id == "ui-surf" && component_id == "btn" && act.name == "run_check"
+        ));
+        drop(fired);
+
+        harness.update(cx, |h, _| {
+            h.registry
+                .apply_op(A2uiSurfaceOp::DeleteSurface {
+                    surface_id: "ui-surf".into(),
+                })
+                .expect("delete surface");
+            let active: HashSet<&str> = HashSet::new();
+            h.cache.retain_surfaces(&active);
+            assert!(h.registry.get("ui-surf").is_none());
+            assert!(!h.cache.has_surface("ui-surf"));
+            assert_eq!(h.cache.cached_input_count(), 0);
+            assert_eq!(h.cache.cached_tab_count(), 0);
+        });
+        window.render_frame(cx);
+    })
+    .expect("update a2ui window");
+}
+
+struct MarkdownHarness {
+    source: SharedString,
+}
+
+impl Render for MarkdownHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("md-container")
+            .test_support()
+            .size_full()
+            .p_4()
+            .child(TextView::markdown("md-ui-test", self.source.clone()).scrollable(true))
+    }
+}
+
+#[gpui_kit::test]
+fn markdown_deep_nesting_table_and_inline_code_render_without_panic(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    // gpui-kit 1.2.0 (#5237): 超过 32 层嵌套 Markdown 不得导致栈溢出崩溃。
+    let deep = "> ".repeat(64) + "deeply nested";
+    let md = format!(
+        "# 标题\n\n行内代码 `fn main()` 与说明。\n\n| 服务 | 状态 |\n|---|---|\n| core | OK |\n\n```rust\nlet x = 1;\n```\n\n{deep}"
+    );
+    let (window, _harness) = open_root(cx, |_window, cx| {
+        cx.new(|_| MarkdownHarness {
+            source: SharedString::from(md),
+        })
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let box_snap = window.find("md-container");
+        assert!(box_snap.visible());
+        assert!(box_snap.bounds().size.height > px(0.));
+    })
+    .expect("update markdown window");
+}
+
+struct TerminalHarness {
+    view: Entity<TerminalView>,
+}
+
+impl Render for TerminalHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("terminal-host")
+            .test_support()
+            .size_full()
+            .child(self.view.clone())
+    }
+}
+
+#[gpui_kit::test]
+fn terminal_view_renders_measures_focuses_and_encodes_keystrokes(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let captured_in = captured.clone();
+
+    let (window, harness) = open_root(cx, |_window, cx| {
+        let focus = cx.focus_handle();
+        let view = cx.new(|_| {
+            TerminalView::new_interactive(
+                "term-ui-test",
+                80,
+                24,
+                focus,
+                move |bytes, _| {
+                    captured_in.lock().expect("lock").extend_from_slice(&bytes);
+                },
+                |_, _, _| {},
+            )
+        });
+        cx.new(|_| TerminalHarness { view })
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let host = window.find("terminal-host");
+        assert!(host.visible());
+        assert!(host.bounds().size.width > px(0.));
+        assert!(host.bounds().size.height > px(0.));
+
+        let focus = harness.read(cx).view.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+        window.input("ls", cx);
+        window.press("enter", cx);
+
+        let bytes = captured.lock().expect("lock").clone();
+        assert!(
+            bytes.starts_with(b"ls") && (bytes.ends_with(b"\r") || bytes.ends_with(b"\n")),
+            "unexpected PTY input bytes: {bytes:?}"
+        );
+    })
+    .expect("update terminal window");
+}

@@ -1,6 +1,6 @@
 # ADR-0096 GPUI 桌面端四层自动化测试套件（L0–L3）
 
-状态: 已采纳（Phase 1 已实施；Phase 2–4 未实施） · 2026-12-29 · 所有者 / Gemini Antigravity
+状态: 已采纳（Phase 1–2 已实施；Phase 3–4 未实施） · 2026-12-29 · 所有者 / Gemini Antigravity
 
 ## 背景
 
@@ -53,9 +53,10 @@ Electron → GPUI 切换已稳定进入 `gpui-kit = 1.2.0` / `gpui-fast = 0.1.25
 - [x] `qaqh-gpui-shell` 增加 `[dev-dependencies] gpui-kit = { workspace = true, features = ["test-support"] }`，`store_cache.rs` 与 `daemon_sync.rs` 迁至 `#[gpui_kit::test]`（36/36 绿）。
 - [x] `justfile`（`test-desktop` / `nextest-desktop`）、`scripts/hard-standard-gpui-bridge.sh` 与 `.github/workflows/ci.yml` 纳入 `qaqh-gpui-kit`、`qaqh-gpui-shell` 与 Windows 桌面检查/单测。
 
-### Phase 2（待开工）
-- [ ] 为核心交互控件补齐 `test_support()` / `accessibility_id` / `aria_label` / `Role`。
-- [ ] 新增 6 条核心用户路径的 `#[gpui_kit::test]` 交互回归用例。
+### Phase 2（已实施）
+- [x] 为核心交互控件补齐 `test_support()` / `accessibility_id` / `aria_label` / `Role`（`composer.rs`、`timeline_overlay.rs`）。
+- [x] 修复 `qaqh-gpui-wire/src/diagnostics.rs` 在 Windows 缺失 `XDG_STATE_HOME`/`HOME` 时污染源码目录 `.local/state/qaqh-gpui/events.jsonl` 的问题（Windows 优先 `LOCALAPPDATA`，最终回退 `std::env::temp_dir()`）。
+- [x] 新增 6 条核心用户路径的 `#[gpui_kit::test]` 交互回归用例（`desktop/crates/qaqh-gpui-session/src/ui_tests.rs`，6/6 绿、`CARGO_BUILD_WARNINGS=deny` 零告警）。
 
 ### Phase 3（待开工）
 - [ ] `app.rs:173` 改用 `gpui_kit::open_window(...)`，增加 `driver` feature。

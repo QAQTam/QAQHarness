@@ -55,3 +55,5 @@ pub mod turn_rail;
 pub(crate) mod window_budget;
 pub mod workspace_fs;
 pub mod workspace_fs_ui;
+#[cfg(test)]
+mod ui_tests;
