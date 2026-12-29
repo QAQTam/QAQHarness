@@ -96,6 +96,7 @@ pub enum SessionNavEvent {
         ratio: Option<f32>,
     },
     OpenAccess,
+    OpenGitHubWorkbench,
     /// 交接分叉:壳层建会话并在 `Created` 回执后投递首条 `SendPrompt`(交接文档)。
     HandoffFork {
         from_session_id: SessionId,
@@ -1300,10 +1301,7 @@ impl SessionStore {
             let Ok(session_id) = SessionId::new(seal.successor_session_id.clone()) else {
                 return;
             };
-            cx.emit(SessionNavEvent::OpenSession {
-                session_id,
-                fly_from_session: Some(self.session_id.clone()),
-            });
+            cx.emit(SessionNavEvent::OpenSession { session_id, fly_from_session: Some(self.session_id.clone()) });
         }
     }
 

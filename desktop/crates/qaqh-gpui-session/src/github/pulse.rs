@@ -361,7 +361,7 @@ impl SessionStore {
             .and_then(summarize_indicator)
     }
 
-    pub(crate) fn on_github_drawer_opened(&mut self, cx: &mut Context<Self>) {
+    pub fn on_github_surface_opened(&mut self, cx: &mut Context<Self>) {
         if self.github.auth_status.is_none() {
             self.check_github_auth(false, cx);
         }
@@ -498,7 +498,7 @@ impl SessionStore {
         cx.notify();
     }
 
-    pub(crate) fn sync_github_pulse(&mut self, active: bool, cx: &mut Context<Self>) {
+    pub fn sync_github_pulse(&mut self, active: bool, cx: &mut Context<Self>) {
         if !active {
             self.github.live_tail.save_and_stop(&mut self.github.pulse.cache);
         }
@@ -530,7 +530,7 @@ impl SessionStore {
                                 .save_and_stop(&mut store.github.pulse.cache);
                             return false;
                         }
-                        if !store.github.drawer_open && store.github.live_tail.active {
+                        if !store.github.is_surface_open() && store.github.live_tail.active {
                             store
                                 .github
                                 .live_tail
@@ -609,7 +609,7 @@ impl SessionStore {
             || !self
                 .github
                 .pulse
-                .is_due(self.github.drawer_open, self.github.live_tail.alive_connected)
+                .is_due(self.github.is_surface_open(), self.github.live_tail.alive_connected)
         {
             return;
         }
@@ -681,7 +681,7 @@ impl SessionStore {
             return;
         };
         if !should_refresh_detail(
-            self.github.drawer_open,
+            self.github.is_surface_open(),
             &check,
             self.github.pulse.detail.as_ref(),
             self.github.pulse.detail_fetched_at,

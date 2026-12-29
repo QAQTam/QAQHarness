@@ -472,7 +472,8 @@ impl Render for DaemonStore {
                 cx.listener(|daemon, _, window, cx| {
                     daemon.navigate(PrimarySection::Access, window, cx);
                 }),
-            ));
+            ))
+            .child(crate::github_workbench::nav_item(self, &t, cx));
 
         let search_bar = div()
             .flex()
@@ -589,40 +590,15 @@ impl Render for DaemonStore {
         };
 
         let raw_main: AnyElement = match self.section {
-            PrimarySection::Tools => stage_surface(&t)
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(pages::tools_page(self, window, cx, &t))
-                .into_any_element(),
-            PrimarySection::Team => stage_surface(&t)
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(pages::team_page(self, window, cx, &t))
-                .into_any_element(),
-            PrimarySection::Access => stage_surface(&t)
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(pages::access_page(self, window, cx, &t))
-                .into_any_element(),
+            PrimarySection::Tools => section_stage(pages::tools_page(self, window, cx, &t), &t),
+            PrimarySection::Team => section_stage(pages::team_page(self, window, cx, &t), &t),
+            PrimarySection::Access => section_stage(pages::access_page(self, window, cx, &t), &t),
+            PrimarySection::GitHub => {
+                section_stage(crate::github_workbench::page(self, window, cx, &t), &t)
+            }
             PrimarySection::Home => {
                 if self.new_session_open || self.current.is_none() {
-                    stage_surface(&t)
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(pages::startup_page(self, window, cx, &t))
-                        .into_any_element()
+                    section_stage(pages::startup_page(self, window, cx, &t), &t)
                 } else {
                     let session = self.current.clone().expect("checked is_some above");
                     div()
@@ -1348,4 +1324,15 @@ fn render_session_rows(
         ));
     }
     list
+}
+
+fn section_stage(body: AnyElement, t: &Palette) -> AnyElement {
+    stage_surface(t)
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(body)
+        .into_any_element()
 }

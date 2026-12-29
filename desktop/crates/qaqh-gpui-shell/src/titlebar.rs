@@ -59,6 +59,8 @@ pub(crate) fn render(
         left = left.child(brand_crumb(Some("团队"), t));
     } else if daemon.section == PrimarySection::Access {
         left = left.child(brand_crumb(Some("接入"), t));
+    } else if daemon.section == PrimarySection::GitHub {
+        left = left.child(brand_crumb(Some("GitHub"), t));
     } else if daemon.new_session_open {
         left = left.child(brand_crumb(Some("新对话"), t));
     } else if let Some(session_entity) = &daemon.current {

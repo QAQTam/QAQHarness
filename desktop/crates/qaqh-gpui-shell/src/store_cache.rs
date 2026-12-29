@@ -231,6 +231,9 @@ impl DaemonStore {
                             qaqh_gpui_session::store::SessionNavEvent::OpenAccess => {
                                 daemon.navigate(PrimarySection::Access, window, cx);
                             }
+                            qaqh_gpui_session::store::SessionNavEvent::OpenGitHubWorkbench => {
+                                daemon.navigate(PrimarySection::GitHub, window, cx);
+                            }
                             qaqh_gpui_session::store::SessionNavEvent::HandoffFork {
                                 from_session_id,
                                 title,

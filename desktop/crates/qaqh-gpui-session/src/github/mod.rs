@@ -14,6 +14,7 @@ mod pulse_map;
 pub mod runner;
 pub mod tracker;
 pub mod types;
+pub mod workbench_view;
 
 pub use cache::{request_on_hover, snapshot};
 pub use card::render_github_pill;
@@ -21,6 +22,7 @@ pub use parser::parse_url;
 pub use pulse_cache::{GitHubStatusIndicator, PulseMode};
 pub use runner::GhAuthStatus;
 pub use tracker::GitHubSessionState;
+pub use workbench_view::GitHubWorkbenchView;
 pub use types::{
     ActionConclusion, ActionRunMeta, ActionRunStatus, CommitMeta, GitHubCardData, GitHubKind,
     GitHubRef, GitHubTarget, IssueStateReason, PullIssueMeta, PullIssueState, ReleaseMeta,
