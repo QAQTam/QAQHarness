@@ -266,6 +266,7 @@ fn render_issue_detail(
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> Div {
+    let host = super::markdown_body::MdHost::capture(store, cx);
     let repo = &store.github.repo;
     let mut pane = div().flex_1().min_w_0().min_h_0().flex().flex_col();
     if let Some(err) = repo.issue_detail_fault.as_deref() {
@@ -411,9 +412,7 @@ fn render_issue_detail(
                 .p_3()
                 .rounded(px(RADIUS_CONTROL))
                 .bg(t.surface_subtle)
-                .text_xs()
-                .text_color(t.text)
-                .child(SharedString::from(issue.body.clone())),
+                .child(host.render(format!("gh-md-issue-{}", issue.number), &issue.body, t)),
         );
     }
 
@@ -456,12 +455,9 @@ fn render_issue_detail(
                                     .child(SharedString::from(short_date(&c.created_at))),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.dim)
-                            .child(SharedString::from(c.body.clone())),
-                    ),
+                    .when(!c.body.trim().is_empty(), |el| {
+                        el.child(host.render(format!("gh-md-comment-{}", c.id), &c.body, t))
+                    }),
             );
         }
         scroll = scroll.child(comments);
