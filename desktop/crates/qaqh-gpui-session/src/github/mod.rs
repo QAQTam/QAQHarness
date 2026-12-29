@@ -5,6 +5,7 @@ pub mod cache;
 pub mod card;
 pub mod drawer;
 pub mod live_tail;
+mod navigate;
 pub mod page;
 pub mod parser;
 pub mod pulse;

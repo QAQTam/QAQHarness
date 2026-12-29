@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::HoverCard;
 use gpui_kit::base::text::{InlineElement, InlineRenderContext};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -149,11 +150,15 @@ pub fn render_github_pill(
     };
 
     let gh_for_hover = gh_ref.clone();
-    let url_for_click = gh_ref.url.clone();
+    let gh_for_click = gh_ref.clone();
+    let session_for_click = session.clone();
+    let session_for_card = session.clone();
+    let url_for_browser = gh_ref.url.clone();
+    let pill_key = id_offset ^ gh_ref.numeric_hint();
     let metrics = crate::inline_pill::measure(&label, context.font_size(), None, context, window);
     let baseline = metrics.baseline_with_inner_icon(px(2.), window.rem_size() * 0.75);
     let pill = div()
-        .id(("md-gh-pill", id_offset ^ gh_ref.numeric_hint()))
+        .id(("md-gh-pill", pill_key))
         .px(px(5.))
         .py(px(1.))
         .rounded(px(RADIUS_CHIP))
@@ -172,13 +177,18 @@ pub fn render_github_pill(
                 request_on_hover(gh_for_hover.clone(), session.clone(), cx);
             }
         })
-        .on_click(move |_, _, cx| cx.open_url(&url_for_click))
+        .on_click(move |_, _, cx| activate_github_ref(&session_for_click, &gh_for_click, cx))
         .child(lead_icon)
         .child(
             div()
                 .text_color(t.syn_function)
                 .child(SharedString::from(label)),
-        );
+        )
+        .child(browser_escape(
+            SharedString::from(format!("md-gh-ext-{pill_key}")),
+            url_for_browser,
+            t.faint,
+        ));
 
     let hover_card = HoverCard::new(SharedString::from(format!("gh-hover-{id_offset}-{seed}")))
         .anchor(Anchor::TopLeft)
@@ -186,7 +196,7 @@ pub fn render_github_pill(
         .close_delay(Duration::from_millis(260))
         .trigger(pill)
         .when_some(ready_data, |card, data| {
-            card.content(move |_, _, cx| render_hover_card(&data, cx))
+            card.content(move |_, _, cx| render_hover_card(&data, session_for_card.clone(), cx))
         });
 
     InlineElement::new(hover_card).with_baseline(baseline)
@@ -226,7 +236,41 @@ pub(super) fn status_icon(
     }
 }
 
-fn render_hover_card(data: &GitHubCardData, cx: &App) -> Stateful<Div> {
+fn activate_github_ref(session: &WeakEntity<SessionStore>, reference: &GitHubRef, cx: &mut App) {
+    let url = reference.url.clone();
+    let opened = session
+        .update(cx, |store, cx| {
+            super::navigate::open_github_ref(store, reference, cx)
+        })
+        .unwrap_or(false);
+    if !opened {
+        cx.open_url(&url);
+    }
+}
+
+fn browser_escape(id: SharedString, url: String, color: Hsla) -> AnyElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
+        .tooltip(|window, cx| Tooltip::new("在浏览器中打开").build(window, cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.open_url(&url);
+        })
+        .child(
+            Icon::new(IconName::ExternalLink)
+                .with_size(Size::XSmall)
+                .text_color(color),
+        )
+        .into_any_element()
+}
+
+fn render_hover_card(
+    data: &GitHubCardData,
+    session: WeakEntity<SessionStore>,
+    cx: &App,
+) -> Stateful<Div> {
     let t = *cx.colors();
     let reference = data.reference();
     let seed = reference.dom_id_seed();
@@ -247,6 +291,7 @@ fn render_hover_card(data: &GitHubCardData, cx: &App) -> Stateful<Div> {
         .gap_2()
         .child(card_header(
             reference,
+            session,
             &seed,
             badge_icon,
             badge_color,
@@ -266,13 +311,15 @@ fn render_hover_card(data: &GitHubCardData, cx: &App) -> Stateful<Div> {
 
 fn card_header(
     reference: &GitHubRef,
+    session: WeakEntity<SessionStore>,
     seed: &str,
     badge_icon: IconName,
     badge_color: Hsla,
     badge_label: &'static str,
     t: &Palette,
 ) -> Div {
-    let url = reference.url.clone();
+    let gh_for_click = reference.clone();
+    let ext_url = reference.url.clone();
     div()
         .flex()
         .items_center()
@@ -287,7 +334,7 @@ fn card_header(
                 .min_w_0()
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.85))
-                .on_click(move |_, _, cx| cx.open_url(&url))
+                .on_click(move |_, _, cx| activate_github_ref(&session, &gh_for_click, cx))
                 .child(
                     Icon::new(IconName::Github)
                         .with_size(Size::XSmall)
@@ -303,6 +350,11 @@ fn card_header(
                         .child(SharedString::from(reference.full_label())),
                 ),
         )
+        .child(browser_escape(
+            SharedString::from(format!("gh-card-ext-{seed}")),
+            ext_url,
+            t.dim,
+        ))
         .child(
             div()
                 .flex_shrink_0()

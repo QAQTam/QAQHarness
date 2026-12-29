@@ -82,6 +82,8 @@ pub struct RepoWorkbenchState {
     pub releases_fault: Option<String>,
     pub releases_fetched_at: Option<Instant>,
     pub selected_release: Option<u64>,
+    /// 深链 tag。列表空闲后对上 id 并清除。
+    pub(super) pending_release_tag: Option<String>,
     pub(super) releases_gen: u64,
 }
 
@@ -120,6 +122,7 @@ impl RepoWorkbenchState {
         self.releases_fault = None;
         self.releases_fetched_at = None;
         self.selected_release = None;
+        self.pending_release_tag = None;
         self.releases_gen = self.releases_gen.wrapping_add(1);
     }
 
@@ -228,6 +231,7 @@ impl SessionStore {
     }
 
     pub fn select_github_release(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.github.repo.pending_release_tag = None;
         self.github.repo.selected_release = Some(id);
         cx.notify();
     }

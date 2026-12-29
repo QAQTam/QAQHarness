@@ -170,6 +170,8 @@ pub struct PulseState {
     pub selected: Option<u64>,
     pub user_selected_run: bool,
     pub selected_job: Option<u64>,
+    /// 下一次 `select_github_check` 消费，用来钉住深链里的 job。
+    pub(super) pending_job_id: Option<u64>,
     pub steps_collapsed: bool,
     pub detail: Option<RunDetail>,
     pub detail_fetched_at: Option<Instant>,
@@ -192,6 +194,7 @@ impl PulseState {
         self.selected = None;
         self.user_selected_run = false;
         self.selected_job = None;
+        self.pending_job_id = None;
         self.steps_collapsed = false;
         self.detail = None;
         self.detail_fetched_at = None;
@@ -223,6 +226,7 @@ impl PulseState {
         self.selected = None;
         self.user_selected_run = false;
         self.selected_job = None;
+        self.pending_job_id = None;
         self.detail = None;
         self.detail_fetched_at = None;
         self.detail_fault = None;
@@ -420,6 +424,7 @@ impl SessionStore {
     }
 
     pub fn select_github_check(&mut self, run_id: u64, cx: &mut Context<Self>) {
+        let preferred_job = self.github.pulse.pending_job_id.take();
         let Some(check) = self
             .github
             .pulse
@@ -432,7 +437,7 @@ impl SessionStore {
         };
         self.github.pulse.selected = Some(run_id);
         self.github.pulse.user_selected_run = true;
-        self.github.pulse.selected_job = None;
+        self.github.pulse.selected_job = preferred_job;
         self.github.pulse.steps_collapsed = false;
         self.github.pulse.detail_fault = None;
         self.github.pulse.detail_loading = false;
