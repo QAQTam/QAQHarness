@@ -12,13 +12,14 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{HandleEdge, InteractiveElementExt as _, ResizeHandleState, resize_handle};
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Axis, Bounds, Context, Div, Empty, Entity, HighlightStyle, Pixels, Render, Task,
     Window, canvas, div, px,
 };
-use qaqh_gpui_kit::kit::{segmented_tab, sliding_segmented};
+use qaqh_gpui_kit::kit::{RADIUS_CHIP, segmented_tab, sliding_segmented};
 use qaqh_gpui_kit::motion::{
     TabSwitch, clamp_overview_ratio, sample_overview_drawer, tab_enter, wrap_split_drawer,
 };
@@ -347,15 +348,40 @@ fn github_pane(
     window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> (AnyElement, AnyElement) {
-    let tools = crate::drawer_frame::tools(
-        wrap,
-        "close-github-drawer",
-        "关闭 GitHub",
-        t,
-        cx,
-        crate::github::drawer::close,
-    )
-    .into_any_element();
+    let expand = div()
+        .id("expand-github-workbench")
+        .size(px(24.))
+        .rounded(px(RADIUS_CHIP))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|style| style.bg(t.hover))
+        .tooltip(|window, cx| Tooltip::new("在 GitHub 工作台展开").build(window, cx))
+        .child(
+            Icon::new(IconName::Maximize2)
+                .with_size(Size::XSmall)
+                .text_color(t.dim),
+        )
+        .on_click(cx.listener(|store, _, _, cx| {
+            crate::github::drawer::close(store, cx);
+            cx.emit(crate::store::SessionNavEvent::OpenGitHubWorkbench);
+        }));
+    let tools = div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .flex_shrink_0()
+        .child(expand)
+        .child(crate::drawer_frame::tools(
+            wrap,
+            "close-github-drawer",
+            "关闭 GitHub",
+            t,
+            cx,
+            crate::github::drawer::close,
+        ))
+        .into_any_element();
     let header = crate::drawer_frame::header(github_mark(t).into_any_element(), tools, t);
     let body = crate::github::page::render(store, card_width, wrap, t, window, cx).into_any_element();
     (header.into_any_element(), body)

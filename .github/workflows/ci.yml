@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # ADR-0080: MXC Required telemetry must stay unroutable in every build/run.
   MXC_TELEMETRY_COMPONENT_PATH: ""
@@ -316,3 +320,40 @@ jobs:
           name: gpui-driver-e2e-artifacts
           path: desktop/dist/driver-e2e
           if-no-files-found: warn
+
+  github-workspace:
+    name: GitHub 工作区 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: github
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/runner-fingerprint
+        continue-on-error: true
+        with:
+          token: ${{ secrets.FINGERPRINT_TOKEN }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+          components: rustc-codegen-cranelift-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            github
+
+      - name: Zero-warning github workspace check and tests
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_WARNINGS=deny cargo check --locked --workspace --all-targets
+          cargo test --locked --workspace

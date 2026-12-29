@@ -96,6 +96,13 @@ pub enum SessionNavEvent {
         ratio: Option<f32>,
     },
     OpenAccess,
+    OpenGitHubWorkbench,
+    /// 从 GitHub Issue/PR 等入口新建独立会话并投递首条提示词（不建立交接血缘）。
+    StartSessionWithPrompt {
+        from_session_id: SessionId,
+        title: Option<String>,
+        prompt: String,
+    },
     /// 交接分叉:壳层建会话并在 `Created` 回执后投递首条 `SendPrompt`(交接文档)。
     HandoffFork {
         from_session_id: SessionId,
@@ -1287,11 +1294,7 @@ impl SessionStore {
     pub fn fork_handoff(&mut self, summary: Option<String>, doc: String, cx: &mut Context<Self>) {
         // V3 的 `Create` 不带首消息:交接文档作为新会话的第一条 `SendPrompt`,
         // 由壳层在 `Created` 回执后投递(`SessionNavEvent::HandoffFork`)。
-        cx.emit(SessionNavEvent::HandoffFork {
-            from_session_id: self.session_id.clone(),
-            title: summary,
-            doc,
-        });
+        cx.emit(SessionNavEvent::HandoffFork { from_session_id: self.session_id.clone(), title: summary, doc });
     }
 
     /// ADR-0016 投影切换:跳后继会话(先通知壳层播飞箱，落位后再 Select)。
@@ -1300,19 +1303,13 @@ impl SessionStore {
             let Ok(session_id) = SessionId::new(seal.successor_session_id.clone()) else {
                 return;
             };
-            cx.emit(SessionNavEvent::OpenSession {
-                session_id,
-                fly_from_session: Some(self.session_id.clone()),
-            });
+            cx.emit(SessionNavEvent::OpenSession { session_id, fly_from_session: Some(self.session_id.clone()) });
         }
     }
 
     /// 跨会话导航(例如 B 侧「去源头」跳回 A 会话)。
     pub fn open_session(&mut self, session_id: SessionId, fly: bool, cx: &mut Context<Self>) {
-        cx.emit(SessionNavEvent::OpenSession {
-            session_id,
-            fly_from_session: fly.then(|| self.session_id.clone()),
-        });
+        cx.emit(SessionNavEvent::OpenSession { session_id, fly_from_session: fly.then(|| self.session_id.clone()) });
     }
 
     /// 跳转到外壳「接入」页完成账号授权。

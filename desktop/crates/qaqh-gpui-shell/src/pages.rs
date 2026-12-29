@@ -56,7 +56,7 @@ fn tools_mode_label(mode: Option<ToolMode>) -> &'static str {
     }
 }
 
-fn popover_trigger(
+pub(crate) fn popover_trigger(
     cx: &gpui_kit::App,
     id: &'static str,
     icon: IconName,
@@ -81,7 +81,7 @@ fn popover_trigger(
         .tooltip(tooltip)
 }
 
-fn popover_card(t: &Palette, width: f32) -> Div {
+pub(crate) fn popover_card(t: &Palette, width: f32) -> Div {
     div()
         .w(px(width))
         .rounded(px(RADIUS_POPOVER))
@@ -95,7 +95,7 @@ fn popover_card(t: &Palette, width: f32) -> Div {
         .gap_0p5()
 }
 
-fn popover_option_row(
+pub(crate) fn popover_option_row(
     id: SharedString,
     title: SharedString,
     subtitle: Option<SharedString>,

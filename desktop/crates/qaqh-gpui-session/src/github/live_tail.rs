@@ -103,7 +103,7 @@ impl Drop for LiveTailState {
 impl SessionStore {
     /// Synchronizes the live `backscroll` + `alive` tailer with the currently selected active job.
     pub(crate) fn sync_github_live_tail(&mut self, cx: &mut Context<Self>) {
-        if !self.github.drawer_open {
+        if !self.github.is_surface_open() {
             self.github
                 .live_tail
                 .save_and_stop(&mut self.github.pulse.cache);

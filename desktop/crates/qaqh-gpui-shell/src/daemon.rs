@@ -46,6 +46,7 @@ pub enum PrimarySection {
     Tools,
     Team,
     Access,
+    GitHub,
 }
 
 /// 全局策略页行内输入框实体集合:改完回车或点应用即写 daemon,告别整页切表单。
@@ -140,6 +141,7 @@ pub struct DaemonStore {
     pub team_page_seed: Option<SessionId>,
     pub team_page_snapshot: Option<(SessionId, TeamOverview)>,
     pub team_page_loading: bool,
+    pub github_workbench_view: Option<Entity<qaqh_gpui_session::github::GitHubWorkbenchView>>,
     /// 内联启动页(StartupView)双层 Composer 输入状态与预检工具档位。
     pub startup_input: Entity<TextareaState>,
     pub startup_tool_mode: Option<ToolMode>,
@@ -322,6 +324,7 @@ impl DaemonStore {
             team_page_seed: None,
             team_page_snapshot: None,
             team_page_loading: false,
+            github_workbench_view: None,
             startup_input,
             startup_tool_mode: None,
             new_session_open: true,
@@ -446,6 +449,7 @@ impl DaemonStore {
             self.sidebar_restore_on_side_panel_close = false;
             cx.notify();
         }
+        crate::github_workbench::sync_active(self, cx);
     }
 
     pub(crate) fn toggle_sidebar_manual(&mut self, open: Option<bool>, cx: &mut Context<Self>) {
@@ -467,41 +471,25 @@ impl DaemonStore {
         self.section = section;
         self.settings_open = false;
         self.settings_form = None;
+        self.new_session_open = section == PrimarySection::Home;
         match section {
             PrimarySection::Home => {
-                self.new_session_open = true;
                 self.refresh_providers();
-                self.startup_input
-                    .update(cx, |field, cx| field.focus(window, cx));
+                self.startup_input.update(cx, |field, cx| field.focus(window, cx));
             }
-            PrimarySection::Tools => {
-                self.new_session_open = false;
-                self.refresh_config();
-                self.refresh_skills();
-            }
+            PrimarySection::Tools => { self.refresh_config(); self.refresh_skills(); }
             PrimarySection::Team => {
-                self.new_session_open = false;
                 if self.team_page_seed.is_none() {
-                    self.team_page_seed = self
-                        .current
-                        .as_ref()
-                        .map(|c| c.read(cx).session_id.clone())
-                        .or_else(|| {
-                            self.sessions
-                                .iter()
-                                .find(|s| !s.archived)
-                                .map(|s| s.id.clone())
-                        });
+                    self.team_page_seed = self.current.as_ref().map(|c| c.read(cx).session_id.clone())
+                        .or_else(|| self.sessions.iter().find(|s| !s.archived).map(|s| s.id.clone()));
                 }
                 self.refresh_team_page();
             }
             PrimarySection::Access => {
-                self.new_session_open = false;
-                self.refresh_accounts();
-                self.refresh_account_balances();
-                self.refresh_providers();
-                self.refresh_config();
+                self.refresh_accounts(); self.refresh_account_balances();
+                self.refresh_providers(); self.refresh_config();
             }
+            PrimarySection::GitHub => crate::github_workbench::on_enter(self, cx),
         }
         self.sync_sidebar_for_side_panel(cx);
         cx.notify();

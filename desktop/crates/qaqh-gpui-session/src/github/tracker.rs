@@ -34,9 +34,17 @@ pub struct GitHubSessionState {
     pub action_notice: Option<String>,
     pub pulse: PulseState,
     pub live_tail: LiveTailState,
+    pub repo: super::repo_data::RepoWorkbenchState,
     /// 独立 GitHub 抽屉是否展开。与 Overview 互斥，不占用 `DrawerTab`。
     pub drawer_open: bool,
+    pub workbench_open: bool,
     pub(crate) pulse_poll: Option<Task<()>>,
+}
+
+impl GitHubSessionState {
+    pub fn is_surface_open(&self) -> bool {
+        self.drawer_open || self.workbench_open
+    }
 }
 
 impl SessionStore {
@@ -56,7 +64,7 @@ impl SessionStore {
                 store.github.auth_checking = false;
                 store.github.auth_status = Some(status);
                 store.ensure_pulse_fetch(cx);
-                if store.github.drawer_open {
+                if store.github.is_surface_open() {
                     store.sync_github_live_tail(cx);
                 }
                 cx.notify();

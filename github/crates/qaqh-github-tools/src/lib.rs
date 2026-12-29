@@ -2,6 +2,7 @@
 
 mod auth_tools;
 mod ci_tools;
+mod repo_tools;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,8 +42,8 @@ pub fn default_github_client() -> GitHubClient {
     )
 }
 
-/// Builds the focused native GitHub tool surface (auth + CI aggregation/live logs/control).
-/// Long-tail PR/Issue/Code Search actions remain on the remote GitHub MCP server.
+/// Builds the native GitHub tool surface (auth, CI aggregation/live logs/control,
+/// and read-only Issues/PRs/Releases inspection).
 pub fn build_github_tools(
     interaction_host: Option<Arc<dyn ToolInteractionHost>>,
     on_oauth_saved: Option<OnOAuthSaved>,
@@ -69,7 +70,10 @@ pub fn build_github_tools_with_client(
         ErasedAsyncTool::erase(auth_tools::GitHubLoginTool::new(deps.clone())),
         ErasedAsyncTool::erase(ci_tools::GitHubCiStatusTool::new(deps.clone())),
         ErasedAsyncTool::erase(ci_tools::GitHubCiLogsTool::new(deps.clone())),
-        ErasedAsyncTool::erase(ci_tools::GitHubCiControlTool::new(deps)),
+        ErasedAsyncTool::erase(ci_tools::GitHubCiControlTool::new(deps.clone())),
+        ErasedAsyncTool::erase(repo_tools::GitHubIssuesTool::new(deps.clone())),
+        ErasedAsyncTool::erase(repo_tools::GitHubPullsTool::new(deps.clone())),
+        ErasedAsyncTool::erase(repo_tools::GitHubReleasesTool::new(deps)),
     ]
 }
 
@@ -317,6 +321,9 @@ mod tests {
             "github_ci_status",
             "github_ci_logs",
             "github_ci_control",
+            "github_issues",
+            "github_pulls",
+            "github_releases",
         ] {
             assert!(registry.snapshot().get(name).is_some(), "missing tool {name}");
         }

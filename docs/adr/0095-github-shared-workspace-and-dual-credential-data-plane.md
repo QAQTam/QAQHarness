@@ -1,6 +1,6 @@
 # ADR-0095：独立 `github/` 共享库工作区、OAuth App 双凭据体系与实时 CI 数据面
 
-- **状态**：`已采纳（Phase 1 已落地并实网验证 Device Flow；Phase 2 实施中：~/.qaqh 统一凭据根 + desktop/ 替换 gh CLI 并接入实时 backscroll + core/ 接入 OAuth/MCP 联动 · 2026-12-29）`
+- **状态**：`已采纳（Phase 1/2/3 已落地：~/.qaqh 统一凭据根、desktop 全屏工作台 Actions/PRs/Issues/Releases、qaqh-github-tools 8 个原生工具、ci.yml github-workspace 矩阵均已通过 CI · 2026-12-29；真实桌面 GUI 端到端目视仍待打包验证）`
 - **适用版本**：`27.12.0`
 - **上游依据**：[AGENTS.md](../../AGENTS.md)、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)、[ADR-0065](0065-plugin-ecosystem-claude-codex-union-and-mcp-boundary.md)
 
@@ -59,3 +59,19 @@
 - `just check-github`（经 `scripts/cargo-guard.ps1`，`CARGO_BUILD_WARNINGS=deny` 零告警编译通过）
 - `just test-github`（覆盖 URL/Slug 校验、Device Flow 状态机、Windows DPAPI 加密往返与脱敏、REST API 302 不泄 Authorization、Web XHR 契约头/ETag 304/307 不泄 Cookie/`uiJobId` 解析/`alive` WS 推送与重连刷新/混合 tail 去重与降级）
 - 明确标注未验项：真实 GitHub 账号端到端联调（需用户注册 OAuth App 提供 `client_id` 并执行真实登录）与 Linux/macOS 编译。
+
+## 5. Phase 2/3 增补：全屏工作台与项目级数据面（2026-12-29 · `feat/github-workbench`）
+
+1. **双层入口、单一共享内核**：
+   - 左侧主导航新增 `PrimarySection::GitHub` 全屏工作台（`github_workbench.rs` + `GitHubWorkbenchView`），顶栏右侧 `tb-github` 保留为当前会话伴随抽屉并在抽屉顶栏提供 `Maximize2` 一键展开到工作台。
+   - `GitHubSessionState::is_surface_open()`（`drawer_open || workbench_open`）确保两层入口共享同一份 `PulseCache`、ETag `304` 缓存与实时 `backscroll` 流，零双写。
+2. **项目级数据面与原生 Agent 工具**：
+   - `qaqh-github-types::workbench` + `qaqh-github-api::workbench` 补齐 `Issues`（过滤 `/issues` 中的 PR）、`Comments`、`PRs`、`PullFile`、`PullReview` 与 `Releases` / `ReleaseAsset` 强类型模型和 REST 方法（复用 ETag `304` `get_json` 与 `send_json`，对空标题/零编号 Fail-Closed），附 mock HTTP 单测。
+   - `qaqh-github-tools::repo_tools` 新增 3 个只读自动审批工具：`github_issues`、`github_pulls`、`github_releases`（现共 8 个原生工具）。
+   - 桌面端全屏工作台提供 `Actions | PRs | Issues | Releases` 分段页签，支持 Issue 新建/评论/关开、PR 变更文件内联 diff 与 Review 汇总、Release 资产直达，并通过 `SessionNavEvent::StartSessionWithPrompt`（「交给 AI 处理」/「开 Review 会话」）创建**独立新会话**（不伪造 ADR-0016 交接血缘）。
+3. **CI 门禁补全（`.github/workflows/ci.yml`）**：
+   - 顶层增加 `concurrency`（`group: ci-${{ github.ref }}`, `cancel-in-progress: true`）；
+   - 新增 `github-workspace`（`ubuntu-latest` / `windows-latest`）零告警检查与单测矩阵。
+4. **未验项**：
+   - Windows 桌面端二进制打包（仅 `release.yml` 构建）；
+   - 全屏工作台各页签、工作区切换器、抽屉展开按钮、`gpui-kit 1.2.0` 运行时与真实 GitHub Issues/PRs/Releases 写操作的真机 GUI 联调。

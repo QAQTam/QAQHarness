@@ -231,6 +231,21 @@ impl DaemonStore {
                             qaqh_gpui_session::store::SessionNavEvent::OpenAccess => {
                                 daemon.navigate(PrimarySection::Access, window, cx);
                             }
+                            qaqh_gpui_session::store::SessionNavEvent::OpenGitHubWorkbench => {
+                                daemon.navigate(PrimarySection::GitHub, window, cx);
+                            }
+                            qaqh_gpui_session::store::SessionNavEvent::StartSessionWithPrompt {
+                                from_session_id,
+                                title,
+                                prompt,
+                            } => {
+                                crate::github_workbench::start_session_with_prompt(
+                                    daemon,
+                                    from_session_id.clone(),
+                                    title.clone(),
+                                    prompt.clone(),
+                                );
+                            }
                             qaqh_gpui_session::store::SessionNavEvent::HandoffFork {
                                 from_session_id,
                                 title,
