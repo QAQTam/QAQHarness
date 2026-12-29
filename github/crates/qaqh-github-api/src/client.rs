@@ -16,6 +16,8 @@ use crate::error::ApiError;
 pub const DEFAULT_API_BASE_URL: &str = "https://api.github.com";
 const API_VERSION_HEADER: &str = "2022-11-28";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const GET_RETRY_DELAY: Duration = Duration::from_millis(350);
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOG_REDIRECTS: usize = 4;
@@ -51,11 +53,12 @@ impl GitHubApiClient {
         }
         // Manual redirect policy prevents leaking `Authorization` header to Azure Blob/S3 log URLs.
         let http = reqwest::Client::builder()
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("QAQHarness-GitHub/27.12")
+            .user_agent("QAQHarness-GitHub/27.13")
             .build()
-            .map_err(|e| ApiError::Http(format!("build reqwest client: {e}")))?;
+            .map_err(|e| ApiError::Http(format!("build reqwest client: {}", format_reqwest_error(&e))))?;
 
         Ok(Self {
             http,
@@ -88,13 +91,34 @@ impl GitHubApiClient {
         &self,
         path: &str,
     ) -> Result<(T, HeaderMap), ApiError> {
-        let resp = self
+        let headers_req = self.auth_headers()?;
+        let url = self.url(path);
+        let resp = match self
             .http
-            .get(self.url(path))
-            .headers(self.auth_headers()?)
+            .get(&url)
+            .headers(headers_req.clone())
             .send()
             .await
-            .map_err(|e| ApiError::Http(format!("GET {path}: {e}")))?;
+        {
+            Ok(resp) => resp,
+            Err(first_err) if is_transient_transport_error(&first_err) => {
+                tokio::time::sleep(GET_RETRY_DELAY).await;
+                self.http
+                    .get(&url)
+                    .headers(headers_req)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        ApiError::Http(format!("GET {path}: {}", format_reqwest_error(&e)))
+                    })?
+            }
+            Err(e) => {
+                return Err(ApiError::Http(format!(
+                    "GET {path}: {}",
+                    format_reqwest_error(&e)
+                )));
+            }
+        };
 
         let status = resp.status();
         let headers = resp.headers().clone();
@@ -118,7 +142,7 @@ impl GitHubApiClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| ApiError::Http(format!("POST {path}: {e}")))?;
+            .map_err(|e| ApiError::Http(format!("POST {path}: {}", format_reqwest_error(&e))))?;
         let status = resp.status();
         let headers = resp.headers().clone();
         let bytes = read_capped_bytes(resp, MAX_JSON_BYTES).await?;
@@ -556,7 +580,7 @@ impl GitHubApiClient {
             .json(&json!({ "body": body }))
             .send()
             .await
-            .map_err(|e| ApiError::Http(format!("POST {path}: {e}")))?;
+            .map_err(|e| ApiError::Http(format!("POST {path}: {}", format_reqwest_error(&e))))?;
         let status = resp.status();
         let headers = resp.headers().clone();
         let bytes = read_capped_bytes(resp, MAX_JSON_BYTES).await?;
@@ -569,6 +593,26 @@ impl GitHubApiClient {
     }
 }
 
+fn is_transient_transport_error(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_timeout() || err.is_request()
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    for _ in 0..5 {
+        let Some(src) = current else {
+            break;
+        };
+        let text = src.to_string();
+        if !text.is_empty() && !parts.iter().any(|p| p == &text) {
+            parts.push(text);
+        }
+        current = src.source();
+    }
+    parts.join(" -> ")
+}
+
 async fn read_capped_bytes(
     mut resp: reqwest::Response,
     limit_bytes: usize,
@@ -577,7 +621,7 @@ async fn read_capped_bytes(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| ApiError::Http(format!("read response body: {e}")))?
+        .map_err(|e| ApiError::Http(format!("read response body: {}", format_reqwest_error(&e))))?
     {
         if out.len().saturating_add(chunk.len()) > limit_bytes {
             return Err(ApiError::ResponseTooLarge { limit_bytes });

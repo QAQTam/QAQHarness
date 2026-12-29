@@ -1,5 +1,6 @@
 //! GitHub 行内胶囊、悬停富卡片与工作区实时脉搏抽屉（消费顶层共享库 `qaqh-github`，统一凭据根 `~/.qaqh/github/credentials.enc`）。
 
+mod ansi_log;
 pub mod cache;
 pub mod card;
 pub mod drawer;

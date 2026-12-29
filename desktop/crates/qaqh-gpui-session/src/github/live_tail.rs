@@ -164,8 +164,12 @@ impl SessionStore {
                     }
                 }
             });
+            let cfg = TailConfig {
+                keep_ansi: true,
+                ..TailConfig::default()
+            };
             if let Err(err) = client
-                .tail_job_live(&slug, run_id, job_id, TailConfig::default(), tx)
+                .tail_job_live(&slug, run_id, job_id, cfg, tx)
                 .await
             {
                 let _ = ui_tx.unbounded_send(LiveEvent::Degraded(

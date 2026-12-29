@@ -14,6 +14,7 @@ use qaqh_gpui_kit::theme::Palette;
 
 use crate::store::SessionStore;
 
+use super::ansi_log::parse_ansi_log;
 use super::card::{action_visual, spin_icon, status_icon};
 use super::live_tail::LiveTailState;
 use super::parser::format_duration;
@@ -68,7 +69,58 @@ pub fn render(
     if let Some(fault) = store.github.pulse.fault.clone()
         && store.github.pulse.snapshot.is_none()
     {
-        return column.child(message(&fault.message(), t));
+        let refreshing = store.github.pulse.fetching;
+        return column.child(
+            div()
+                .m_2()
+                .p_2()
+                .rounded(px(RADIUS_CONTROL))
+                .bg(soft(t.bad, 0.08))
+                .border_1()
+                .border_color(soft(t.bad, 0.25))
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(t.bad)
+                        .child(SharedString::from(fault.message())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(if refreshing {
+                            spin_icon(SharedString::from("gh-fault-retry-spin"), t.accent, true)
+                        } else {
+                            icon_button(
+                                "gh-fault-retry",
+                                IconName::RefreshCw,
+                                "重试加载 GitHub",
+                                t.text,
+                                t,
+                                cx.listener(|store, _, _, cx| {
+                                    store.refresh_github_pulse(cx);
+                                }),
+                            )
+                        })
+                        .child(icon_button(
+                            "gh-fault-logout",
+                            IconName::KeyRound,
+                            "退出 GitHub 登录",
+                            t.faint,
+                            t,
+                            cx.listener(|store, _, _, cx| {
+                                store.logout_github(cx);
+                            }),
+                        )),
+                ),
+        );
     }
 
     if store.git_state.status.is_none() && store.github.pulse.snapshot.is_none() {
@@ -841,7 +893,9 @@ fn append_log_block(
     wrap: bool,
     t: &Palette,
 ) -> Div {
-    let copy = log.clone();
+    let parsed = parse_ansi_log(&log, t);
+    let copy = parsed.plain.clone();
+    let styled = parsed.into_styled_text();
     pane.child(
         div()
             .h(px(24.))
@@ -893,11 +947,7 @@ fn append_log_block(
             .text_color(t.text)
             .when(!wrap, |block| block.whitespace_nowrap())
             .overflow_y_scrollbar()
-            .child(if log.is_empty() {
-                SharedString::from("暂无日志输出")
-            } else {
-                SharedString::from(log)
-            }),
+            .child(styled),
     )
 }
 
