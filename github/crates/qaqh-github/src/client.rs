@@ -202,7 +202,7 @@ impl GitHubClient {
         }
 
         let api = self.api_client()?;
-        let runs = api.list_workflow_runs(slug, head_sha, 20).await?;
+        let runs = api.list_workflow_runs(slug, None, head_sha, 20).await?;
         let checks = runs
             .into_iter()
             .map(|run| CheckSummary {
@@ -318,7 +318,11 @@ mod tests {
         );
         let slug = RepoSlug::parse("QAQTam/QAQHarness").expect("slug");
         let report = client
-            .fetch_pr_checks_with_fallback(&slug, 1, Some("79678f39"))
+            .fetch_pr_checks_with_fallback(
+                &slug,
+                1,
+                Some("79678f390123456789abcdef0123456789abcdef"),
+            )
             .await
             .expect("degraded fallback");
         assert_eq!(report.source, DataSource::OfficialRest);

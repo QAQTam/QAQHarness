@@ -70,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let repo = args.get(1).ok_or("usage: smoke runs <owner/repo>")?;
             let slug = RepoSlug::parse(repo)?;
             let api = client.api_client()?;
-            let runs = api.list_workflow_runs(&slug, None, 10).await?;
+            let runs = api.list_workflow_runs(&slug, None, None, 10).await?;
             for r in runs {
                 println!(
                     "#{:<12} {:?}/{:?}  {}  ({})",

@@ -117,6 +117,10 @@ pub fn validate_git_sha(raw: &str) -> bool {
     (7..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub fn validate_full_commit_sha(raw: &str) -> bool {
+    matches!(raw.len(), 40 | 64) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +150,11 @@ mod tests {
         assert!(validate_git_sha("79678f39"));
         assert!(!validate_git_sha("79678f"));
         assert!(!validate_git_sha("zzzzzzz"));
+        let sha40 = "ece26e1f8912b4d5569f34855b2eb1ed58e8e520";
+        assert!(validate_full_commit_sha(sha40));
+        assert!(validate_full_commit_sha(&"a".repeat(64)));
+        assert!(!validate_full_commit_sha("ece26e1f"));
+        assert!(!validate_full_commit_sha(&"z".repeat(40)));
     }
 
     #[test]

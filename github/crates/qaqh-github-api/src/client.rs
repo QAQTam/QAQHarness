@@ -5,8 +5,8 @@ use std::time::Duration;
 use qaqh_github_auth::OAuthToken;
 use qaqh_github_types::{
     JobSummary, PullState, PullSummary, ReleaseSummary, RepoSlug, RepoSummary, StepSummary,
-    WorkflowRunSummary, parse_run_conclusion, parse_run_status, validate_git_branch,
-    validate_git_sha,
+    WorkflowRunSummary, parse_run_conclusion, parse_run_status, validate_full_commit_sha,
+    validate_git_branch,
 };
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, HeaderMap, HeaderValue, IF_NONE_MATCH, LOCATION};
@@ -396,15 +396,24 @@ impl GitHubApiClient {
     pub async fn list_workflow_runs(
         &self,
         slug: &RepoSlug,
+        branch: Option<&str>,
         head_sha: Option<&str>,
         per_page: u8,
     ) -> Result<Vec<WorkflowRunSummary>, ApiError> {
         let path = {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             query.append_pair("per_page", &per_page.clamp(1, 50).to_string());
+            if let Some(b) = branch {
+                if !validate_git_branch(b) {
+                    return Err(ApiError::InvalidInput(format!("invalid branch {b:?}")));
+                }
+                query.append_pair("branch", b);
+            }
             if let Some(sha) = head_sha {
-                if !validate_git_sha(sha) {
-                    return Err(ApiError::InvalidInput(format!("invalid head_sha {sha:?}")));
+                if !validate_full_commit_sha(sha) {
+                    return Err(ApiError::InvalidInput(format!(
+                        "invalid head_sha {sha:?}: GitHub REST requires a full 40-char (or 64-char) hex commit SHA"
+                    )));
                 }
                 query.append_pair("head_sha", sha);
             }
@@ -870,11 +879,18 @@ mod tests {
             }
         });
 
+        let full_sha = "79678f390123456789abcdef0123456789abcdef";
         let client =
             GitHubApiClient::with_base_url(test_token(), format!("http://{addr}")).expect("cli");
         let slug = RepoSlug::parse("QAQTam/QAQHarness").expect("slug");
+        assert!(matches!(
+            client
+                .list_workflow_runs(&slug, None, Some("79678f39"), 10)
+                .await,
+            Err(ApiError::InvalidInput(_))
+        ));
         let runs = client
-            .list_workflow_runs(&slug, Some("79678f39"), 10)
+            .list_workflow_runs(&slug, Some("main"), Some(full_sha), 10)
             .await
             .expect("runs");
         assert_eq!(runs.len(), 1);
@@ -882,7 +898,7 @@ mod tests {
         assert_eq!(runs[0].status, qaqh_github_types::RunStatus::InProgress);
 
         let err = client
-            .list_workflow_runs(&slug, None, 10)
+            .list_workflow_runs(&slug, None, None, 10)
             .await
             .expect_err("rate limited");
         assert!(matches!(
@@ -926,15 +942,16 @@ mod tests {
             }
         });
 
+        let full_sha = "79678f390123456789abcdef0123456789abcdef";
         let client =
             GitHubApiClient::with_base_url(test_token(), format!("http://{addr}")).expect("cli");
         let slug = RepoSlug::parse("QAQTam/QAQHarness").expect("slug");
         let first = client
-            .list_workflow_runs(&slug, Some("79678f39"), 10)
+            .list_workflow_runs(&slug, None, Some(full_sha), 10)
             .await
             .expect("first");
         let second = client
-            .list_workflow_runs(&slug, Some("79678f39"), 10)
+            .list_workflow_runs(&slug, None, Some(full_sha), 10)
             .await
             .expect("second via 304");
         assert_eq!(first, second);

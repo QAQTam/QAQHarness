@@ -936,7 +936,7 @@ async fn load_snapshot(
         let checks = match &sha_for_task {
             Some(commit) => {
                 let runs = api
-                    .list_workflow_runs(&slug, Some(commit), MAX_RUNS as u8)
+                    .list_workflow_runs(&slug, None, Some(commit), MAX_RUNS as u8)
                     .await
                     .map_err(|err| PulseFault::Failed(err.to_string()))?;
                 map_runs(runs)

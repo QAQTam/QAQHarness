@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qaqh_github::live::TailConfig;
-use qaqh_github::types::{LiveEvent, RepoSlug, strip_ansi_csi};
+use qaqh_github::types::{
+    LiveEvent, RepoSlug, strip_ansi_csi, validate_full_commit_sha, validate_git_sha,
+};
 use qaqh_tool_core::permission::ToolCategory;
 use qaqh_tool_core::tool_api::{Concurrency, ToolCapabilities};
 use qaqh_tool_core::v2::{
@@ -46,10 +48,13 @@ pub(crate) struct CiStatusArgs {
     /// Repository in `owner/repo` form. Defaults to current workspace's `origin` remote.
     #[serde(default)]
     pub repo: Option<String>,
-    /// Git branch name for PR lookup. Defaults to current workspace branch.
+    /// Git branch name for PR lookup and workflow run filtering (when `head_sha` is omitted).
+    /// Defaults to current workspace branch when `repo` is omitted.
     #[serde(default)]
     pub branch: Option<String>,
-    /// Commit SHA to filter workflow runs. Defaults to current HEAD when repo is omitted.
+    /// Commit SHA to filter workflow runs. GitHub REST requires a full 40-char SHA;
+    /// short SHAs are expanded via local git when targeting the workspace repo.
+    /// Defaults to current HEAD when both `repo` and `branch` are omitted.
     #[serde(default)]
     pub head_sha: Option<String>,
     /// Maximum workflow runs to include (1..=15, default 6).
@@ -106,17 +111,43 @@ impl AsyncTool for GitHubCiStatusTool {
         let deps = self.deps.clone();
         Box::pin(async move {
             let (snap, _, _) = ensure_oauth_interactive(&deps, &ctx, false).await?;
-            let slug = resolve_repo_slug(args.repo.as_deref(), &ctx.workspace_root)?;
-            let branch = match args.branch {
+            let explicit_repo = normalize_opt(args.repo);
+            let explicit_branch = normalize_opt(args.branch);
+            let explicit_head_sha = normalize_opt(args.head_sha);
+
+            let workspace_slug = git_stdout(&ctx.workspace_root, &["remote", "get-url", "origin"])
+                .and_then(|remote| RepoSlug::from_remote_url(&remote));
+            let slug = resolve_repo_slug(explicit_repo.as_deref(), &ctx.workspace_root)?;
+            let same_workspace_repo = explicit_repo.is_none()
+                || workspace_slug
+                    .as_ref()
+                    .is_some_and(|ws| is_same_slug(ws, &slug));
+
+            let branch = match explicit_branch.clone() {
                 Some(b) => Some(b),
-                None if args.repo.is_none() => git_stdout(&ctx.workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
-                    .filter(|b| b != "HEAD"),
+                None if explicit_repo.is_none() => {
+                    git_stdout(&ctx.workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+                        .filter(|b| b != "HEAD")
+                }
                 None => None,
             };
-            let head_sha = match args.head_sha {
-                Some(sha) => Some(sha),
-                None if args.repo.is_none() => git_stdout(&ctx.workspace_root, &["rev-parse", "HEAD"]),
+            let head_sha = match explicit_head_sha {
+                Some(raw) => Some(resolve_commit_sha(
+                    &raw,
+                    same_workspace_repo,
+                    &ctx.workspace_root,
+                )?),
+                None if explicit_repo.is_none() && explicit_branch.is_none() => {
+                    git_stdout(&ctx.workspace_root, &["rev-parse", "HEAD"])
+                }
                 None => None,
+            };
+            let (run_branch_filter, run_sha_filter) = if explicit_branch.is_some() {
+                (branch.as_deref(), head_sha.as_deref())
+            } else if head_sha.is_some() {
+                (None, head_sha.as_deref())
+            } else {
+                (branch.as_deref(), None)
             };
             let limit = args.limit.unwrap_or(6).clamp(1, 15);
 
@@ -132,6 +163,7 @@ impl AsyncTool for GitHubCiStatusTool {
                 snap.login.as_deref().unwrap_or("unknown"),
                 snap.capabilities.has_web_session
             ));
+            out.push(format_run_filter(run_branch_filter, run_sha_filter));
             if let Some(ref b) = branch {
                 match api.find_open_pr_for_branch(&slug, b).await {
                     Ok(Some(pr)) => out.push(format!(
@@ -144,7 +176,7 @@ impl AsyncTool for GitHubCiStatusTool {
             }
 
             let runs = api
-                .list_workflow_runs(&slug, head_sha.as_deref(), limit)
+                .list_workflow_runs(&slug, run_branch_filter, run_sha_filter, limit)
                 .await
                 .map_err(|err| exec_failure(format!("list_workflow_runs failed: {err}"), None))?;
 
@@ -153,9 +185,21 @@ impl AsyncTool for GitHubCiStatusTool {
             } else {
                 out.push(format!("runs ({}):", runs.len()));
                 for (idx, run) in runs.iter().enumerate() {
+                    let run_branch = run.head_branch.as_deref().unwrap_or("-");
+                    let run_sha = run
+                        .head_sha
+                        .as_deref()
+                        .map(|s| s.chars().take(8).collect::<String>())
+                        .unwrap_or_else(|| "-".into());
                     out.push(format!(
-                        "- run_id={} status={:?} conclusion={:?} workflow={} title={}",
-                        run.id, run.status, run.conclusion, run.workflow_name, run.display_title
+                        "- run_id={} status={:?} conclusion={:?} branch={} sha={} workflow={} title={}",
+                        run.id,
+                        run.status,
+                        run.conclusion,
+                        run_branch,
+                        run_sha,
+                        run.workflow_name,
+                        run.display_title
                     ));
                     if idx < 2
                         && let Ok(jobs) = api.list_run_jobs(&slug, run.id).await
@@ -486,6 +530,60 @@ impl AsyncTool for GitHubCiControlTool {
     }
 }
 
+fn normalize_opt(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn is_same_slug(a: &RepoSlug, b: &RepoSlug) -> bool {
+    a.owner().eq_ignore_ascii_case(b.owner()) && a.repo().eq_ignore_ascii_case(b.repo())
+}
+
+fn format_run_filter(branch: Option<&str>, head_sha: Option<&str>) -> String {
+    match (branch, head_sha) {
+        (Some(b), Some(s)) => format!("filter: branch={b} head_sha={s}"),
+        (Some(b), None) => format!("filter: branch={b}"),
+        (None, Some(s)) => format!("filter: head_sha={s}"),
+        (None, None) => "filter: all".into(),
+    }
+}
+
+fn resolve_commit_sha(
+    raw: &str,
+    allow_local_git: bool,
+    workspace_root: &Path,
+) -> Result<String, qaqh_tool_core::v2::ToolFailure> {
+    if validate_full_commit_sha(raw) {
+        return Ok(raw.to_ascii_lowercase());
+    }
+    if !validate_git_sha(raw) {
+        return Err(field_failure(
+            "head_sha",
+            format!("invalid commit SHA {raw:?}: expected full 40-char (or 64-char) hex SHA"),
+        ));
+    }
+    if allow_local_git {
+        let rev = format!("{raw}^{{commit}}");
+        if let Some(full) = git_stdout(workspace_root, &["rev-parse", "--verify", &rev])
+            && validate_full_commit_sha(&full)
+        {
+            return Ok(full.to_ascii_lowercase());
+        }
+        return Err(field_failure(
+            "head_sha",
+            format!(
+                "short SHA {raw:?} could not be resolved to a full commit SHA in the local repository; pass the full 40-char SHA"
+            ),
+        ));
+    }
+    Err(field_failure(
+        "head_sha",
+        format!(
+            "GitHub REST requires a full 40-char (or 64-char) commit SHA, got {}-char short SHA {raw:?}",
+            raw.len()
+        ),
+    ))
+}
+
 pub(crate) fn resolve_repo_slug(
     explicit: Option<&str>,
     workspace_root: &Path,
@@ -544,4 +642,236 @@ fn clip_tail(text: &str, max_lines: usize, max_chars: usize) -> String {
     let skip = count - max_chars;
     let clipped: String = joined.chars().skip(skip).collect();
     format!("...[truncated]\n{clipped}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use qaqh_github::auth::{MemoryCredentialStore, OAuthToken, StoredCredentials};
+    use qaqh_github::{GitHubClient, GitHubClientConfig};
+    use qaqh_tool_core::permission::PermissionLevel;
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+    use qaqh_tool_core::v2::{ContentRef2, ToolArtifact};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    struct TempGitRepo {
+        dir: PathBuf,
+        head_sha: String,
+    }
+
+    impl TempGitRepo {
+        fn init(branch: &str, remote: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "qaqh-ci-tools-test-{}-{stamp}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            run_git(&dir, &["init", "-b", branch]);
+            run_git(&dir, &["config", "user.email", "test@example.com"]);
+            run_git(&dir, &["config", "user.name", "Test"]);
+            run_git(&dir, &["remote", "add", "origin", remote]);
+            std::fs::write(dir.join("README.md"), "hello\n").expect("write");
+            run_git(&dir, &["add", "README.md"]);
+            run_git(&dir, &["commit", "-m", "init"]);
+            let head_sha = git_stdout(&dir, &["rev-parse", "HEAD"]).expect("head sha");
+            Self { dir, head_sha }
+        }
+    }
+
+    impl Drop for TempGitRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn run_git(cwd: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn test_ctx(workspace_root: PathBuf) -> Arc<ToolCallContext> {
+        Arc::new(ToolCallContext {
+            call_id: "call_ci_test".into(),
+            session_id: "ses_ci_test".into(),
+            workspace_root,
+            permission_level: PermissionLevel::ReadOnly,
+            sandbox: SandboxMode::Main,
+            sandbox_spec: SandboxSpec::disabled(),
+            exec_default_shell: None,
+            exec_max_output_chars: None,
+            timeout: Duration::from_secs(30),
+            cancellation: CancellationToken::new(),
+            exec_progress: None,
+            exec_host: None,
+            official_web: None,
+            source: ToolCallSource::Model,
+        })
+    }
+
+    async fn spawn_mock_github(
+        requests: Arc<Mutex<Vec<String>>>,
+        responses: Vec<&'static str>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for body in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
+                let first_line = raw.lines().next().unwrap_or_default().to_owned();
+                requests.lock().expect("lock").push(first_line);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn mock_deps(api_base_url: String) -> GitHubToolDeps {
+        let token = OAuthToken::new(
+            "gho_ci_status_test".into(),
+            "bearer".into(),
+            vec!["repo".into()],
+            1_700_000_000,
+            Some("QAQTam".into()),
+        )
+        .expect("token");
+        let store: Arc<dyn qaqh_github::auth::CredentialStore> =
+            Arc::new(MemoryCredentialStore::new(StoredCredentials {
+                oauth: Some(token),
+                web: None,
+            }));
+        GitHubToolDeps {
+            client_factory: Arc::new(move || {
+                GitHubClient::new(
+                    Arc::clone(&store),
+                    GitHubClientConfig {
+                        oauth_app: None,
+                        api_base_url: api_base_url.clone(),
+                        web_base_url: api_base_url.clone(),
+                    },
+                )
+            }),
+            interaction_host: None,
+            on_oauth_saved: None,
+        }
+    }
+
+    fn extract_text(artifact: ToolArtifact) -> String {
+        match artifact {
+            ToolArtifact::WebDocument {
+                content: ContentRef2::Inline { text },
+                ..
+            } => text,
+            other => panic!("expected inline WebDocument, got {other:?}"),
+        }
+    }
+
+    const RUNS_JSON: &str = r#"{"workflow_runs":[{"id":52523619857,"run_number":99,"name":"CI","display_title":"feat nav","status":"completed","conclusion":"success","head_branch":"feat/github-inapp-nav","head_sha":"ece26e1f8912b4d5569f34855b2eb1ed58e8e520","html_url":"https://github.com/QAQTam/QAQHarness/actions/runs/52523619857","actor":{"login":"QAQTam"}}]}"#;
+    const JOBS_JSON: &str = r#"{"jobs":[]}"#;
+
+    #[tokio::test]
+    async fn forwards_branch_filter_and_skips_local_head_when_branch_is_explicit() {
+        let repo = TempGitRepo::init("main", "https://github.com/QAQTam/QAQHarness.git");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let base = spawn_mock_github(
+            Arc::clone(&requests),
+            vec!["[]", RUNS_JSON, JOBS_JSON],
+        )
+        .await;
+        let tool = GitHubCiStatusTool::new(mock_deps(base));
+        let artifact = tool
+            .run(
+                test_ctx(repo.dir.clone()),
+                CiStatusArgs {
+                    repo: Some("QAQTam/QAQHarness".into()),
+                    branch: Some("feat/github-inapp-nav".into()),
+                    head_sha: None,
+                    limit: Some(5),
+                },
+            )
+            .await
+            .expect("ci status");
+        let text = extract_text(artifact);
+        let seen = requests.lock().expect("lock").clone();
+        assert!(
+            seen.iter()
+                .any(|r| r.contains("/actions/runs?") && r.contains("branch=feat%2Fgithub-inapp-nav") && !r.contains("head_sha=")),
+            "expected branch query without head_sha, got requests: {seen:?}"
+        );
+        assert!(text.contains("filter: branch=feat/github-inapp-nav"), "missing filter line: {text}");
+        assert!(text.contains("branch=feat/github-inapp-nav"), "missing run branch: {text}");
+        assert!(text.contains("sha=ece26e1f"), "missing run sha: {text}");
+    }
+
+    #[tokio::test]
+    async fn expands_short_head_sha_in_workspace_repo_and_rejects_external_short_sha() {
+        let repo = TempGitRepo::init("feat/github-inapp-nav", "https://github.com/QAQTam/QAQHarness.git");
+        let short_sha: String = repo.head_sha.chars().take(8).collect();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let base = spawn_mock_github(
+            Arc::clone(&requests),
+            vec!["[]", RUNS_JSON, JOBS_JSON],
+        )
+        .await;
+        let tool = GitHubCiStatusTool::new(mock_deps(base.clone()));
+        let _ = tool
+            .run(
+                test_ctx(repo.dir.clone()),
+                CiStatusArgs {
+                    repo: Some("   ".into()),
+                    branch: None,
+                    head_sha: Some(short_sha.clone()),
+                    limit: Some(5),
+                },
+            )
+            .await
+            .expect("short sha in workspace repo should expand");
+        let seen = requests.lock().expect("lock").clone();
+        let expected = format!("head_sha={}", repo.head_sha);
+        assert!(
+            seen.iter()
+                .any(|r| r.contains("/actions/runs?") && r.contains(&expected)),
+            "expected expanded full head_sha {expected}, got requests: {seen:?}"
+        );
+
+        let err = tool
+            .run(
+                test_ctx(repo.dir.clone()),
+                CiStatusArgs {
+                    repo: Some("other/repo".into()),
+                    branch: None,
+                    head_sha: Some(short_sha),
+                    limit: Some(5),
+                },
+            )
+            .await
+            .expect_err("short sha for external repo must fail closed");
+        assert!(format!("{err:?}").contains("head_sha"));
+    }
 }
