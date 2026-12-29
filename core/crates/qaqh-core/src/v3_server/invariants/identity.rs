@@ -219,6 +219,51 @@ fn admin_surface(session_id: &SessionId) -> Vec<ControlRequest> {
             worktree_id: "wt-1".to_string(),
             force: false,
         }),
+        ControlRequest::Gitx(GitxRequest::Stage {
+            session_id: session_id.clone(),
+            paths: vec!["a.rs".to_string()],
+        }),
+        ControlRequest::Gitx(GitxRequest::Unstage {
+            session_id: session_id.clone(),
+            paths: vec!["a.rs".to_string()],
+        }),
+        ControlRequest::Gitx(GitxRequest::CommitStaged {
+            session_id: session_id.clone(),
+            message: "staged".to_string(),
+        }),
+        ControlRequest::Gitx(GitxRequest::Fetch {
+            session_id: session_id.clone(),
+            remote: None,
+            prune: false,
+            grant: qaqh_protocol::GitAuthGrantMode::UseExisting,
+        }),
+        ControlRequest::Gitx(GitxRequest::Pull {
+            session_id: session_id.clone(),
+            remote: None,
+            branch: None,
+            rebase: false,
+            grant: qaqh_protocol::GitAuthGrantMode::UseExisting,
+        }),
+        ControlRequest::Gitx(GitxRequest::Push {
+            session_id: session_id.clone(),
+            remote: None,
+            branch: None,
+            set_upstream: false,
+            force_with_lease: false,
+            grant: qaqh_protocol::GitAuthGrantMode::UseExisting,
+        }),
+        ControlRequest::Gitx(GitxRequest::SetAuthGrant {
+            scope: qaqh_protocol::GitAuthGrantScope::Host {
+                host: "github.com".to_string(),
+            },
+            provider: "GitHub".to_string(),
+            allow: true,
+        }),
+        ControlRequest::Gitx(GitxRequest::RevokeAuthGrant {
+            scope: qaqh_protocol::GitAuthGrantScope::Host {
+                host: "github.com".to_string(),
+            },
+        }),
         ControlRequest::Fs(FsRequest::Write {
             session_id: session_id.clone(),
             path: "/etc/passwd".to_string(),

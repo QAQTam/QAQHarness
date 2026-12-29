@@ -96,13 +96,11 @@ pub(super) fn to_interaction_view(
                 label: label.to_string(),
                 description: None,
                 tone: match decision {
-                    PermissionDecisionKind::Approved
-                    | PermissionDecisionKind::ApprovedForSession
-                    | PermissionDecisionKind::ApprovedAlways => {
-                        ChoiceTone::Primary
-                    }
-                    PermissionDecisionKind::Rejected => ChoiceTone::Destructive,
-                    _ => ChoiceTone::Secondary,
+                    PermissionDecisionKind::Approved => ChoiceTone::Primary,
+                    PermissionDecisionKind::ApprovedForSession
+                    | PermissionDecisionKind::ApprovedAlways => ChoiceTone::Tonal,
+                    PermissionDecisionKind::Rejected => ChoiceTone::Danger,
+                    _ => ChoiceTone::Subtle,
                 },
             }
         })

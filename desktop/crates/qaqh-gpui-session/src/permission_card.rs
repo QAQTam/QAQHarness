@@ -84,8 +84,9 @@ fn category_icon(category: &str) -> IconName {
 fn map_tone(tone: ChoiceTone) -> ConsentTone {
     match tone {
         ChoiceTone::Primary => ConsentTone::Primary,
-        ChoiceTone::Secondary => ConsentTone::Tonal,
-        ChoiceTone::Destructive => ConsentTone::Danger,
+        ChoiceTone::Tonal => ConsentTone::Tonal,
+        ChoiceTone::Subtle => ConsentTone::Subtle,
+        ChoiceTone::Danger => ConsentTone::Danger,
     }
 }
 
@@ -433,7 +434,8 @@ mod tests {
     #[test]
     fn maps_choice_tone_to_consent_tone() {
         assert_eq!(map_tone(ChoiceTone::Primary), ConsentTone::Primary);
-        assert_eq!(map_tone(ChoiceTone::Secondary), ConsentTone::Tonal);
-        assert_eq!(map_tone(ChoiceTone::Destructive), ConsentTone::Danger);
+        assert_eq!(map_tone(ChoiceTone::Tonal), ConsentTone::Tonal);
+        assert_eq!(map_tone(ChoiceTone::Subtle), ConsentTone::Subtle);
+        assert_eq!(map_tone(ChoiceTone::Danger), ConsentTone::Danger);
     }
 }

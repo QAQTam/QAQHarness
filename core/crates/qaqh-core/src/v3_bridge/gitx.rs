@@ -311,6 +311,25 @@ pub(super) async fn handle(
                 summary: info.summary,
             })))
         }
+        other @ (GitxRequest::Stage { .. }
+        | GitxRequest::Unstage { .. }
+        | GitxRequest::CommitStaged { .. }
+        | GitxRequest::Remotes { .. }
+        | GitxRequest::Fetch { .. }
+        | GitxRequest::Pull { .. }
+        | GitxRequest::Push { .. }
+        | GitxRequest::AuthGrants
+        | GitxRequest::SetAuthGrant { .. }
+        | GitxRequest::RevokeAuthGrant { .. }) => {
+            if other.is_mutating() || matches!(other, GitxRequest::AuthGrants) {
+                context.identity.require_owner("Gitx::Stage1Pending")?;
+            }
+            Err(RpcError {
+                code: ErrorCode::Unavailable,
+                message: "ADR-0101 Stage 1 pending: operation not yet wired".to_string(),
+                retryable: false,
+            })
+        }
     }
 }
 
