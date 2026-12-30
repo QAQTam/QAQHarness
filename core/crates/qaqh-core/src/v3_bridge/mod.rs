@@ -41,6 +41,8 @@ mod shell;
 mod streams;
 mod system;
 mod workspace;
+#[cfg(feature = "desktop")]
+mod workspace_clone;
 
 #[cfg(test)]
 mod regression_tests;
@@ -87,6 +89,8 @@ pub(crate) struct RealBackend {
     shell_sessions: Arc<Mutex<HashMap<String, ShellSession>>>,
     #[cfg(feature = "desktop")]
     pub(crate) acp_clients: Arc<crate::acp_client::AcpClientManager>,
+    #[cfg(feature = "desktop")]
+    pub(crate) workspace_clones: Arc<workspace_clone::CloneRegistry>,
 }
 
 impl RealBackend {
@@ -123,6 +127,8 @@ impl RealBackend {
             shell_sessions: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(feature = "desktop")]
             acp_clients,
+            #[cfg(feature = "desktop")]
+            workspace_clones: Arc::new(workspace_clone::CloneRegistry::default()),
         };
         {
             let sink_state = Arc::clone(&backend.state);

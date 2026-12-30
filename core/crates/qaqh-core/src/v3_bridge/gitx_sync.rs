@@ -101,8 +101,8 @@ fn build_challenge(
     action_label: &str,
     cred: &HostCredInfo,
     denied_remembered: bool,
-) -> GitxResponse {
-    GitxResponse::AuthGrantRequired(GitAuthGrantChallenge {
+) -> GitAuthGrantChallenge {
+    GitAuthGrantChallenge {
         provider: cred.provider.clone(),
         host: remote.host.clone().unwrap_or_default(),
         repo_slug: remote.repo_slug.clone(),
@@ -111,19 +111,19 @@ fn build_challenge(
         scopes: cred.scopes.clone(),
         is_ssh_remote: remote.transport == GitRemoteTransport::Ssh,
         denied_remembered,
-    })
+    }
 }
 
 fn current_helper_exe() -> Result<PathBuf, RpcError> {
     std::env::current_exe().map_err(|e| internal(format!("locate qaqh executable: {e}")))
 }
 
-async fn authorize_remote_call(
+pub(super) async fn authorize_remote_call(
     remote: &GitRemoteView,
     grant: &GitAuthGrantMode,
     action_label: &str,
     grant_store: &GrantStore,
-) -> Result<Result<Option<(String, PathBuf)>, GitxResponse>, RpcError> {
+) -> Result<Result<Option<(String, PathBuf)>, GitAuthGrantChallenge>, RpcError> {
     if matches!(grant, GitAuthGrantMode::Anonymous) {
         return Ok(Ok(None));
     }
@@ -289,7 +289,7 @@ pub(super) async fn handle_fetch(
     let grant_store = GrantStore::default();
     let helper = match authorize_remote_call(&resolved, &grant, "拉取远端引用", &grant_store).await? {
         Ok(h) => h,
-        Err(challenge) => return Ok(challenge),
+        Err(challenge) => return Ok(GitxResponse::AuthGrantRequired(challenge)),
     };
     let remote_name = resolved.name.clone();
     let updated_refs = tokio::task::spawn_blocking(move || {
@@ -331,7 +331,7 @@ pub(super) async fn handle_pull(
     let grant_store = GrantStore::default();
     let helper = match authorize_remote_call(&resolved, &grant, "拉取更新", &grant_store).await? {
         Ok(h) => h,
-        Err(challenge) => return Ok(challenge),
+        Err(challenge) => return Ok(GitxResponse::AuthGrantRequired(challenge)),
     };
     let remote_name = resolved.name.clone();
     let outcome = tokio::task::spawn_blocking(move || {
@@ -382,7 +382,7 @@ pub(super) async fn handle_push(
     let grant_store = GrantStore::default();
     let helper = match authorize_remote_call(&resolved, &grant, "推送提交", &grant_store).await? {
         Ok(h) => h,
-        Err(challenge) => return Ok(challenge),
+        Err(challenge) => return Ok(GitxResponse::AuthGrantRequired(challenge)),
     };
     let remote_name = resolved.name.clone();
     let outcome = tokio::task::spawn_blocking(move || {
@@ -492,7 +492,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             res,
-            Err(GitxResponse::AuthGrantRequired(ref c))
+            Err(ref c)
                 if c.host == "github.com" && !c.denied_remembered && !c.is_ssh_remote
         ));
 
@@ -511,9 +511,6 @@ mod tests {
             authorize_remote_call(&remote, &GitAuthGrantMode::UseExisting, "推送", &store)
                 .await
                 .unwrap();
-        assert!(matches!(
-            denied,
-            Err(GitxResponse::AuthGrantRequired(ref c)) if c.denied_remembered
-        ));
+        assert!(matches!(denied, Err(ref c) if c.denied_remembered));
     }
 }

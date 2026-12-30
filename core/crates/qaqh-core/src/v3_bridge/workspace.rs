@@ -120,25 +120,57 @@ pub(super) async fn handle(
             .map_err(|error| internal(format!("workspace move-session task: {error}")))??;
             Ok(WorkspaceResponse::Ack)
         }
-        WorkspaceRequest::Clone { .. } => {
-            context.identity.require_owner("Workspace::Clone")?;
-            Err(RpcError {
-                code: qaqh_protocol::ErrorCode::Unavailable,
-                message: "workspace clone backend not wired yet (ADR-0104 Stage 3)".into(),
-                retryable: false,
-            })
+        WorkspaceRequest::Clone {
+            url,
+            target_dir,
+            branch,
+            depth,
+            grant,
+        } => {
+            #[cfg(feature = "desktop")]
+            {
+                return super::workspace_clone::handle_clone(
+                    backend, context, url, target_dir, branch, depth, grant,
+                )
+                .await;
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                let _ = (url, target_dir, branch, depth, grant);
+                context.identity.require_owner("Workspace::Clone")?;
+                Err(RpcError {
+                    code: qaqh_protocol::ErrorCode::Unavailable,
+                    message: "workspace clone is disabled on this platform".into(),
+                    retryable: false,
+                })
+            }
         }
-        WorkspaceRequest::CancelClone { .. } => {
-            context.identity.require_owner("Workspace::CancelClone")?;
-            Err(RpcError {
-                code: qaqh_protocol::ErrorCode::Unavailable,
-                message: "workspace clone backend not wired yet (ADR-0104 Stage 3)".into(),
-                retryable: false,
-            })
+        WorkspaceRequest::CancelClone { clone_id } => {
+            #[cfg(feature = "desktop")]
+            {
+                return super::workspace_clone::handle_cancel_clone(backend, context, &clone_id);
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                let _ = clone_id;
+                context.identity.require_owner("Workspace::CancelClone")?;
+                Err(RpcError {
+                    code: qaqh_protocol::ErrorCode::Unavailable,
+                    message: "workspace clone is disabled on this platform".into(),
+                    retryable: false,
+                })
+            }
         }
         WorkspaceRequest::ListClones => {
-            context.identity.require_owner("Workspace::ListClones")?;
-            Ok(WorkspaceResponse::Clones(Vec::new()))
+            #[cfg(feature = "desktop")]
+            {
+                return super::workspace_clone::handle_list_clones(backend, context);
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                context.identity.require_owner("Workspace::ListClones")?;
+                Ok(WorkspaceResponse::Clones(Vec::new()))
+            }
         }
     }?;
     if mutating {
@@ -214,7 +246,7 @@ pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-fn map_entry(entry: qaqh_session::db::workspace::WorkspaceEntry) -> Result<WorkspaceEntry, RpcError> {
+pub(super) fn map_entry(entry: qaqh_session::db::workspace::WorkspaceEntry) -> Result<WorkspaceEntry, RpcError> {
     let id = WorkspaceId::new(entry.id)
         .map_err(|error| bad_request(format!("invalid persisted workspace id: {error}")))?;
     let session_ids = entry
@@ -235,7 +267,7 @@ fn map_entry(entry: qaqh_session::db::workspace::WorkspaceEntry) -> Result<Works
     })
 }
 
-fn map_db_error(error: DbError) -> RpcError {
+pub(super) fn map_db_error(error: DbError) -> RpcError {
     match error {
         DbError::Workspace(message) => bad_request(message),
         DbError::SessionNotFound { session_id } => {

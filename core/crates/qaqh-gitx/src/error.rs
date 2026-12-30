@@ -38,6 +38,9 @@ pub enum GitxError {
     #[error("git command timed out (`{command}` after {timeout_secs}s)")]
     Timeout { command: String, timeout_secs: u64 },
 
+    #[error("git command cancelled (`{0}`)")]
+    Cancelled(String),
+
     #[error("git grant store error: {0}")]
     GrantStore(String),
 
