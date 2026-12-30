@@ -220,6 +220,7 @@ impl SessionOwner {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.send_request(move |pump| {
             Box::pin(async move {
+                let session_for_read = session_id.clone();
                 let res = pump
                     .db
                     .write(move |conn| {
@@ -231,11 +232,35 @@ impl SessionOwner {
                         )
                     })
                     .await;
+                if res.is_ok()
+                    && let Ok(summary) = pump
+                        .db
+                        .read(move |conn| {
+                            db_store::projection::latest_compaction(conn, &session_for_read)
+                        })
+                        .await
+                {
+                    pump.emit(SessionEvent::PinnedCompactionChanged {
+                        session_id: pump_session_id(&pump)?,
+                        summary,
+                    });
+                }
                 let _ = tx.send(res);
                 Ok(())
             })
         });
         rx.await.map_err(|_| DbError::ExecutorStopped)?
+    }
+
+    pub async fn compaction_prefix(
+        &self,
+    ) -> Result<Option<db_store::context_entries::CompactionPrefix>, DbError> {
+        let session_id = self.session_id.clone();
+        self.db
+            .read(move |conn| {
+                db_store::context_entries::prefix_before_latest_user(conn, &session_id)
+            })
+            .await
     }
 
     pub async fn load_active_context(

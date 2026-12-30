@@ -1068,6 +1068,12 @@ mod handoff_tests {
         format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n", head, done)
     }
 
+    fn text_with_usage(text: &str, usage: &serde_json::Value) -> String {
+        let head = serde_json::json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]});
+        let done = serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage": usage});
+        format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n", head, done)
+    }
+
     fn cache_usage() -> serde_json::Value {
         serde_json::json!({"prompt_tokens":60,"completion_tokens":5,"total_tokens":65,
             "prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":60})
@@ -2225,23 +2231,19 @@ mod handoff_tests {
         assert_eq!(requests.len(), 2);
         assert!(
             requests[0].contains("context_fold_threshold: 75%"),
-            "系统提示 [Environment] 必须宣告本会话折叠阈值"
-        );
-        assert!(!requests[0].contains(FOLD_NOTE), "第一轮没有任何东西可折叠");
-        assert!(requests[1].contains(FOLD_NOTE), "第二轮必须折叠工具结果");
-        assert!(
-            !requests[1].contains("不能为空"),
-            "折叠后原文不该再进模型上下文"
+            "系统提示 [Environment] 必须宣告本会话压缩阈值"
         );
         assert!(
-            requests[1].contains("[SYSTEM · HANDOFF REQUIRED] Context usage reached 80% (800 / 1000 tokens; threshold 75%)"),
-            "占用必须按 hit+miss 口径、使用用户配置阈值并输出严厉英文指令: {}",
-            requests[1]
+            !requests[1].contains(FOLD_NOTE),
+            "同轮压线不得再用工具结果折叠冒充压缩"
         );
-        assert!(requests[1].contains("MANDATORY ACTION: Call `handoff` NOW"));
         assert!(
-            timeline_tool_result(&state).contains("不能为空"),
-            "折叠只动模型投影，落库事实必须原样"
+            !requests[1].contains("[SYSTEM · HANDOFF REQUIRED]"),
+            "同轮压线不得改道成强制 handoff"
+        );
+        assert!(
+            requests[1].contains("不能为空"),
+            "未落水位前，工具结果必须仍在模型上下文里"
         );
         let watchdog = state["tail_blocks"]
             .as_array()
@@ -2253,7 +2255,80 @@ mod handoff_tests {
                     && entry["actor"] == "Api"
             })
             .count();
-        assert_eq!(watchdog, 1, "软硬合一后同轮只允许注入一条交接指令");
+        assert_eq!(watchdog, 0, "压缩水位不在同轮注入交接指令");
+    }
+
+    #[tokio::test]
+    async fn threshold_compacts_prior_turns_into_a_durable_watermark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let usage_80 = serde_json::json!({"prompt_tokens":60,"completion_tokens":5,"total_tokens":65,
+            "prompt_cache_hit_tokens":740,"prompt_cache_miss_tokens":60});
+        let h = harness(
+            dir.path(),
+            vec![
+                (200, text_with_usage("首轮完成", &usage_80)),
+                (200, text_body("先前工作已收束，待办是新任务")),
+                (200, text_body("次轮完成")),
+            ],
+            Vec::new(),
+            1000,
+            0.75,
+        )
+        .await;
+
+        h.loop_
+            .send_input(input("旧任务细节-MARKER"))
+            .expect("turn 1");
+        wait_until(&h.owners, idle_with_turns).await;
+
+        h.loop_.send_input(input("新任务")).expect("turn 2");
+        let state = wait_until(&h.owners, |value| {
+            value["activity"] == "idle"
+                && value["turns"]
+                    .as_array()
+                    .is_some_and(|turns| turns.len() >= 2)
+        })
+        .await;
+
+        let summary = state["pinned_compaction"]["summary"]
+            .as_str()
+            .filter(|summary| !summary.trim().is_empty())
+            .expect("超阈值必须把压缩摘要钉进快照，而不是只在内存里折叠工具结果");
+        let requests = h.requests.lock().unwrap().clone();
+        let compact_req = requests
+            .iter()
+            .find(|request| request.contains("[Compacted prior context summary]"))
+            .expect("压缩后的模型请求必须带上持久摘要");
+        assert!(
+            compact_req.contains(summary),
+            "请求里的摘要必须与落库摘要一致"
+        );
+        assert!(
+            !compact_req.contains("旧任务细节-MARKER"),
+            "水位之前的原文不得再进模型上下文"
+        );
+        assert!(compact_req.contains("新任务"));
+
+        let active = h
+            .owners
+            .get_or_create("SES-HANDOFF")
+            .load_active_context()
+            .await
+            .expect("active context");
+        let (_, entry) = active.compaction.expect("durable compaction watermark");
+        assert!(entry.covers_through_seq > 0);
+        assert!(entry.blocks_compacted >= 1);
+        let surviving = active
+            .messages
+            .iter()
+            .map(|message| message.text_content())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !surviving.contains("旧任务细节-MARKER"),
+            "水位必须从活跃上下文丢掉被覆盖的消息: {surviving}"
+        );
+        assert!(surviving.contains("新任务"));
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use qaqh_tool_core::model::{ContentPart, Message};
+use qaqh_tool_core::model::{ContentPart, Message, Role};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -162,6 +162,57 @@ pub fn append_compaction(
             content_refs: Vec::new(),
         },
     )
+}
+
+#[derive(Debug, Clone)]
+pub struct CompactionPrefix {
+    pub covers_through_seq: i64,
+    pub blocks_compacted: u64,
+    pub messages: Vec<Message>,
+}
+
+/// Messages strictly before the latest user message, above the current watermark.
+/// The latest user message stays in the active context as the uncompacted tail.
+pub fn prefix_before_latest_user(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<CompactionPrefix>, DbError> {
+    let watermark = latest_compaction(conn, session_id)?
+        .map(|(_, _, entry)| entry.covers_through_seq)
+        .unwrap_or(0);
+    let mut stmt = conn.prepare(
+        "SELECT seq, entry_id, payload_json
+         FROM context_entries
+         WHERE session_id = ?1 AND seq > ?2 AND kind = 'message'
+         ORDER BY seq ASC",
+    )?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map(params![session_id, watermark], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.len() < 2 {
+        return Ok(None);
+    }
+    let mut loaded = Vec::with_capacity(rows.len());
+    for (seq, entry_id, payload_json) in rows {
+        let message: Message = serde_json::from_str(&payload_json)
+            .map_err(|error| DbError::Corrupt(format!("context entry {entry_id}: {error}")))?;
+        loaded.push((seq, message));
+    }
+    if loaded.last().is_none_or(|(_, message)| message.role != Role::User) {
+        return Ok(None);
+    }
+    loaded.pop();
+    let Some((covers_through_seq, _)) = loaded.last() else {
+        return Ok(None);
+    };
+    let blocks_compacted = u64::try_from(loaded.len()).unwrap_or(u64::MAX);
+    Ok(Some(CompactionPrefix {
+        covers_through_seq: *covers_through_seq,
+        blocks_compacted,
+        messages: loaded.into_iter().map(|(_, message)| message).collect(),
+    }))
 }
 
 pub fn latest_compaction(

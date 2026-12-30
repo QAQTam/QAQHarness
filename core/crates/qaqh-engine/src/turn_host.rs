@@ -89,6 +89,35 @@ impl SessionLoop {
         let mut messages = hydrate_context_messages(&self.session_id(), active);
         crate::tool_discovery::restore_discovered_from_context(self, &messages);
 
+        if let Some(usage) = self.last_context()
+            && crate::context_compact::over_threshold(&usage, self.current_spec().auto_compact_threshold)
+        {
+            match crate::context_compact::write_watermark(self).await {
+                Ok(true) => {
+                    let active = match sink.load_active_context().await {
+                        Ok(active) => active,
+                        Err(error) => {
+                            return Next::FailTurn(
+                                "context_assembly_failed".to_string(),
+                                error.to_string(),
+                            );
+                        }
+                    };
+                    messages = hydrate_context_messages(&self.session_id(), active);
+                    *self
+                        .last_occupancy
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    log::error!(
+                        "[compact] {} watermark not advanced: {error}",
+                        self.session_id()
+                    );
+                }
+            }
+        }
         let carried = self.last_context();
         if carried.is_some() {
             self.engine.observe_occupancy(carried);

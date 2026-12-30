@@ -49,18 +49,6 @@ pub(crate) async fn provider_phase(loop_: &SessionLoop, turn_id: &TurnId, round:
     for text in steers {
         push_user_message(loop_, turn_id, text, None).await;
     }
-    if let Some(usage) = loop_.last_context()
-        && let Some(reminder) = crate::handoff::soft_handoff_reminder(
-            usage.used_tokens,
-            usage.window_tokens,
-            loop_.current_spec().soft_handoff_tokens,
-        )
-        && !loop_
-            .soft_handoff_sent
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-    {
-        push_user_message(loop_, turn_id, reminder, None).await;
-    }
     if !widget_contexts.is_empty() {
 
         let payload =
@@ -478,11 +466,10 @@ fn note_context(loop_: &SessionLoop, outcome: &ProviderOutcome) {
     if let Some(usage) = outcome.usage.as_ref() {
         let used = crate::handoff::total_input(usage);
         crate::handoff::note_accepted(base_url, model, used, declared);
-        let window = crate::handoff::effective_window(base_url, model, declared);
-        let occupancy = crate::handoff::occupancy(usage, window);
+        let occupancy = crate::handoff::occupancy(usage, declared);
         {
             let mut sm = loop_.engine.sm.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sm.observe_effective_window(window);
+            sm.observe_effective_window(declared);
             sm.observe_occupancy(occupancy.clone());
         }
         *loop_

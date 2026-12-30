@@ -45,9 +45,6 @@ pub struct PersistentConfig {
     pub auto_compact_threshold: Option<f64>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub soft_handoff_tokens: Option<u32>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<PersistentMcpConfig>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,17 +243,20 @@ impl ConfigStore {
             return Ok(None);
         };
 
-        if let Ok(mut doc) = toml::from_str::<toml::Value>(&data)
-            && doc
-                .as_table_mut()
-                .is_some_and(|table| table.remove("subagent").is_some())
-        {
-            let stripped = toml::to_string_pretty(&doc)
-                .map_err(|error| format!("config.toml 迁移序列化失败: {error}"))?;
-            if !self.write_content(&stripped) {
-                eprintln!("ConfigStore: 退役 [subagent] 段迁移写回失败（内存按已剥离加载）");
+        if let Ok(mut doc) = toml::from_str::<toml::Value>(&data) {
+            let removed = doc.as_table_mut().is_some_and(|table| {
+                let subagent = table.remove("subagent").is_some();
+                let soft_handoff = table.remove("soft_handoff_tokens").is_some();
+                subagent || soft_handoff
+            });
+            if removed {
+                let stripped = toml::to_string_pretty(&doc)
+                    .map_err(|error| format!("config.toml 迁移序列化失败: {error}"))?;
+                if !self.write_content(&stripped) {
+                    eprintln!("ConfigStore: 退役配置键迁移写回失败（内存按已剥离加载）");
+                }
+                data = stripped;
             }
-            data = stripped;
         }
         toml::from_str(&data).map(Some).map_err(|error| {
             format!("config.toml 无法解析——配置格式已更新或文件损坏，请重新配置: {error}")

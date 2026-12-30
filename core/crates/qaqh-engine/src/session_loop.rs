@@ -58,8 +58,6 @@ pub struct SessionLoop {
     #[cfg_attr(not(feature = "ptc"), allow(dead_code))]
     pub(crate) ptc_host: crate::ptc_host::SessionPtcHost,
 
-    pub(crate) soft_handoff_sent: std::sync::atomic::AtomicBool,
-
     #[cfg_attr(not(feature = "ptc"), allow(dead_code))]
     weak_self: std::sync::OnceLock<std::sync::Weak<SessionLoop>>,
 }
@@ -95,7 +93,6 @@ impl SessionLoop {
             suspend_answer: Arc::new(Mutex::new(None)),
             successor_hook: RwLock::new(None),
             ptc_host: crate::ptc_host::SessionPtcHost::default(),
-            soft_handoff_sent: std::sync::atomic::AtomicBool::new(false),
             weak_self: std::sync::OnceLock::new(),
         });
 

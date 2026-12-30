@@ -130,8 +130,7 @@ pub fn provider_spec(
     }
     let mut spec = ProviderRequestSpec::new(provider, config.max_tokens)
         .with_credential(config.credential)
-        .with_context(config.context_length, config.auto_compact_threshold)
-        .with_soft_handoff_tokens(config.soft_handoff_tokens);
+        .with_context(config.context_length, config.auto_compact_threshold);
     if !tools.is_empty() {
         spec = spec.with_tools(tools);
     }

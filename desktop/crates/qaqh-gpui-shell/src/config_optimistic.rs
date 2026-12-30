@@ -23,9 +23,6 @@ pub(crate) fn apply(config: &mut ConfigDto, patch: &ConfigPatch) {
     if let Some(value) = patch.auto_compact_threshold {
         config.auto_compact_threshold = value;
     }
-    if let Some(value) = patch.soft_handoff_tokens {
-        config.soft_handoff_tokens = value;
-    }
     if let Some(level) = patch
         .permission_level
         .and_then(|level| u8::try_from(level).ok())
@@ -98,7 +95,6 @@ mod tests {
             &mut config,
             &ConfigPatch {
                 auto_compact_threshold: Some(0.82),
-                soft_handoff_tokens: Some(12_000),
                 permission_level: Some(3),
                 tool_allowlist_enabled: Some(true),
                 tool_allowlist: Some(vec!["read_file".into(), "write_file".into()]),
@@ -121,7 +117,6 @@ mod tests {
             },
         );
         assert!((config.auto_compact_threshold - 0.82).abs() < f64::EPSILON);
-        assert_eq!(config.soft_handoff_tokens, 12_000);
         assert_eq!(config.permission_level, 3);
         assert!(config.tool_allowlist_enabled);
         assert_eq!(

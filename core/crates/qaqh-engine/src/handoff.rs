@@ -316,29 +316,6 @@ Required `handoff_doc` sections:\n\
 Omit `AGENTS.md`/system rules (reloaded fresh) and the full modified-file list (kernel attaches it).";
 
 #[must_use]
-pub fn soft_handoff_reminder(
-    used_tokens: u32,
-    window_tokens: u32,
-    soft_handoff_tokens: u32,
-) -> Option<String> {
-    if soft_handoff_tokens == 0 {
-        return None;
-    }
-    let usage = ContextUsage::new(used_tokens, window_tokens)?;
-    if usage.used_tokens < soft_handoff_tokens {
-        return None;
-    }
-    Some(format!(
-        "[Context notice] Used {}k/{}k tokens ({}%), reaching your soft handoff threshold ({}k). \
-         Consider calling `handoff` at the next clean milestone.\n{HANDOFF_TEMPLATE}",
-        usage.used_tokens / 1000,
-        usage.window_tokens / 1000,
-        usage.used_pct(),
-        soft_handoff_tokens / 1000,
-    ))
-}
-
-#[must_use]
 pub fn threshold_pct(auto_compact_threshold: f64) -> Option<u16> {
     if !auto_compact_threshold.is_finite() || auto_compact_threshold <= 0.0 {
         return None;
@@ -495,19 +472,6 @@ mod tests {
                 .count(),
             1
         );
-    }
-
-    #[test]
-    fn soft_handoff_reminder_fires_only_at_or_above_configured_threshold() {
-        assert!(soft_handoff_reminder(400_000, 1_048_576, 0).is_none());
-        assert!(soft_handoff_reminder(350_000, 1_048_576, 400_000).is_none());
-        assert!(soft_handoff_reminder(400_000, 0, 400_000).is_none());
-        let msg = soft_handoff_reminder(400_000, 1_048_576, 400_000)
-            .expect("must fire once soft threshold is reached");
-        assert!(msg.contains("400k/1048k"), "{msg}");
-        assert!(msg.contains("handoff"), "{msg}");
-        assert!(msg.contains("Goal & Constraints"), "{msg}");
-        assert!(msg.contains("Pending & Next Steps"), "{msg}");
     }
 
     #[test]

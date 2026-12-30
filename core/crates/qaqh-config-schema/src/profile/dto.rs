@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct ConfigDto {
     pub auto_compact_threshold: f64,
-    pub soft_handoff_tokens: u32,
     pub permission_level: u8,
     pub lang: Option<String>,
     pub font_family: String,
@@ -99,9 +98,6 @@ pub struct ConfigPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
 
     pub auto_compact_threshold: Option<f64>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub soft_handoff_tokens: Option<u32>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_level: Option<u64>,
@@ -301,7 +297,6 @@ mod tests {
     fn dto_parses_the_full_wire_shape() {
         let payload = json!({
             "autoCompactThreshold": 0.95,
-            "softHandoffTokens": 350000,
             "permissionLevel": 4,
             "lang": null,
             "fontFamily": "",
@@ -324,7 +319,6 @@ mod tests {
         let dto: ConfigDto = serde_json::from_value(payload).expect("完整 wire 形状必须可解析");
         assert_eq!(dto.permission_level, 4);
         assert!((dto.auto_compact_threshold - 0.95).abs() < f64::EPSILON);
-        assert_eq!(dto.soft_handoff_tokens, 350_000);
         assert!(dto.goals.enabled);
         assert_eq!(dto.goals.max_token_budget, None);
         assert_eq!(dto.exec.default_shell.as_deref(), Some("bash"));
@@ -344,7 +338,6 @@ mod tests {
     fn patch_roundtrip_with_nested_goals() {
         let patch = ConfigPatch {
             auto_compact_threshold: Some(0.95),
-            soft_handoff_tokens: Some(400_000),
             goals: Some(GoalsPatch {
                 enabled: Some(true),
                 max_token_budget: Some(Some(4096)),
@@ -353,7 +346,6 @@ mod tests {
         };
         let v = serde_json::to_value(&patch).expect("serialize");
         assert_eq!(v["autoCompactThreshold"], json!(0.95));
-        assert_eq!(v["softHandoffTokens"], json!(400_000));
         assert_eq!(v["goals"]["enabled"], json!(true));
         assert_eq!(v["goals"]["maxTokenBudget"], json!(4096));
 
