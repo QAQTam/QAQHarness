@@ -170,8 +170,8 @@ mod tests {
                 let store = root_view
                     .downcast::<SessionStore>()
                     .expect("root is SessionStore");
-                let gh_ref = parse_url("https://github.com/openai/codex/pull/1")
-                    .expect("valid github url");
+                let gh_ref =
+                    parse_url("https://github.com/openai/codex/pull/1").expect("valid github url");
                 store.update(cx, |_, cx| {
                     // Use synchronous begin_fetch so no background tokio HTTP task wakes TestScheduler.
                     let key = begin_fetch(&gh_ref, true, false, &cx.weak_entity(), cx);

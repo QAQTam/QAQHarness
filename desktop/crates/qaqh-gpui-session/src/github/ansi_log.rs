@@ -147,11 +147,8 @@ pub(super) fn append_log_block(
             .child("暂无日志输出")
             .into_any_element()
     } else {
-        let mut sel = SelectableText::new(
-            SharedString::from(format!("{id}-sel")),
-            parsed.plain,
-        )
-        .selection_color(t.selection_wash);
+        let mut sel = SelectableText::new(SharedString::from(format!("{id}-sel")), parsed.plain)
+            .selection_color(t.selection_wash);
         if !parsed.highlights.is_empty() {
             sel = sel.highlights(parsed.highlights);
         }
@@ -400,11 +397,8 @@ fn apply_sgr(params: &str, ansi16: &[Hsla; 16], state: &mut AnsiState) {
                         && let (Some(&r), Some(&g), Some(&b)) =
                             (codes.get(i + 2), codes.get(i + 3), codes.get(i + 4))
                     {
-                        let color = rgb_to_hsla(
-                            r.min(255) as u8,
-                            g.min(255) as u8,
-                            b.min(255) as u8,
-                        );
+                        let color =
+                            rgb_to_hsla(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
                         if is_fg {
                             state.fg = Some(color);
                         } else {
@@ -478,7 +472,10 @@ mod tests {
         // Timestamp + bold bright green " Downloaded" + 256-color "警告" + truecolor "ERR".
         assert_eq!(parsed.highlights.len(), 4);
         assert_eq!(parsed.highlights[0].1.color, Some(palette.faint));
-        assert_eq!(parsed.highlights[1].1.font_weight, Some(FontWeight::SEMIBOLD));
+        assert_eq!(
+            parsed.highlights[1].1.font_weight,
+            Some(FontWeight::SEMIBOLD)
+        );
         assert!(parsed.highlights[1].1.color.is_some());
         for (range, _) in &parsed.highlights {
             assert!(parsed.plain.is_char_boundary(range.start));

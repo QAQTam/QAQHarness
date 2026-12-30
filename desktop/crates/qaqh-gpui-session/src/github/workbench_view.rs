@@ -81,42 +81,38 @@ impl Render for GitHubWorkbenchView {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .children(GitHubWorkbenchTab::ALL.into_iter().map(|tab| {
-                            let active = active_tab == tab;
-                            let count = match tab {
-                                GitHubWorkbenchTab::Actions => None,
-                                GitHubWorkbenchTab::Pulls if pr_count > 0 => Some(pr_count),
-                                GitHubWorkbenchTab::Issues if issue_count > 0 => Some(issue_count),
-                                GitHubWorkbenchTab::Releases if rel_count > 0 => Some(rel_count),
-                                _ => None,
-                            };
-                            let label = match count {
-                                Some(n) => format!("{} ({n})", tab.label()),
-                                None => tab.label().to_owned(),
-                            };
-                            div()
-                                .id(SharedString::from(format!("gh-wb-tab-{}", tab.label())))
-                                .px_2p5()
-                                .py_1()
-                                .rounded(px(RADIUS_CHIP))
-                                .text_xs()
-                                .cursor_pointer()
-                                .when(active, |el| el.bg(t.accent_soft).text_color(t.accent))
-                                .when(!active, |el| {
-                                    el.text_color(t.dim)
-                                        .hover(|s| s.bg(t.hover).text_color(t.text))
-                                })
-                                .on_click(cx.listener(move |store, _, _, cx| {
-                                    store.set_github_wb_tab(tab, cx);
-                                }))
-                                .child(SharedString::from(label))
-                        })),
-                )
+                .child(div().flex().items_center().gap_1().children(
+                    GitHubWorkbenchTab::ALL.into_iter().map(|tab| {
+                        let active = active_tab == tab;
+                        let count = match tab {
+                            GitHubWorkbenchTab::Actions => None,
+                            GitHubWorkbenchTab::Pulls if pr_count > 0 => Some(pr_count),
+                            GitHubWorkbenchTab::Issues if issue_count > 0 => Some(issue_count),
+                            GitHubWorkbenchTab::Releases if rel_count > 0 => Some(rel_count),
+                            _ => None,
+                        };
+                        let label = match count {
+                            Some(n) => format!("{} ({n})", tab.label()),
+                            None => tab.label().to_owned(),
+                        };
+                        div()
+                            .id(SharedString::from(format!("gh-wb-tab-{}", tab.label())))
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(RADIUS_CHIP))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(active, |el| el.bg(t.accent_soft).text_color(t.accent))
+                            .when(!active, |el| {
+                                el.text_color(t.dim)
+                                    .hover(|s| s.bg(t.hover).text_color(t.text))
+                            })
+                            .on_click(cx.listener(move |store, _, _, cx| {
+                                store.set_github_wb_tab(tab, cx);
+                            }))
+                            .child(SharedString::from(label))
+                    }),
+                ))
                 .child(
                     div()
                         .flex()

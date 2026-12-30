@@ -111,7 +111,12 @@ impl LiveTailState {
     }
 
     fn push_line(lines: &mut VecDeque<String>, line: String) -> bool {
-        if lines.iter().rev().take(DEDUP_TAIL).any(|existing| existing == &line) {
+        if lines
+            .iter()
+            .rev()
+            .take(DEDUP_TAIL)
+            .any(|existing| existing == &line)
+        {
             return false;
         }
         while lines.len() >= MAX_LIVE_LOG_LINES {
@@ -204,7 +209,10 @@ pub(super) fn desired_tail_jobs(active_ids: &[u64], selected: Option<u64>) -> Ve
 
 enum TailPlan {
     Idle,
-    Unresolved { slug: RepoSlug, run_id: u64 },
+    Unresolved {
+        slug: RepoSlug,
+        run_id: u64,
+    },
     Jobs {
         slug: RepoSlug,
         run_id: u64,
@@ -271,7 +279,13 @@ impl SessionStore {
                     self.github.live_tail.detach_static(run_id, job_id);
                     self.preload_static_log(job_id);
                 }
-                if self.github.live_tail.slots.iter().any(|slot| slot.alive_connected) {
+                if self
+                    .github
+                    .live_tail
+                    .slots
+                    .iter()
+                    .any(|slot| slot.alive_connected)
+                {
                     self.github.live_tail.alive_connected = true;
                 }
             }
@@ -387,7 +401,8 @@ impl SessionStore {
                 steps: Vec::new(),
                 lines: VecDeque::new(),
             });
-        self.github.live_tail.next_generation = self.github.live_tail.next_generation.wrapping_add(1);
+        self.github.live_tail.next_generation =
+            self.github.live_tail.next_generation.wrapping_add(1);
         let generation = self.github.live_tail.next_generation;
         let (ui_tx, mut ui_rx) = futures::channel::mpsc::unbounded::<LiveEvent>();
         let client = shared_client();
@@ -466,17 +481,22 @@ impl SessionStore {
         ev: LiveEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(index) = self.github.live_tail.slots.iter().position(|slot| {
-            slot.job_id == job_id && slot.generation == generation
-        }) else {
+        let Some(index) = self
+            .github
+            .live_tail
+            .slots
+            .iter()
+            .position(|slot| slot.job_id == job_id && slot.generation == generation)
+        else {
             return false;
         };
         let project = self.github.live_tail.job_id == job_id;
         match ev {
             LiveEvent::StepsUpdated(steps) => {
-                let label = steps.iter().find(|step| step.status.is_active()).map(|active| {
-                    format!("#{} {}", active.number, active.name)
-                });
+                let label = steps
+                    .iter()
+                    .find(|step| step.status.is_active())
+                    .map(|active| format!("#{} {}", active.number, active.name));
                 let slot = &mut self.github.live_tail.slots[index];
                 slot.degraded = None;
                 if let Some(label) = label.clone() {

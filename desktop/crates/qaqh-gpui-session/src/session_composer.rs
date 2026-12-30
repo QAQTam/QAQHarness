@@ -248,9 +248,7 @@ mod tests {
     /// 宪法 #12 红→绿反证：`SessionStore::new` 构造期间（实体槽位已 reserve 但尚未 insert）
     /// 嵌套构造独立 `Composer` 绝不能反向读取 `SessionStore` 触发双重借用 panic。
     #[gpui_kit::test]
-    fn session_store_construction_does_not_reenter_entity_map(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn session_store_construction_does_not_reenter_entity_map(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             qaqh_gpui_kit::settings::init(cx);
             gpui_kit::init(cx);

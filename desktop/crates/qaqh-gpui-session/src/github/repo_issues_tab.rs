@@ -6,9 +6,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, px};
+use qaqh_github::types::{IssueFilter, IssueState};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL};
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_github::types::{IssueFilter, IssueState};
 
 use crate::store::SessionStore;
 
@@ -37,36 +37,32 @@ pub(super) fn render_issues_tab(
         .justify_between()
         .gap_1()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .children(
-                    [IssueFilter::Open, IssueFilter::Closed, IssueFilter::All]
-                        .into_iter()
-                        .map(|filter| {
-                            let active = active_filter == filter;
-                            div()
-                                .id(SharedString::from(format!(
-                                    "gh-issue-filter-{}",
-                                    filter.as_query_str()
-                                )))
-                                .px_2()
-                                .py_0p5()
-                                .rounded(px(RADIUS_CHIP))
-                                .text_xs()
-                                .cursor_pointer()
-                                .when(active, |el| el.bg(t.accent_soft).text_color(t.accent))
-                                .when(!active, |el| {
-                                    el.text_color(t.dim)
-                                        .hover(|s| s.bg(t.hover).text_color(t.text))
-                                })
-                                .on_click(cx.listener(move |store, _, _, cx| {
-                                    store.set_github_issue_filter(filter, cx);
-                                }))
-                                .child(filter.label())
-                        }),
-                ),
+            div().flex().items_center().gap_1().children(
+                [IssueFilter::Open, IssueFilter::Closed, IssueFilter::All]
+                    .into_iter()
+                    .map(|filter| {
+                        let active = active_filter == filter;
+                        div()
+                            .id(SharedString::from(format!(
+                                "gh-issue-filter-{}",
+                                filter.as_query_str()
+                            )))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(RADIUS_CHIP))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(active, |el| el.bg(t.accent_soft).text_color(t.accent))
+                            .when(!active, |el| {
+                                el.text_color(t.dim)
+                                    .hover(|s| s.bg(t.hover).text_color(t.text))
+                            })
+                            .on_click(cx.listener(move |store, _, _, cx| {
+                                store.set_github_issue_filter(filter, cx);
+                            }))
+                            .child(filter.label())
+                    }),
+            ),
         )
         .child(icon_action(
             "gh-issue-new-toggle",
@@ -188,11 +184,7 @@ pub(super) fn render_issues_tab(
         .into_any_element()
 }
 
-fn render_create_form(
-    store: &SessionStore,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
+fn render_create_form(store: &SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
     let repo = &store.github.repo;
     let title_input = repo.issue_title_input.clone();
     let body_input = repo.issue_body_input.clone();
@@ -229,43 +221,42 @@ fn render_create_form(
                     }),
                 )),
         )
-        .when_some(title_input, |el, input| el.child(Input::new(&input).small()))
+        .when_some(title_input, |el, input| {
+            el.child(Input::new(&input).small())
+        })
         .when_some(body_input, |el, input| {
             el.child(div().min_h(px(160.)).child(Textarea::new(&input).small()))
         })
         .when_some(repo.write_notice.clone(), |el, note| {
-            el.child(div().text_xs().text_color(t.dim).child(SharedString::from(note)))
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(t.dim)
+                    .child(SharedString::from(note)),
+            )
         })
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .id("gh-issue-create-submit")
-                        .px_3()
-                        .py_1p5()
-                        .rounded(px(RADIUS_CHIP))
-                        .bg(t.accent_soft)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.accent)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover))
-                        .on_click(cx.listener(|store, _, window, cx| {
-                            store.submit_github_issue(window, cx);
-                        }))
-                        .child(if busy { "提交中…" } else { "发布 Issue" }),
-                ),
+            div().flex().items_center().gap_2().child(
+                div()
+                    .id("gh-issue-create-submit")
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(RADIUS_CHIP))
+                    .bg(t.accent_soft)
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .on_click(cx.listener(|store, _, window, cx| {
+                        store.submit_github_issue(window, cx);
+                    }))
+                    .child(if busy { "提交中…" } else { "发布 Issue" }),
+            ),
         )
 }
 
-fn render_issue_detail(
-    store: &SessionStore,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
+fn render_issue_detail(store: &SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
     let host = super::markdown_body::MdHost::capture(store, cx);
     let repo = &store.github.repo;
     let mut pane = div().flex_1().min_w_0().min_h_0().flex().flex_col();
@@ -318,7 +309,10 @@ fn render_issue_detail(
                                 .text_sm()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(t.text)
-                                .child(SharedString::from(format!("#{} {}", issue.number, issue.title))),
+                                .child(SharedString::from(format!(
+                                    "#{} {}",
+                                    issue.number, issue.title
+                                ))),
                         ),
                 )
                 .child(
@@ -328,7 +322,11 @@ fn render_issue_detail(
                         .gap_1()
                         .flex_shrink_0()
                         .when(repo.issue_detail_loading || repo.write_busy, |el| {
-                            el.child(spin_icon(SharedString::from("gh-issue-spin"), t.accent, true))
+                            el.child(spin_icon(
+                                SharedString::from("gh-issue-spin"),
+                                t.accent,
+                                true,
+                            ))
                         })
                         .child(
                             div()
@@ -472,7 +470,11 @@ fn render_issue_detail(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().min_h(px(72.)).child(Textarea::new(&comment_input).small()))
+                .child(
+                    div()
+                        .min_h(px(72.))
+                        .child(Textarea::new(&comment_input).small()),
+                )
                 .child(
                     div()
                         .flex()

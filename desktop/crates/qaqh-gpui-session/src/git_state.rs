@@ -32,7 +32,9 @@ enum GitOp {
     WorktreeCreate,
     WorktreeBind,
     WorktreeUnbind,
-    WorktreeRemove { worktree_id: String },
+    WorktreeRemove {
+        worktree_id: String,
+    },
     Diff {
         path: Option<String>,
         expected_gen: u64,
@@ -1061,7 +1063,10 @@ mod tests {
             .remove_worktree(&sid(), "wt-dirty".into(), false, &tx)
             .expect("rm req");
         assert!(state.worktree_action_pending);
-        state.apply_response(rm, Err("worktree `wt-dirty` has uncommitted changes".into()));
+        state.apply_response(
+            rm,
+            Err("worktree `wt-dirty` has uncommitted changes".into()),
+        );
         assert!(!state.worktree_action_pending);
         assert_eq!(state.force_remove_candidate.as_deref(), Some("wt-dirty"));
 

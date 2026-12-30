@@ -160,7 +160,11 @@ fn ensure_commit_input(
     entity
 }
 
-fn render_summary_bar(store: &mut SessionStore, t: &Palette, cx: &mut Context<SessionStore>) -> Div {
+fn render_summary_bar(
+    store: &mut SessionStore,
+    t: &Palette,
+    cx: &mut Context<SessionStore>,
+) -> Div {
     let status = store.git_state.status.as_ref();
     let loading = store.git_state.status_loading;
     let err = store.git_state.status_error.clone();
@@ -432,7 +436,9 @@ fn render_file_rail(store: &SessionStore, t: &Palette, cx: &mut Context<SessionS
                         .text_color(if active { t.text } else { t.dim })
                         .child(SharedString::from(short_name)),
                 )
-                .child(crate::git_sync_ui::render_file_stage_button(idx, file, t, cx)),
+                .child(crate::git_sync_ui::render_file_stage_button(
+                    idx, file, t, cx,
+                )),
         );
     }
 

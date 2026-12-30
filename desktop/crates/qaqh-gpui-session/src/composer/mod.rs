@@ -350,8 +350,7 @@ impl Composer {
     }
 
     fn reject_acp_attachment(&mut self, cx: &mut Context<Self>) {
-        self.local_error =
-            Some("外部 ACP 引擎暂不支持图片或文件附件，请改用 @路径引用".into());
+        self.local_error = Some("外部 ACP 引擎暂不支持图片或文件附件，请改用 @路径引用".into());
         cx.notify();
     }
 

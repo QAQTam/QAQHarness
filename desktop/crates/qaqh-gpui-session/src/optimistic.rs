@@ -196,11 +196,7 @@ mod tests {
         with_store(cx, |store, window, cx| {
             store.set_composer_text("检查一下", window, cx);
             assert_eq!(store.composer_send(window, cx), None);
-            assert_eq!(
-                store.composer_text(cx),
-                "",
-                "发送同帧输入框必须清空"
-            );
+            assert_eq!(store.composer_text(cx), "", "发送同帧输入框必须清空");
             let pending = store.pending_send.clone().expect("pending send recorded");
             assert_eq!(pending.text, "检查一下");
             assert_eq!(

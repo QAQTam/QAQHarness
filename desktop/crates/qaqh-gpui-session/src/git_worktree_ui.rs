@@ -9,8 +9,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FontWeight, SharedString, WeakEntity, Window, div,
-    px,
+    Anchor, AnyElement, Context, Div, Entity, FontWeight, SharedString, WeakEntity, Window, div, px,
 };
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, RADIUS_POPOVER, shadow_popover, soft};
 use qaqh_gpui_kit::theme::Palette;
@@ -324,8 +323,10 @@ fn render_popover_body(
                                 })
                         })
                         .tooltip(|window, cx| {
-                            Tooltip::new("基于当前 HEAD 新建分支并创建托管 worktree，同时绑定此会话")
-                                .build(window, cx)
+                            Tooltip::new(
+                                "基于当前 HEAD 新建分支并创建托管 worktree，同时绑定此会话",
+                            )
+                            .build(window, cx)
                         })
                         .child(
                             Icon::new(IconName::Plus)
@@ -348,7 +349,11 @@ fn render_section_title(title: &'static str, t: &Palette) -> Div {
         .child(title)
 }
 
-fn render_branches_section(weak: &WeakEntity<SessionStore>, snap: &PopoverSnapshot, t: &Palette) -> Div {
+fn render_branches_section(
+    weak: &WeakEntity<SessionStore>,
+    snap: &PopoverSnapshot,
+    t: &Palette,
+) -> Div {
     let mut section = div()
         .flex()
         .flex_col()
@@ -417,9 +422,11 @@ fn render_branches_section(weak: &WeakEntity<SessionStore>, snap: &PopoverSnapsh
                     .on_click(move |_, _, cx| {
                         let target = name.clone();
                         let _ = weak_switch.update(cx, |store, cx| {
-                            store
-                                .git_state
-                                .checkout_branch(&store.session_id, target, &store.requests);
+                            store.git_state.checkout_branch(
+                                &store.session_id,
+                                target,
+                                &store.requests,
+                            );
                             cx.notify();
                         });
                     })
@@ -652,16 +659,17 @@ fn render_worktrees_section(
                             .items_center()
                             .justify_center()
                             .when(!snap.action_pending, |el| {
-                                el.cursor_pointer()
-                                    .hover(|s| s.bg(t.hover))
-                                    .on_click(move |_, _, cx| {
+                                el.cursor_pointer().hover(|s| s.bg(t.hover)).on_click(
+                                    move |_, _, cx| {
                                         let _ = weak_unbind.update(cx, |store, cx| {
-                                            store
-                                                .git_state
-                                                .unbind_worktree(&store.session_id, &store.requests);
+                                            store.git_state.unbind_worktree(
+                                                &store.session_id,
+                                                &store.requests,
+                                            );
                                             cx.notify();
                                         });
-                                    })
+                                    },
+                                )
                             })
                             .tooltip(|window, cx| {
                                 Tooltip::new("解绑当前会话（回到主工作区）").build(window, cx)
@@ -733,7 +741,9 @@ fn render_worktrees_section(
                                         });
                                     })
                             })
-                            .tooltip(|window, cx| Tooltip::new("移除托管 worktree").build(window, cx))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("移除托管 worktree").build(window, cx)
+                            })
                             .child(
                                 Icon::new(IconName::Trash)
                                     .with_size(Size::XSmall)

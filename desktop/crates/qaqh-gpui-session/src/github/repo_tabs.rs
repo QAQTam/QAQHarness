@@ -6,10 +6,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, px};
+use qaqh_github::types::{PullDetail, PullFile, PullFilter, PullReview, PullState, ReviewState};
 use qaqh_gpui_kit::fonts::mono_font_family;
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_github::types::{PullDetail, PullFile, PullFilter, PullReview, PullState, ReviewState};
 
 use crate::store::SessionStore;
 
@@ -54,11 +54,7 @@ pub(super) fn icon_action(
 }
 
 pub(super) fn state_hint(text: impl Into<SharedString>, t: &Palette) -> Div {
-    div()
-        .p_4()
-        .text_xs()
-        .text_color(t.dim)
-        .child(text.into())
+    div().p_4().text_xs().text_color(t.dim).child(text.into())
 }
 
 pub(super) fn short_date(raw: &str) -> String {
@@ -105,7 +101,10 @@ pub(super) fn render_pulls_tab(
                 .map(|filter| {
                     let active = active_filter == filter;
                     div()
-                        .id(SharedString::from(format!("gh-pr-filter-{}", filter.as_query_str())))
+                        .id(SharedString::from(format!(
+                            "gh-pr-filter-{}",
+                            filter.as_query_str()
+                        )))
                         .px_2()
                         .py_0p5()
                         .rounded(px(RADIUS_CHIP))
@@ -113,7 +112,8 @@ pub(super) fn render_pulls_tab(
                         .cursor_pointer()
                         .when(active, |el| el.bg(t.accent_soft).text_color(t.accent))
                         .when(!active, |el| {
-                            el.text_color(t.dim).hover(|s| s.bg(t.hover).text_color(t.text))
+                            el.text_color(t.dim)
+                                .hover(|s| s.bg(t.hover).text_color(t.text))
                         })
                         .on_click(cx.listener(move |store, _, _, cx| {
                             store.set_github_pull_filter(filter, cx);
@@ -346,11 +346,22 @@ fn render_pull_detail(
                 .child(
                     div()
                         .font_family(mono_font_family())
-                        .child(SharedString::from(format!("{} → {}", pr.head_ref, pr.base_ref))),
+                        .child(SharedString::from(format!(
+                            "{} → {}",
+                            pr.head_ref, pr.base_ref
+                        ))),
                 )
                 .child(SharedString::from(format!("@{}", pr.author)))
-                .child(div().text_color(t.ok).child(SharedString::from(format!("+{}", pr.additions))))
-                .child(div().text_color(t.bad).child(SharedString::from(format!("-{}", pr.deletions))))
+                .child(
+                    div()
+                        .text_color(t.ok)
+                        .child(SharedString::from(format!("+{}", pr.additions))),
+                )
+                .child(
+                    div()
+                        .text_color(t.bad)
+                        .child(SharedString::from(format!("-{}", pr.deletions))),
+                )
                 .child(SharedString::from(format!("{} 文件", pr.changed_files))),
         );
 
@@ -375,17 +386,13 @@ fn render_pull_detail(
     }
 
     if !reviews.is_empty() {
-        let mut box_el = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.dim)
-                    .child(SharedString::from(format!("Reviews ({})", reviews.len()))),
-            );
+        let mut box_el = div().flex().flex_col().gap_1p5().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.dim)
+                .child(SharedString::from(format!("Reviews ({})", reviews.len()))),
+        );
         for r in reviews {
             let color = review_color(r.state, t);
             box_el = box_el.child(
@@ -403,7 +410,12 @@ fn render_pull_detail(
                             .items_center()
                             .gap_2()
                             .text_xs()
-                            .child(div().font_weight(FontWeight::MEDIUM).text_color(t.text).child(SharedString::from(format!("@{}", r.author))))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text)
+                                    .child(SharedString::from(format!("@{}", r.author))),
+                            )
                             .child(chip(r.state.label(), color)),
                     )
                     .when(!r.body.trim().is_empty(), |el| {
@@ -415,17 +427,13 @@ fn render_pull_detail(
     }
 
     if !files.is_empty() {
-        let mut files_el = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.dim)
-                    .child(SharedString::from(format!("变更文件 ({})", files.len()))),
-            );
+        let mut files_el = div().flex().flex_col().gap_2().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.dim)
+                .child(SharedString::from(format!("变更文件 ({})", files.len()))),
+        );
         for f in files {
             let mut card = div()
                 .rounded(px(RADIUS_CONTROL))
@@ -441,7 +449,11 @@ fn render_pull_detail(
                         .items_center()
                         .gap_2()
                         .text_xs()
-                        .child(Icon::new(IconName::FileDiff).with_size(Size::XSmall).text_color(t.dim))
+                        .child(
+                            Icon::new(IconName::FileDiff)
+                                .with_size(Size::XSmall)
+                                .text_color(t.dim),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -452,8 +464,16 @@ fn render_pull_detail(
                                 .child(SharedString::from(f.filename.clone())),
                         )
                         .child(chip(f.status.clone(), t.dim))
-                        .child(div().text_color(t.ok).child(SharedString::from(format!("+{}", f.additions))))
-                        .child(div().text_color(t.bad).child(SharedString::from(format!("-{}", f.deletions)))),
+                        .child(
+                            div()
+                                .text_color(t.ok)
+                                .child(SharedString::from(format!("+{}", f.additions))),
+                        )
+                        .child(
+                            div()
+                                .text_color(t.bad)
+                                .child(SharedString::from(format!("-{}", f.deletions))),
+                        ),
                 );
             if let Some(patch) = f.patch.as_deref() {
                 let mut diff_box = div()

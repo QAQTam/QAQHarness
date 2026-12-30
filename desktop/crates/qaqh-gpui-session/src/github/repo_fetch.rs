@@ -315,7 +315,10 @@ impl SessionStore {
         cx.spawn(async move |_, cx| {
             let res = run_on_tokio(async move {
                 let api = shared_client().api_client().map_err(|e| e.to_string())?;
-                let detail = api.get_pull(&slug, number).await.map_err(|e| e.to_string())?;
+                let detail = api
+                    .get_pull(&slug, number)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let files = api
                     .list_pull_files(&slug, number, DETAIL_LIMIT)
                     .await
@@ -402,7 +405,10 @@ impl SessionStore {
         cx.spawn(async move |_, cx| {
             let res = run_on_tokio(async move {
                 let api = shared_client().api_client().map_err(|e| e.to_string())?;
-                let detail = api.get_issue(&slug, number).await.map_err(|e| e.to_string())?;
+                let detail = api
+                    .get_issue(&slug, number)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let comments = api
                     .list_issue_comments(&slug, number, DETAIL_LIMIT)
                     .await

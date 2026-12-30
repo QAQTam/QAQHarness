@@ -92,11 +92,13 @@ pub(crate) fn render(
         }),
     );
 
-    let mut detail_rows = vec![div()
-        .text_xs()
-        .text_color(t.dim)
-        .child(SharedString::from(scopes_line))
-        .into_any_element()];
+    let mut detail_rows = vec![
+        div()
+            .text_xs()
+            .text_color(t.dim)
+            .child(SharedString::from(scopes_line))
+            .into_any_element(),
+    ];
     if !verification_uri.is_empty() {
         detail_rows.push(
             div()
@@ -160,92 +162,83 @@ pub(crate) fn render(
         })),
     });
 
-    let header = if wide {
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(consent_badge_view(badge, true, t))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.text)
-                                    .child(SharedString::from(title)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(spinner)
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(t.dim)
-                                            .child("等待浏览器授权…"),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .children(pager)
-                    .child(toggle),
-            )
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1p5()
-            .child(consent_badge_view(badge, false, t))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text)
-                    .child(SharedString::from(title)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(spinner)
-                    .child(div().text_xs().text_color(t.dim).child("等待浏览器授权…")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .children(pager)
-                    .child(toggle),
-            )
-    };
+    let header =
+        if wide {
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(consent_badge_view(badge, true, t))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text)
+                                        .child(SharedString::from(title)),
+                                )
+                                .child(div().flex().items_center().gap_1p5().child(spinner).child(
+                                    div().text_xs().text_color(t.dim).child("等待浏览器授权…"),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .children(pager)
+                        .child(toggle),
+                )
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1p5()
+                .child(consent_badge_view(badge, false, t))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(spinner)
+                        .child(div().text_xs().text_color(t.dim).child("等待浏览器授权…")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .children(pager)
+                        .child(toggle),
+                )
+        };
 
     consent_sheet(t, Some(t.accent))
         .p_3()

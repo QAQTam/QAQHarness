@@ -283,10 +283,7 @@ pub(crate) async fn resolve_origin_slug(
     pick_github_remote(&remotes, tracking.as_deref())
         .map(|(_, slug)| slug)
         .ok_or_else(|| {
-            let first = remotes
-                .first()
-                .map(|(_, u)| u.as_str())
-                .unwrap_or("");
+            let first = remotes.first().map(|(_, u)| u.as_str()).unwrap_or("");
             RemoteResolveError::NotGitHub(format!("未找到 GitHub 远端：{first}"))
         })
 }

@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, FontWeight, SharedString, div, px};
-use gpui_kit::component::input::TextareaState;
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
@@ -217,7 +217,8 @@ impl GitSyncState {
         tx: &UnboundedSender<BridgeRequest>,
     ) -> u64 {
         let id = self.alloc_id();
-        self.inflight.insert(id, GitSyncOp::RevokeAuthGrant(scope.clone()));
+        self.inflight
+            .insert(id, GitSyncOp::RevokeAuthGrant(scope.clone()));
         let _ = tx.unbounded_send(BridgeRequest::Gitx {
             session_id: session_id.clone(),
             request_id: id,
@@ -445,7 +446,8 @@ impl GitSyncState {
                         self.pending_refresh = true;
                     }
                     Ok(other) => {
-                        self.sync_error = Some(format!("git commit-staged 回执形状异常：{other:?}"));
+                        self.sync_error =
+                            Some(format!("git commit-staged 回执形状异常：{other:?}"));
                     }
                     Err(err) => {
                         self.sync_error = Some(err.clone());
@@ -464,7 +466,8 @@ impl GitSyncState {
                         updated_refs,
                     }) => {
                         self.pending_retry = None;
-                        self.sync_notice = Some(format!("已抓取 {remote}（{updated_refs} 个引用）"));
+                        self.sync_notice =
+                            Some(format!("已抓取 {remote}（{updated_refs} 个引用）"));
                         self.pending_refresh = true;
                     }
                     Ok(GitxResponse::Pulled {
@@ -474,7 +477,11 @@ impl GitSyncState {
                         ..
                     }) => {
                         self.pending_retry = None;
-                        let mode = if *fast_forwarded { "快进" } else { "已同步" };
+                        let mode = if *fast_forwarded {
+                            "快进"
+                        } else {
+                            "已同步"
+                        };
                         self.sync_notice = Some(format!("已拉取 {remote}/{branch}（{mode}）"));
                         self.pending_refresh = true;
                     }
@@ -543,7 +550,9 @@ pub(crate) fn render_sync_controls(
                 .text_color(t.dim)
                 .cursor_pointer()
                 .hover(|el| el.bg(t.hover))
-                .tooltip(|window, cx| Tooltip::new("切换目标远端（Fetch / Pull / Push）").build(window, cx))
+                .tooltip(|window, cx| {
+                    Tooltip::new("切换目标远端（Fetch / Pull / Push）").build(window, cx)
+                })
                 .on_click(cx.listener(|store, _, _, cx| {
                     store.git_sync.cycle_remote();
                     cx.notify();
@@ -585,7 +594,11 @@ pub(crate) fn render_sync_controls(
                 );
                 cx.notify();
             }))
-            .child(Icon::new(IconName::ArrowDown).with_size(Size::XSmall).text_color(icon_color)),
+            .child(
+                Icon::new(IconName::ArrowDown)
+                    .with_size(Size::XSmall)
+                    .text_color(icon_color),
+            ),
     )
     .child(
         div()
@@ -640,7 +653,11 @@ pub(crate) fn render_sync_controls(
                 );
                 cx.notify();
             }))
-            .child(Icon::new(IconName::ArrowUp).with_size(Size::XSmall).text_color(icon_color)),
+            .child(
+                Icon::new(IconName::ArrowUp)
+                    .with_size(Size::XSmall)
+                    .text_color(icon_color),
+            ),
     )
     .into_any_element()
 }
@@ -700,12 +717,18 @@ pub(crate) fn render_file_stage_button(
                 .tooltip(|w, cx| Tooltip::new("暂存此文件 (Stage)").build(w, cx))
                 .on_click(cx.listener(move |store, _, _, cx| {
                     cx.stop_propagation();
-                    store
-                        .git_sync
-                        .stage_file(&store.session_id, path_stage.clone(), &store.requests);
+                    store.git_sync.stage_file(
+                        &store.session_id,
+                        path_stage.clone(),
+                        &store.requests,
+                    );
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::Plus).with_size(Size::XSmall).text_color(t.ok)),
+                .child(
+                    Icon::new(IconName::Plus)
+                        .with_size(Size::XSmall)
+                        .text_color(t.ok),
+                ),
         );
     }
     if staged {
@@ -730,7 +753,11 @@ pub(crate) fn render_file_stage_button(
                     );
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::Minus).with_size(Size::XSmall).text_color(t.warn)),
+                .child(
+                    Icon::new(IconName::Minus)
+                        .with_size(Size::XSmall)
+                        .text_color(t.warn),
+                ),
         );
     }
     row.into_any_element()
@@ -811,7 +838,13 @@ pub(crate) fn render_commit_actions(
             })
             .when(can_commit, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(if primary_all { t.accent_hover } else { t.tonal_hover }))
+                    .hover(|s| {
+                        s.bg(if primary_all {
+                            t.accent_hover
+                        } else {
+                            t.tonal_hover
+                        })
+                    })
                     .on_click(cx.listener(move |store, _, _, cx| {
                         let msg = input_for_all.read(cx).value().to_string();
                         store
@@ -861,7 +894,10 @@ mod tests {
             Some("gitee")
         );
         sync.selected_remote = Some("gitee".into());
-        assert_eq!(sync.target_remote(Some("origin/main")).as_deref(), Some("gitee"));
+        assert_eq!(
+            sync.target_remote(Some("origin/main")).as_deref(),
+            Some("gitee")
+        );
     }
 
     #[test]

@@ -22,8 +22,7 @@ use gpui_kit::{
     MouseButton, SharedString, Window, div, px, relative,
 };
 use qaqh_gpui_kit::kit::{
-    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, shadow_popover,
-    shadow_stage, soft,
+    RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_STAGE, shadow_popover, shadow_stage, soft,
 };
 use qaqh_gpui_kit::motion::{
     live_dot, sample_split_drawer, spring_f32, spring_panel_policy, wrap_split_drawer,
@@ -841,7 +840,14 @@ fn render_body(
         .children(
             selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)),
         )
-        .child(render_canvas_box(store, &entity, session_label, prefix, t, cx));
+        .child(render_canvas_box(
+            store,
+            &entity,
+            session_label,
+            prefix,
+            t,
+            cx,
+        ));
 
     match mode {
         PanelMode::Docked => {
@@ -1001,7 +1007,14 @@ pub fn render_embedded(
         .children(
             selected_session.map(|session| render_info_bar(session, entity.clone(), prefix, t)),
         )
-        .child(render_canvas_box(store, &entity, session_label, prefix, t, cx));
+        .child(render_canvas_box(
+            store,
+            &entity,
+            session_label,
+            prefix,
+            t,
+            cx,
+        ));
 
     div()
         .flex()

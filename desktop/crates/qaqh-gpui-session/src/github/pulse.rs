@@ -501,7 +501,9 @@ impl SessionStore {
 
     pub fn sync_github_pulse(&mut self, active: bool, cx: &mut Context<Self>) {
         if !active {
-            self.github.live_tail.save_and_stop(&mut self.github.pulse.cache);
+            self.github
+                .live_tail
+                .save_and_stop(&mut self.github.pulse.cache);
         }
         if workspace_dir(self).is_none() {
             self.github.pulse_poll = None;
@@ -694,7 +696,12 @@ impl SessionStore {
         ) {
             return;
         }
-        if self.github.pulse.detail.as_ref().is_none_or(|d| d.run_id != id)
+        if self
+            .github
+            .pulse
+            .detail
+            .as_ref()
+            .is_none_or(|d| d.run_id != id)
             && let Some(cached) = self.github.pulse.cache.get_detail(id).cloned()
         {
             self.github.pulse.detail = Some(cached);
@@ -773,9 +780,12 @@ impl SessionStore {
                                 // 正在实时尾随的 Job 刚结束时，先用已有实时日志无缝托底，后台拉完整静态日志后就地替换。
                                 if store.github.live_tail.job_id == Some(job.id)
                                     && !store.github.live_tail.lines.is_empty()
-                                    && store.github.pulse.job_log.as_ref().is_none_or(|l| {
-                                        l.job_id != job.id || l.text.is_none()
-                                    })
+                                    && store
+                                        .github
+                                        .pulse
+                                        .job_log
+                                        .as_ref()
+                                        .is_none_or(|l| l.job_id != job.id || l.text.is_none())
                                 {
                                     store.github.pulse.job_log = Some(JobLogState {
                                         job_id: job.id,
@@ -912,11 +922,13 @@ async fn load_snapshot(
     sha: Option<String>,
     cx: &AsyncApp,
 ) -> Result<PulseSnapshot, PulseFault> {
-    let slug = resolve_origin_slug(cwd, cx).await.map_err(|err| match err {
-        RemoteResolveError::NotGitRepo => PulseFault::Git("当前目录不是 Git 仓库".into()),
-        RemoteResolveError::NotGitHub(msg) => PulseFault::NotGitHub(msg),
-        RemoteResolveError::Failed(msg) => PulseFault::Failed(msg),
-    })?;
+    let slug = resolve_origin_slug(cwd, cx)
+        .await
+        .map_err(|err| match err {
+            RemoteResolveError::NotGitRepo => PulseFault::Git("当前目录不是 Git 仓库".into()),
+            RemoteResolveError::NotGitHub(msg) => PulseFault::NotGitHub(msg),
+            RemoteResolveError::Failed(msg) => PulseFault::Failed(msg),
+        })?;
 
     let branch_for_task = branch.clone();
     let sha_for_task = sha.clone();

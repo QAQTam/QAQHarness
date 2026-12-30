@@ -388,7 +388,8 @@ fn github_pane(
         ))
         .into_any_element();
     let header = crate::drawer_frame::header(github_mark(t).into_any_element(), tools, t);
-    let body = crate::github::page::render(store, card_width, wrap, t, window, cx).into_any_element();
+    let body =
+        crate::github::page::render(store, card_width, wrap, t, window, cx).into_any_element();
     (header.into_any_element(), body)
 }
 

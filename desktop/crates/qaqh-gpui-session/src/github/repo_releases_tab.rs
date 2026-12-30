@@ -166,7 +166,9 @@ pub(super) fn render_releases_tab(
                                 )),
                         )
                         .child(chip(rel.tag_name.clone(), t.accent))
-                        .when(rel.is_prerelease, |el| el.child(chip("Pre-release", t.warn)))
+                        .when(rel.is_prerelease, |el| {
+                            el.child(chip("Pre-release", t.warn))
+                        })
                         .when(rel.is_draft, |el| el.child(chip("Draft", t.dim))),
                 )
                 .child(icon_action(

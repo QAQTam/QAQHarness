@@ -242,9 +242,9 @@ impl SessionStore {
                 Some(cx.new(|cx| InputState::new(window, cx).placeholder("Issue 标题")));
         }
         if self.github.repo.issue_body_input.is_none() {
-            self.github.repo.issue_body_input = Some(
-                cx.new(|cx| TextareaState::new(window, cx).placeholder("描述问题、复现步骤或期望行为…")),
-            );
+            self.github.repo.issue_body_input = Some(cx.new(|cx| {
+                TextareaState::new(window, cx).placeholder("描述问题、复现步骤或期望行为…")
+            }));
         }
         if self.github.repo.comment_input.is_none() {
             self.github.repo.comment_input =
@@ -338,7 +338,8 @@ impl SessionStore {
                 ));
             }
         }
-        prompt.push_str("\n请重点审查正确性、边界条件、并发/安全风险与测试覆盖，按严重度列出问题。");
+        prompt
+            .push_str("\n请重点审查正确性、边界条件、并发/安全风险与测试覆盖，按严重度列出问题。");
         cx.emit(SessionNavEvent::StartSessionWithPrompt {
             from_session_id: self.session_id.clone(),
             title: Some(format!("Review PR #{} · {}", pr.number, pr.title)),

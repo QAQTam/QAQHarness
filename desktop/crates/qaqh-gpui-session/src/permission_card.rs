@@ -187,9 +187,7 @@ pub(crate) fn render_card(
         accent: risk_color,
     };
 
-    let detail_rows = permission
-        .map(|p| render_details(p, t))
-        .unwrap_or_default();
+    let detail_rows = permission.map(|p| render_details(p, t)).unwrap_or_default();
     let has_details = !detail_rows.is_empty();
     let subtitle = permission
         .and_then(|p| {

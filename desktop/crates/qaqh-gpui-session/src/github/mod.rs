@@ -38,8 +38,8 @@ pub use pulse_cache::{GitHubStatusIndicator, PulseMode};
 pub use repo_data::GitHubWorkbenchTab;
 pub use runner::GhAuthStatus;
 pub use tracker::GitHubSessionState;
-pub use workbench_view::GitHubWorkbenchView;
 pub use types::{
     ActionConclusion, ActionRunMeta, ActionRunStatus, CommitMeta, GitHubCardData, GitHubKind,
     GitHubRef, GitHubTarget, IssueStateReason, PullIssueMeta, PullIssueState, ReleaseMeta,
 };
+pub use workbench_view::GitHubWorkbenchView;

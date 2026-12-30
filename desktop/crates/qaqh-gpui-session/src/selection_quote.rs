@@ -118,10 +118,7 @@ pub fn format_quote(
             .collect::<Vec<_>>()
             .join("\n");
         return if ask_now {
-            Some(format!(
-                "请{}：\n{quoted_lines}",
-                source.ask_prompt_verb()
-            ))
+            Some(format!("请{}：\n{quoted_lines}", source.ask_prompt_verb()))
         } else {
             Some(format!("{quoted_lines}\n\n"))
         };
@@ -299,12 +296,7 @@ pub fn populate_selection_menu(
                     .on_click(move |_, window, cx| {
                         let _ = weak_quote.update(cx, |store, cx| {
                             store.quote_selection_to_composer(
-                                source,
-                                &ctx_quote,
-                                &sel_quote,
-                                false,
-                                window,
-                                cx,
+                                source, &ctx_quote, &sel_quote, false, window, cx,
                             );
                         });
                     }),
@@ -316,12 +308,7 @@ pub fn populate_selection_menu(
                     .on_click(move |_, window, cx| {
                         let _ = weak_ask.update(cx, |store, cx| {
                             store.quote_selection_to_composer(
-                                source,
-                                &ctx_ask,
-                                &sel_ask,
-                                true,
-                                window,
-                                cx,
+                                source, &ctx_ask, &sel_ask, true, window, cx,
                             );
                         });
                     }),
@@ -477,10 +464,7 @@ pub fn wrap_terminal_selection(
         .children(floating)
         .children(scroll_btn)
         .context_menu(move |menu, _, cx| {
-            let selected = view_for_menu
-                .read(cx)
-                .selection_text()
-                .unwrap_or_default();
+            let selected = view_for_menu.read(cx).selection_text().unwrap_or_default();
             populate_selection_menu(
                 menu,
                 QuoteSource::Shell,
@@ -531,7 +515,8 @@ mod tests {
     fn formats_quotes_and_ask_prompts_for_all_sources() {
         assert!(format_quote(QuoteSource::Code, "src/lib.rs", "  \n ", false).is_none());
 
-        let code = format_quote(QuoteSource::Code, "src/lib.rs", "let x = 1;", false).expect("code");
+        let code =
+            format_quote(QuoteSource::Code, "src/lib.rs", "let x = 1;", false).expect("code");
         assert!(code.contains("代码片段（src/lib.rs）"));
         assert!(code.contains("```rust\nlet x = 1;\n```"));
 

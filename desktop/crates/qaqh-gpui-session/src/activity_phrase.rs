@@ -32,7 +32,11 @@ pub(crate) fn tool_description(tool: &ToolCallView) -> Option<&str> {
 /// 当前工作轨迹的活体短词（用于 Shimmer 扫光，只消费后端字段与目录）。
 pub(crate) fn live_work_phrase(store: &SessionStore) -> String {
     if let Some(stream) = store.arg_stream.last() {
-        if let Some(desc) = stream.description.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(desc) = stream
+            .description
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
             return truncate_phrase(desc, 16);
         }
         let target = tool_file_label::streaming_title(

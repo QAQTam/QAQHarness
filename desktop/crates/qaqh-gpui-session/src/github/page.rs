@@ -377,7 +377,8 @@ fn identity_bar(
 fn check_list(
     snapshot: &PulseSnapshot,
     selected: Option<u64>,
-    split: bool, checks_scroll: &gpui_kit::ScrollHandle,
+    split: bool,
+    checks_scroll: &gpui_kit::ScrollHandle,
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {

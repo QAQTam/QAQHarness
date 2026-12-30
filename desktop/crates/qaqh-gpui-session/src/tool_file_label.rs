@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use qaqh_protocol::{ToolArtifactView, ToolCallStatus, ToolCallView, ToolCatalog, ToolCatalogEntry};
+use qaqh_protocol::{
+    ToolArtifactView, ToolCallStatus, ToolCallView, ToolCatalog, ToolCatalogEntry,
+};
 
 const MAX_NAME_CHARS: usize = 20;
 
@@ -431,7 +433,11 @@ mod tests {
         let details = search_hits_detail_lines(call.view.as_ref().unwrap()).unwrap();
         assert!(details.iter().any(|(k, v)| k == "范围" && v == "core/"));
         assert!(details.iter().any(|(k, v)| k == "过滤" && v == "*.rs"));
-        assert!(details.iter().any(|(k, v)| k == "命中" && v.contains("1 文件")));
+        assert!(
+            details
+                .iter()
+                .any(|(k, v)| k == "命中" && v.contains("1 文件"))
+        );
     }
 
     #[test]
