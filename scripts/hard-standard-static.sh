@@ -78,7 +78,7 @@ check_zero "gate-1 幽灵 crate 引用 0 命中" bash -c "printf '%s' \"\$1\"" _
 check_zero "gate-1 ts-rs 化石 0 命中" rg -n --no-heading 'ts-rs|ts_rs' crates Cargo.toml
 
 check_zero "gate-2 非排除 crate 零 V2 栈字面量" bash -c "rg -n --no-heading 'axum_server|RINGING_V2|/ringing/v2|/control/v1|/marketplace/v1|v2_stream|qaqh-contract-export' crates --glob '!crates/qaqh-ffi/**' --glob '!crates/qaqh-harmony-napi/**'"
-check_zero "gate-2 协议/传输/v3_server/v3 客户端零 JSON 与 V2 逃生词" bash -c "rg -n --no-heading 'serde_json|RINGING_V2|v2_stream|axum_server' crates/qaqh-protocol/src crates/qaqh-transport/src crates/qaqh-core/src/v3_server crates/qaqh-client/src/v3 | rg -v '\"\\s*//!'"
+check_zero "gate-2 协议/传输/v3_server/v3 客户端零 JSON 与 V2 逃生词" bash -c "rg -n --no-heading 'serde_json|RINGING_V2|v2_stream|axum_server' crates/qaqh-protocol/src crates/qaqh-transport/src crates/qaqh-core/src/v3_server crates/qaqh-client/src/v3 | rg -v ':[0-9]+:\\s*//!'"
 ALPN=$(rg -c 'qaqh-ringing/3' crates/qaqh-protocol/src crates/qaqh-transport/src 2>/dev/null | wc -l)
 if [ "$ALPN" -ge 1 ]; then
     pass "gate-2 ALPN b\"qaqh-ringing/3\" 在位"
@@ -241,7 +241,6 @@ SYMBOLS = [
     "InputPurpose",
     "ExecSessionState",
     "SubagentTerminalKind",
-    "SandboxMode",
 ]
 files = [
     p
@@ -264,7 +263,7 @@ if bad:
     sys.exit(1)
 PY
 if [ "$?" -eq 0 ]; then
-    pass "gate-4 核心 DTO 全仓唯一定义（13 符号 count == 1）"
+    pass "gate-4 核心 DTO 全仓唯一定义（12 符号 count == 1）"
 else
     fail "gate-4 核心 DTO 唯一定义"
 fi

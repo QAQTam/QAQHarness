@@ -2,9 +2,86 @@
 use std::fs;
 use std::path::PathBuf;
 
-use base64::Engine;
-
 use crate::platform::data_dir;
+
+const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64_val(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'A'..=b'Z' => Ok(byte - b'A'),
+        b'a'..=b'z' => Ok(byte - b'a' + 26),
+        b'0'..=b'9' => Ok(byte - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err(format!(
+            "image payload is not valid standard base64: Invalid symbol 0x{byte:02x}"
+        )),
+    }
+}
+
+fn decode_standard_b64(input: &[u8]) -> Result<Vec<u8>, String> {
+    if input.len() % 4 != 0 {
+        return Err("image payload is not valid standard base64: Invalid padding".to_string());
+    }
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let last_chunk = input.len() / 4 - 1;
+    for (idx, chunk) in input.chunks_exact(4).enumerate() {
+        let pad_2 = chunk[2] == b'=';
+        let pad_3 = chunk[3] == b'=';
+        if chunk[0] == b'=' || chunk[1] == b'=' || (pad_2 && !pad_3) || (pad_3 && idx != last_chunk)
+        {
+            return Err("image payload is not valid standard base64: Invalid padding".to_string());
+        }
+        let c0 = b64_val(chunk[0])?;
+        let c1 = b64_val(chunk[1])?;
+        out.push((c0 << 2) | (c1 >> 4));
+        if pad_2 {
+            if c1 & 0x0f != 0 {
+                return Err(
+                    "image payload is not valid standard base64: Non-zero trailing bits"
+                        .to_string(),
+                );
+            }
+        } else {
+            let c2 = b64_val(chunk[2])?;
+            out.push((c1 << 4) | (c2 >> 2));
+            if pad_3 {
+                if c2 & 0x03 != 0 {
+                    return Err(
+                        "image payload is not valid standard base64: Non-zero trailing bits"
+                            .to_string(),
+                    );
+                }
+            } else {
+                let c3 = b64_val(chunk[3])?;
+                out.push((c2 << 6) | c3);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn encode_standard_b64(bytes: &[u8]) -> String {
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(B64_TABLE[(b0 >> 2) as usize]);
+        out.push(B64_TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize]);
+        if chunk.len() > 1 {
+            out.push(B64_TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize]);
+        } else {
+            out.push(b'=');
+        }
+        if chunk.len() > 2 {
+            out.push(B64_TABLE[(b2 & 0x3f) as usize]);
+        } else {
+            out.push(b'=');
+        }
+    }
+    String::from_utf8(out).expect("base64 table is ASCII")
+}
 
 pub fn images_dir() -> PathBuf {
     data_dir().join("images")
@@ -14,13 +91,14 @@ fn decode_image_b64(b64: &str) -> Result<Vec<u8>, String> {
     if b64.is_empty() {
         return Err("image payload is empty".to_string());
     }
-    let stripped: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let stripped: Vec<u8> = b64
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
     if stripped.is_empty() {
         return Err("image payload is empty".to_string());
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(stripped.as_bytes())
-        .map_err(|e| format!("image payload is not valid standard base64: {e}"))?;
+    let bytes = decode_standard_b64(&stripped)?;
     if bytes.is_empty() {
         return Err("image payload is empty".to_string());
     }
@@ -73,7 +151,7 @@ fn write_image_bytes_as(sha256: &str, bytes: &[u8], mime_type: &str) -> Result<(
 pub fn load_image_b64(sha256: &str, mime_type: &str) -> Result<String, String> {
     let path = images_dir().join(format!("{sha256}.{}", ext_for_mime(mime_type)));
     let bytes = fs::read(&path).map_err(|e| format!("image {sha256} not loadable: {e}"))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    Ok(encode_standard_b64(&bytes))
 }
 
 pub fn ext_for_mime(mime_type: &str) -> &'static str {
@@ -162,6 +240,26 @@ mod tests {
     fn store_image_b64_rejects_invalid_base64() {
         let err = store_image_b64("!!!not-base64!!!", "image/png").unwrap_err();
         assert!(err.contains("base64"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn standard_b64_codec_matches_rfc4648_and_fails_closed() {
+        for (raw, enc) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(encode_standard_b64(raw), enc);
+            if !enc.is_empty() {
+                assert_eq!(decode_standard_b64(enc.as_bytes()).expect("decode"), raw);
+            }
+        }
+        assert!(decode_standard_b64(b"AAA").is_err(), "unpadded must fail");
+        assert!(decode_standard_b64(b"Zg==AAAA").is_err(), "mid padding must fail");
+        assert!(decode_standard_b64(b"Zm9=").is_err(), "non-zero trailing bits must fail");
+        assert!(decode_standard_b64(b"Zg=a").is_err(), "bad pad placement must fail");
     }
 
 }

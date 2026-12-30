@@ -1,15 +1,75 @@
 use std::io::Write as _;
 
 #[cfg(feature = "desktop")]
+pub(crate) struct MimallocProcessInfo {
+    pub(crate) elapsed_ms: u64,
+    pub(crate) user_cpu_ms: u64,
+    pub(crate) sys_cpu_ms: u64,
+    pub(crate) rss_bytes: u64,
+    pub(crate) peak_rss_bytes: u64,
+    pub(crate) commit_bytes: u64,
+    pub(crate) peak_commit_bytes: u64,
+    pub(crate) page_faults: u64,
+}
+
+#[cfg(feature = "desktop")]
 #[allow(unsafe_code)]
-pub(crate) fn reclaim_idle_heap() {
-    unsafe {
-        libmimalloc_sys::mi_collect(true);
+mod mimalloc_ffi {
+    use super::MimallocProcessInfo;
+
+    pub(super) fn reclaim_idle_heap() {
+        unsafe {
+            libmimalloc_sys::mi_collect(true);
+        }
     }
+
+    pub(super) fn process_info() -> MimallocProcessInfo {
+        let mut elapsed_msecs: usize = 0;
+        let mut user_msecs: usize = 0;
+        let mut system_msecs: usize = 0;
+        let mut current_rss: usize = 0;
+        let mut peak_rss: usize = 0;
+        let mut current_commit: usize = 0;
+        let mut peak_commit: usize = 0;
+        let mut page_faults: usize = 0;
+        // SAFETY: all out-pointers reference valid, initialized local `usize` values for the duration of the call.
+        unsafe {
+            libmimalloc_sys::mi_process_info(
+                &mut elapsed_msecs,
+                &mut user_msecs,
+                &mut system_msecs,
+                &mut current_rss,
+                &mut peak_rss,
+                &mut current_commit,
+                &mut peak_commit,
+                &mut page_faults,
+            );
+        }
+        MimallocProcessInfo {
+            elapsed_ms: elapsed_msecs as u64,
+            user_cpu_ms: user_msecs as u64,
+            sys_cpu_ms: system_msecs as u64,
+            rss_bytes: current_rss as u64,
+            peak_rss_bytes: peak_rss as u64,
+            commit_bytes: current_commit as u64,
+            peak_commit_bytes: peak_commit as u64,
+            page_faults: page_faults as u64,
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn reclaim_idle_heap() {
+    mimalloc_ffi::reclaim_idle_heap();
 }
 
 #[cfg(not(feature = "desktop"))]
 pub(crate) fn reclaim_idle_heap() {}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn process_info() -> MimallocProcessInfo {
+    mimalloc_ffi::process_info()
+}
 
 pub(crate) fn init_file_logging() {
     type LogWriter = std::io::BufWriter<std::fs::File>;

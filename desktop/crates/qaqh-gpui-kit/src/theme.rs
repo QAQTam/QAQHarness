@@ -1071,6 +1071,11 @@ mod tests {
             crate::settings::update(cx, |s| s.typography.ui_font_size = 16.0);
             let after_font_transitioning = cx.is_theme_transitioning();
 
+            // Isolate from host OS reduced-motion setting (CI Windows VMs disable animations).
+            gpui_kit::base::set_reduce_motion_preference(
+                gpui_kit::base::ReduceMotionPreference::Allow,
+                cx,
+            );
             // Light -> Dark (Full): 立即切目标色板,当前渲染色板仍停在亮色等待平滑插值
             super::apply_mode(ThemeMode::Dark, cx);
             let l2d_transitioning = cx.is_theme_transitioning();

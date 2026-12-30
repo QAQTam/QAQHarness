@@ -332,19 +332,19 @@ mod tests {
 
         unsafe { std::env::set_var("QAQH_DATA_DIR", &tmp) };
         let session_id = "read_image_reset_test";
-        store_image(session_id, "image/png", "AAA").expect("store");
-        store_image(session_id, "image/jpeg", "BBB").expect("store");
+        store_image(session_id, "image/png", "AAAA").expect("store");
+        store_image(session_id, "image/jpeg", "BBBB").expect("store");
         reset_images(session_id);
         reset_images(session_id);
-        store_image(session_id, "image/png", "AAA").expect("store");
-        store_image(session_id, "image/jpeg", "BBB").expect("store");
+        store_image(session_id, "image/png", "AAAA").expect("store");
+        store_image(session_id, "image/jpeg", "BBBB").expect("store");
         assert_eq!(
             peek_image(session_id, 0),
-            Some(("image/png".into(), "AAA".into()))
+            Some(("image/png".into(), "AAAA".into()))
         );
         assert_eq!(
             peek_image(session_id, 1),
-            Some(("image/jpeg".into(), "BBB".into()))
+            Some(("image/jpeg".into(), "BBBB".into()))
         );
         assert_eq!(peek_image(session_id, 2), None);
 

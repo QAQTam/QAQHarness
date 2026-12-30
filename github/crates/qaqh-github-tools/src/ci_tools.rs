@@ -654,7 +654,7 @@ mod tests {
     use qaqh_github::auth::{MemoryCredentialStore, OAuthToken, StoredCredentials};
     use qaqh_github::{GitHubClient, GitHubClientConfig};
     use qaqh_tool_core::permission::PermissionLevel;
-    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxSpec, ToolCallSource};
     use qaqh_tool_core::v2::{ContentRef2, ToolArtifact};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -720,7 +720,6 @@ mod tests {
             session_id: "ses_ci_test".into(),
             workspace_root,
             permission_level: PermissionLevel::ReadOnly,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,

@@ -1544,7 +1544,6 @@ dependencies = [
 name = "qaqh-config-schema"
 version = "27.18.0"
 dependencies = [
- "base64",
  "chrono",
  "dunce",
  "hex",

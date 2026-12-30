@@ -240,7 +240,7 @@ mod tests {
     use qaqh_github::auth::{CredentialStore, MemoryCredentialStore, OAuthAppConfig};
     use qaqh_tool_core::permission::PermissionLevel;
     use qaqh_tool_core::tool_api::{
-        ActiveAuthInteraction, BoxInteractionFuture, CancellationToken, SandboxMode, SandboxSpec,
+        ActiveAuthInteraction, BoxInteractionFuture, CancellationToken, SandboxSpec,
         ToolCallSource,
     };
     use qaqh_tool_core::v2::NativeToolRegistry;
@@ -298,7 +298,6 @@ mod tests {
             session_id: "ses_gh_1".into(),
             workspace_root: PathBuf::from("."),
             permission_level: PermissionLevel::ReadOnly,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,

@@ -2,6 +2,7 @@
 //! 左侧 = 侧栏弹簧切换钮 + 当前会话面包屑(工作区 / 清洗标题 / Goal / 封箱);
 //! 右侧 = 概览 + GitHub 独立抽屉 + 任务板 + 终端 + 主题(紧接系统三键)。
 
+#[cfg(target_os = "windows")]
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;

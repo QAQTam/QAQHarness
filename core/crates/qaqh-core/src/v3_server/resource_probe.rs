@@ -106,7 +106,6 @@ impl ResourceProbe {
 }
 
 #[cfg(feature = "desktop")]
-#[allow(unsafe_code)]
 fn capture_process_metrics(
     _started_at: &Instant,
 ) -> (
@@ -120,37 +119,17 @@ fn capture_process_metrics(
     Option<u64>,
     Option<u64>,
 ) {
-    let mut elapsed_msecs: usize = 0;
-    let mut user_msecs: usize = 0;
-    let mut system_msecs: usize = 0;
-    let mut current_rss: usize = 0;
-    let mut peak_rss: usize = 0;
-    let mut current_commit: usize = 0;
-    let mut peak_commit: usize = 0;
-    let mut page_faults: usize = 0;
-    // SAFETY: all out-pointers reference valid, initialized local `usize` values for the duration of the call.
-    unsafe {
-        libmimalloc_sys::mi_process_info(
-            &mut elapsed_msecs,
-            &mut user_msecs,
-            &mut system_msecs,
-            &mut current_rss,
-            &mut peak_rss,
-            &mut current_commit,
-            &mut peak_commit,
-            &mut page_faults,
-        );
-    }
+    let info = crate::runtime_ops::process_info();
     (
         ResourceSampleSource::Mimalloc,
-        elapsed_msecs as u64,
-        user_msecs as u64,
-        system_msecs as u64,
-        Some(current_rss as u64),
-        Some(peak_rss as u64),
-        Some(current_commit as u64),
-        Some(peak_commit as u64),
-        Some(page_faults as u64),
+        info.elapsed_ms,
+        info.user_cpu_ms,
+        info.sys_cpu_ms,
+        Some(info.rss_bytes),
+        Some(info.peak_rss_bytes),
+        Some(info.commit_bytes),
+        Some(info.peak_commit_bytes),
+        Some(info.page_faults),
     )
 }
 
