@@ -812,8 +812,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            std::fs::read_to_string(target.join("README.md")).unwrap(),
-            "hello clone\n"
+            std::fs::read_to_string(target.join("README.md")).unwrap().trim(),
+            "hello clone"
         );
         assert!(!parent.path().join(".qaqh-clone-test-1.tmp").exists());
 

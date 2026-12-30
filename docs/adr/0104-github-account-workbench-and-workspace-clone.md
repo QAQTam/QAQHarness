@@ -1,8 +1,8 @@
 # ADR-0104：账号级 GitHub 工作台与异步可取消仓库克隆（RingingV3）
 
-- **状态**：`已采纳（未实施；按 Stage 0→4 在 feat/github-account-workbench 分支推进）`
+- **状态**：`已实施（Stage 0–4 已落地于 feat/github-account-workbench；真实 GitHub OAuth 账号端到端克隆与桌面 GUI 目视待验）`
 - **决策日期**：2026-12-30
-- **契约变更**：计划 `PROTOCOL_REV 30 → 31`（`[contract-refreeze]`，见 §3）
+- **契约变更**：`PROTOCOL_REV 30 → 31`（`[contract-refreeze]`，已通过 `check-capabilities.py` 与 `qaqh-protocol` 测试，见 §3）
 - **关联 ADR**：扩展 [ADR-0095](0095-github-shared-workspace-and-dual-credential-data-plane.md)、[ADR-0101](0101-gitx-remote-sync-and-simplified-auth-semantics.md)、[ADR-0042](0042-ringing-v3-rust-native-ipc-and-quic.md)
 
 ## 1. 背景与已验证卡点
