@@ -992,7 +992,15 @@ fn anthropic_merge_usage(current: &mut Option<Usage>, value: &Value) {
     {
         usage.cache_write_tokens = Some(cache_write_tokens);
     }
-    if let Some(reasoning_tokens) = value.get("reasoning_tokens").and_then(Value::as_u64) {
+    if let Some(reasoning_tokens) = value
+        .get("reasoning_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            value
+                .pointer("/output_tokens_details/thinking_tokens")
+                .and_then(Value::as_u64)
+        })
+    {
         usage.reasoning_tokens = Some(reasoning_tokens);
     }
     usage.raw = Some(merge_usage_raw(usage.raw.take(), value));
@@ -1415,12 +1423,17 @@ mod tests {
             &mut usage,
             &json!({
                 "output_tokens": 42,
+                "output_tokens_details": {
+                    "thinking_tokens": 17
+                },
                 "cache_creation": {
                     "ephemeral_5m_input_tokens": 0
                 }
             }),
         );
-        let raw = usage.unwrap().raw.unwrap();
+        let usage = usage.unwrap();
+        assert_eq!(usage.reasoning_tokens, Some(17));
+        let raw = usage.raw.unwrap();
         assert_eq!(raw["cache_creation"]["ephemeral_1h_input_tokens"], 800);
         assert_eq!(raw["output_tokens"], 42);
     }

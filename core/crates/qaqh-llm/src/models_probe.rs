@@ -274,12 +274,36 @@ fn parse_openai_list(items: &[Value]) -> Vec<ProbedModel> {
             arr.iter()
                 .any(|v| v.as_str().is_some_and(|s| s == "tools" || s == "tool_choice"))
         });
+        let reasoning_levels: Vec<String> = item
+            .pointer("/reasoning_efforts/valid_efforts")
+            .or_else(|| item.pointer("/think_efforts/valid_efforts"))
+            .or_else(|| item.pointer("/reasoning/effort/valid"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_reasoning_effort = item
+            .pointer("/reasoning_efforts/default_effort")
+            .or_else(|| item.pointer("/think_efforts/default_effort"))
+            .or_else(|| item.pointer("/reasoning/effort/default"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let reasoning = supported_params
             .map(|arr| {
                 arr.iter()
                     .any(|v| v.as_str().is_some_and(|s| s == "reasoning" || s == "include_reasoning"))
             })
-            .or_else(|| obj.get("supports_reasoning").and_then(Value::as_bool));
+            .or_else(|| obj.get("supports_reasoning").and_then(Value::as_bool))
+            .or_else(|| {
+                (!reasoning_levels.is_empty() || default_reasoning_effort.is_some()).then_some(true)
+            });
 
         out.push(ProbedModel {
             id: id.to_string(),
@@ -289,8 +313,8 @@ fn parse_openai_list(items: &[Value]) -> Vec<ProbedModel> {
             image_input,
             tool_calls,
             reasoning,
-            reasoning_levels: Vec::new(),
-            default_reasoning_effort: None,
+            reasoning_levels,
+            default_reasoning_effort,
         });
     }
     out
@@ -555,7 +579,12 @@ mod tests {
                     "id": "kimi-k3.2-flash",
                     "context_length": 1048576,
                     "supports_image_in": true,
-                    "supports_reasoning": true
+                    "supports_reasoning": true,
+                    "reasoning_efforts": {
+                        "support": true,
+                        "valid_efforts": ["low", "medium", "high", "max"],
+                        "default_effort": "high"
+                    }
                 },
                 {
                     "id": "kimi-k3.1-pro",
@@ -576,8 +605,12 @@ mod tests {
         assert_eq!(flash.context_window, Some(1_048_576));
         assert_eq!(flash.image_input, Some(true));
         assert_eq!(flash.reasoning, Some(true));
-        assert_eq!(flash.reasoning_levels, vec!["low", "high", "max"]);
-        assert_eq!(flash.default_reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(
+            flash.reasoning_levels,
+            vec!["low", "medium", "high", "max"],
+            "upstream reasoning_efforts must win over hardcoded preset"
+        );
+        assert_eq!(flash.default_reasoning_effort.as_deref(), Some("high"));
 
         let pro = models.iter().find(|m| m.id == "kimi-k3.1-pro").unwrap();
         assert_eq!(pro.reasoning_levels, vec!["low", "high", "max"]);
