@@ -58,7 +58,7 @@ pub fn render_account_page(
     });
     let state = account.read(cx);
     if !state.is_ready() {
-        return render_login_stage(account, state, t, cx);
+        return render_login_stage(account, state, t);
     }
 
     let login = state.login_label().map(ToOwned::to_owned);
@@ -81,7 +81,7 @@ pub fn render_account_page(
     let clone_draft = state.clone_draft.clone();
     let clone_challenge = state.clone_challenge.clone();
 
-    let header = render_account_bar(account, login.as_deref(), affiliation, loading, t, cx);
+    let header = render_account_bar(account, login.as_deref(), affiliation, loading, t);
     let clones_strip = render_active_clones(&active_clones, &hooks, t);
 
     let list_pane = render_repo_list(
@@ -94,7 +94,6 @@ pub fn render_account_page(
         loading,
         fault.as_deref(),
         t,
-        cx,
     );
     let detail_pane = render_remote_detail(
         account,
@@ -109,7 +108,6 @@ pub fn render_account_page(
         &remote_releases,
         &hooks,
         t,
-        cx,
     );
 
     let bottom_dock = if let Some(pending) = clone_challenge {
@@ -157,7 +155,6 @@ fn render_login_stage(
     account: &Entity<GitHubAccountStore>,
     state: &GitHubAccountStore,
     t: &Palette,
-    _cx: &mut App,
 ) -> AnyElement {
     let acc_login = account.clone();
     let acc_recheck = account.clone();
@@ -335,7 +332,6 @@ fn render_account_bar(
     active_aff: RepoListAffiliation,
     loading: bool,
     t: &Palette,
-    _cx: &mut App,
 ) -> Div {
     let acc_refresh = account.clone();
     let acc_logout = account.clone();
@@ -536,7 +532,6 @@ fn render_repo_list(
     loading: bool,
     fault: Option<&str>,
     t: &Palette,
-    _cx: &mut App,
 ) -> AnyElement {
     let mut list = div()
         .id("gh-acc-repo-list")
@@ -723,7 +718,6 @@ fn render_remote_detail(
     releases: &[ReleaseDetail],
     hooks: &AccountPageHooks,
     t: &Palette,
-    _cx: &mut App,
 ) -> AnyElement {
     let Some(repo) = selected else {
         return div()

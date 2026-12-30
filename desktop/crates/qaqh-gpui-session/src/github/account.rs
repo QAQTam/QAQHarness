@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::input::InputState;
-use gpui_kit::{Context, Entity, Window};
+use gpui_kit::{AppContext as _, Context, Entity, Window};
 use qaqh_github::types::{
     IssueSummary, PullListItem, ReleaseDetail, RepoListAffiliation, RepoListFilter, RepoListItem,
     WorkflowRunSummary,
@@ -327,7 +327,7 @@ impl GitHubAccountStore {
             return;
         }
         self.repos_gen = self.repos_gen.wrapping_add(1);
-        let gen = self.repos_gen;
+        let req_gen = self.repos_gen;
         self.repos_loading = true;
         self.repos_fault = None;
         let filter = RepoListFilter {
@@ -339,7 +339,7 @@ impl GitHubAccountStore {
         cx.spawn(async move |_, cx| {
             let res = list_viewer_repos(filter).await;
             let _ = weak.update(cx, |store, cx| {
-                if store.repos_gen != gen {
+                if store.repos_gen != req_gen {
                     return;
                 }
                 store.repos_loading = false;
@@ -390,7 +390,7 @@ impl GitHubAccountStore {
             return;
         };
         self.remote_gen = self.remote_gen.wrapping_add(1);
-        let gen = self.remote_gen;
+        let req_gen = self.remote_gen;
         self.remote_loading = true;
         self.remote_fault = None;
         let tab = self.remote_tab;
@@ -413,7 +413,7 @@ impl GitHubAccountStore {
                 }
             };
             let _ = weak.update(cx, |store, cx| {
-                if store.remote_gen != gen {
+                if store.remote_gen != req_gen {
                     return;
                 }
                 store.remote_loading = false;
