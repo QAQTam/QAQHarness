@@ -137,6 +137,114 @@ fn composer_click_send_button_clears_input_and_emits_optimistic_bubble(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn composer_press_enter_submits_without_reentrancy_panic(cx: &mut TestAppContext) {
+    crate::persist_writer::isolated_test_run(|| {
+        init_test_app(cx);
+        cx.update(|cx| {
+            qaqh_gpui_kit::settings::update(cx, |s| {
+                s.appearance.motion_level = qaqh_gpui_kit::settings::MotionLevel::Off;
+            });
+        });
+        crate::persist::load().expect("seed isolated workbench");
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let seed = SessionId::new("ses_ui_composer_enter").expect("sid");
+
+        let (window, harness) = open_root(cx, |window, cx| {
+            let store = cx.new(|cx| {
+                let mut store = SessionStore::new(
+                    seed,
+                    tx,
+                    Draft::default(),
+                    SharedBlobCache::default(),
+                    window,
+                    cx,
+                );
+                store.stream = StreamState::Open;
+                store.snapshot_pending = false;
+                store
+            });
+            cx.new(|_| ComposerHarness { store })
+        });
+
+        let store = cx.update(|cx| harness.read(cx).store.clone());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            store.update(cx, |store, cx| {
+                store.composer.update(cx, |composer, cx| {
+                    composer.focus(window, cx);
+                });
+            });
+            window.render_frame(cx);
+            window.input("回车发送测试", cx);
+            assert_eq!(store.read(cx).composer_text(cx), "回车发送测试");
+
+            let enter = gpui_kit::Keystroke::parse("enter").expect("parse enter keystroke");
+            window.dispatch_keystroke(enter, cx);
+        })
+        .expect("dispatch enter keystroke");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, _window, cx| {
+            assert_eq!(store.read(cx).composer_text(cx), "");
+            assert_eq!(
+                store.read(cx).outbox.as_ref().map(|o| o.state),
+                Some(DeliveryState::Sending)
+            );
+        })
+        .expect("assert enter submit state");
+    });
+}
+
+#[gpui_kit::test]
+fn composer_defer_event_does_not_hold_composer_lease(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let slot: Arc<Mutex<Option<Entity<crate::composer::Composer>>>> = Arc::new(Mutex::new(None));
+    let slot_in_handler = slot.clone();
+    let seen = Arc::new(Mutex::new(0usize));
+    let seen_in_handler = seen.clone();
+
+    let (window, _composer) = open_root(cx, |window, cx| {
+        let on_event: crate::composer::ComposerHandler = Arc::new(move |event, _window, cx| {
+            if matches!(event, crate::composer::ComposerEvent::UploadFile(_)) {
+                let composer = slot_in_handler
+                    .lock()
+                    .expect("slot lock")
+                    .clone()
+                    .expect("composer stored");
+                // Host handlers legitimately update Composer (e.g., sync_props); must not panic.
+                composer.update(cx, |_, cx| cx.notify());
+                *seen_in_handler.lock().expect("seen lock") += 1;
+            }
+        });
+        let composer = cx.new(|cx| {
+            crate::composer::Composer::new(
+                SharedBlobCache::default(),
+                crate::composer::ComposerProps::session_default(),
+                "输入消息…",
+                1,
+                8,
+                on_event,
+                window,
+                cx,
+            )
+        });
+        *slot.lock().expect("slot lock") = Some(composer.clone());
+        composer
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let composer = slot.lock().expect("slot lock").clone().expect("composer");
+        composer.update(cx, |composer, cx| {
+            composer.handle_external_paths(&[std::path::PathBuf::from("demo.png")], window, cx);
+        });
+    })
+    .expect("handle external paths");
+    cx.run_until_parked();
+
+    assert_eq!(*seen.lock().expect("seen lock"), 1);
+}
+
+#[gpui_kit::test]
 fn session_optimistic_bubble_resolves_after_authoritative_frame_and_render(
     cx: &mut TestAppContext,
 ) {

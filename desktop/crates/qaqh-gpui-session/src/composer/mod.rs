@@ -245,10 +245,10 @@ impl Composer {
             window,
             move |_composer, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                    // 延迟一拍派发提交：释放 Textarea 订阅借用后再调用宿主回写输入框。
+                    // Use window.defer so Composer is unleased during prepare_submit and host handling.
                     let weak = cx.weak_entity();
                     let handler = on_enter.clone();
-                    cx.defer_in(window, move |_, window, cx| {
+                    window.defer(cx, move |window, cx| {
                         let ev = weak
                             .update(cx, |composer, cx| composer.prepare_submit(cx))
                             .ok()
@@ -437,7 +437,8 @@ impl Composer {
 
     fn defer_event(&self, event: ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
         let handler = self.on_event.clone();
-        cx.defer_in(window, move |_, window, cx| {
+        // Use window.defer so host callbacks may re-read or update Composer without double-leasing.
+        window.defer(cx, move |window, cx| {
             handler(event, window, cx);
         });
     }
