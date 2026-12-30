@@ -24,7 +24,7 @@ use crate::theme_pack::{
 /// 离屏模糊前最大长边像素:兼顾 Retina 清晰度与 <5ms 离屏预模糊速度。
 const MAX_BLUR_RASTER_DIM: u32 = 720;
 /// 缓存条目上限,防止用户反复拖动模糊滑块导致内存无界增长。
-const MAX_CACHE_ENTRIES: usize = 32;
+pub const MAX_CACHE_ENTRIES: usize = 32;
 
 /// 内置主题背景贴图字节表。
 pub fn builtin_asset_bytes(key: &str) -> Option<&'static [u8]> {
@@ -63,6 +63,15 @@ pub fn clear_cache() {
     if let Ok(mut map) = cache().lock() {
         map.clear();
     }
+}
+
+/// 当前离屏背景贴图缓存条目数；未初始化时返回 `0`。
+pub fn cache_len() -> usize {
+    BACKDROP_CACHE
+        .get()
+        .and_then(|lock| lock.try_lock().ok())
+        .map(|map| map.len())
+        .unwrap_or(0)
 }
 
 /// 将原始 SVG 或位图字节光栅化并在需要时执行离屏高斯近似模糊,返回 RGBA 图像。

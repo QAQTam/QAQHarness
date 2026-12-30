@@ -6,8 +6,8 @@ use gpui_kit::{AnyElement, Image, ImageFormat, ObjectFit, div, img, prelude::*, 
 use qaqh_protocol::{ContentHash, ImageRefView};
 use std::{cell::RefCell, sync::Arc};
 
-const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
-const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
+pub const MAX_IMAGE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_IMAGE_CACHE_ENTRIES: usize = 64;
 
 thread_local! {
     static IMAGES: RefCell<crate::s3fifo::S3FifoCache<ContentHash, Arc<Image>>> =
@@ -15,6 +15,14 @@ thread_local! {
             MAX_IMAGE_CACHE_BYTES,
             MAX_IMAGE_CACHE_ENTRIES,
         ));
+}
+
+/// 当前 UI 线程图片解码缓存 `(条目数, 驻留字节数)`。
+pub fn image_cache_stats() -> (usize, usize) {
+    IMAGES.with(|images| {
+        let images = images.borrow();
+        (images.len(), images.resident_bytes())
+    })
 }
 
 fn image_format(mime: &str) -> Option<ImageFormat> {

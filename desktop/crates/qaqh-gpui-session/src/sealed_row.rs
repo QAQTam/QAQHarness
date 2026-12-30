@@ -10,9 +10,9 @@ use qaqh_gpui_render::s3fifo::S3FifoCache;
 use crate::markdown::MarkdownSegment;
 
 /// 拆分缓存字节帽(4 MiB)。
-pub(crate) const SEALED_SPLIT_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const SEALED_SPLIT_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// 拆分缓存条目帽。
-pub(crate) const SEALED_SPLIT_CACHE_MAX_ENTRIES: usize = 128;
+pub const SEALED_SPLIT_CACHE_MAX_ENTRIES: usize = 128;
 
 #[cfg(test)]
 pub(crate) static SPLIT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -30,6 +30,15 @@ impl Default for SplitCache {
 }
 
 static SPLIT_CACHE: OnceLock<Mutex<SplitCache>> = OnceLock::new();
+
+/// 当前 Markdown 段拆分缓存 `(条目数, 驻留字节数)`；未初始化时返回 `(0, 0)`。
+pub fn split_cache_stats() -> (usize, usize) {
+    SPLIT_CACHE
+        .get()
+        .and_then(|lock| lock.try_lock().ok())
+        .map(|cache| (cache.inner.len(), cache.inner.resident_bytes()))
+        .unwrap_or((0, 0))
+}
 
 fn guard() -> MutexGuard<'static, SplitCache> {
     SPLIT_CACHE

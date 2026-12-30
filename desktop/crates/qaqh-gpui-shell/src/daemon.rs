@@ -615,7 +615,9 @@ impl DaemonStore {
             }
             if editor == SettingsEditor::Monitor {
                 let tx = self.requests.clone();
+                self.monitor.set_gpui_specs(window.gpu_specs());
                 self.monitor.open(&tx);
+                self.capture_frontend_sample();
             }
         }
         cx.notify();
@@ -626,6 +628,12 @@ impl DaemonStore {
     }
     pub(crate) fn resource_monitor_visible(&self) -> bool {
         self.settings_open && self.settings_editor == SettingsEditor::Monitor
+    }
+
+    pub(crate) fn capture_frontend_sample(&mut self) {
+        let seq = self.monitor.next_frontend_seq();
+        let (s, g) = crate::frontend_probe::capture(seq, self, self.monitor.gpui_specs());
+        self.monitor.push_frontend(s, g);
     }
 
     pub fn handle(&mut self, message: BridgeMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -775,6 +783,7 @@ impl DaemonStore {
             BridgeMsg::System(result) => {
                 let tx = self.requests.clone();
                 if self.monitor.handle_response(result, tx, cx) {
+                    self.capture_frontend_sample();
                     cx.notify();
                 }
             }

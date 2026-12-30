@@ -10,6 +10,7 @@ mod config_optimistic;
 pub mod daemon;
 mod daemon_sync;
 pub mod desktop;
+pub mod frontend_probe;
 pub mod github_workbench;
 pub mod hooks_state;
 pub mod hooks_ui;

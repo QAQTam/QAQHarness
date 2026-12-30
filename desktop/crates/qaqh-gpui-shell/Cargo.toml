@@ -11,7 +11,9 @@ workspace = true
 [dependencies]
 qaqh-gpui-wire = { workspace = true }
 qaqh-gpui-kit = { workspace = true }
+qaqh-gpui-render = { workspace = true }
 qaqh-gpui-session = { workspace = true }
+qaqh-client = { workspace = true }
 gpui-kit = { workspace = true }
 qaqh-protocol = { workspace = true }
 qaqh-config-schema = { workspace = true }
@@ -19,10 +21,11 @@ bytes = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_UI_WindowsAndMessaging"] }

@@ -461,8 +461,10 @@ pub(crate) fn settings_page(
         )
     });
 
+    let config_path_text = settings::config_path().display().to_string();
+    let config_path_tip = config_path_text.clone();
     let left_rail = div()
-        .w(px(204.))
+        .w(px(228.))
         .h_full()
         .flex_shrink_0()
         .rounded_tl(px(qaqh_gpui_kit::kit::RADIUS_STAGE - 1.0))
@@ -479,16 +481,19 @@ pub(crate) fn settings_page(
         .child(div().flex_1())
         .child(
             div()
+                .id("settings-config-path")
                 .px_2()
                 .pt_2()
                 .border_t_1()
                 .border_color(t.border_subtle)
                 .text_xs()
                 .text_color(t.faint)
-                .child(SharedString::from(format!(
-                    "配置路径：{}",
-                    settings::config_path().display()
-                ))),
+                .truncate()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(config_path_tip.clone())
+                        .build(window, cx)
+                })
+                .child(SharedString::from(format!("配置：{config_path_text}"))),
         );
 
     let page_title = match daemon.settings_editor {
@@ -1280,6 +1285,10 @@ pub(crate) fn settings_page(
             )
     });
 
+    let wide_content = matches!(
+        daemon.settings_editor,
+        SettingsEditor::Monitor | SettingsEditor::Catalog | SettingsEditor::Workspaces
+    ) && daemon.settings_form.is_none();
     div()
         .flex_1()
         .min_w_0()
@@ -1302,8 +1311,8 @@ pub(crate) fn settings_page(
                 .pb_10()
                 .child(
                     div()
-                        .max_w(px(720.))
-                        .mx_auto()
+                        .w_full()
+                        .when(!wide_content, |el| el.max_w(px(760.)).mx_auto())
                         .flex()
                         .flex_col()
                         .child(header_bar)

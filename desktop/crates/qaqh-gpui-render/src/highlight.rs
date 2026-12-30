@@ -119,7 +119,7 @@ fn canonical(lang: &str) -> Option<&'static str> {
 /// 高亮缓存字节帽(4 MiB):任何时刻驻留 runs 表体恒不超此值。
 pub const HIGHLIGHT_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// 条目帽(字节帽之外的兜底)。
-const HIGHLIGHT_CACHE_MAX_ENTRIES: usize = 256;
+pub const HIGHLIGHT_CACHE_MAX_ENTRIES: usize = 256;
 
 /// 64-bit 位压缩高亮区间（8 字节 vs 原 `(Range<usize>, usize)` 24 字节，节省 67% 内存并提升 3× 缓存行密度）：
 /// - `bits 0..28` : 起始字节偏移（最大 256 MiB）
@@ -428,6 +428,15 @@ pub fn fast_hash64(text: &str) -> u64 {
 }
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
+
+/// 当前语法高亮缓存 `(条目数, 驻留字节数)`；未初始化时返回 `(0, 0)`。
+pub fn highlight_cache_stats() -> (usize, usize) {
+    ENGINE
+        .get()
+        .and_then(|lock| lock.try_lock().ok())
+        .map(|engine| (engine.cache.len(), engine.cache.resident_bytes()))
+        .unwrap_or((0, 0))
+}
 
 /// 按当前主题一次性构造 9 槽样式查表数组（O(1) 索引直取，零字符串匹配）。
 #[inline]

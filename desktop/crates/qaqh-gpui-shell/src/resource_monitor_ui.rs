@@ -1,8 +1,10 @@
-//! 设置页「运行监控」面板（`SettingsEditor::Monitor`，`ADR-0102`）。
+//! 设置页「运行监控」总览面板（`SettingsEditor::Monitor`，`ADR-0102` + 前端本地探针）。
 //!
-//! - 仅在面板前台可见且未暂停时每 1s 发送只读 `SystemRequest::ResourceSnapshot { since_seq }`；
-//!   离开页面、关闭设置或点击暂停即刻停拉（零后台轮询、零定时器）。
-//! - 全图采用 `gpui_kit::component::chart` 原生 GPU 图表与 `Palette` 语义槽，零原始 hex/rgb。
+//! - 仅在面板前台可见且未暂停时每 1s 采集：
+//!   - 后端 `qaqh`：只读 `SystemRequest::ResourceSnapshot { since_seq }`；
+//!   - 前端 `qaqh-gpui`：本地 `frontend_probe::capture`（mimalloc + qaqh-client Tokio + 缓存 + DXGI 显存）。
+//! - 默认直接展示「后端 + 前端 + GPU」统一总览（零切换标签，标题明确区分来源）。
+//! - 离开页面、关闭设置或点击暂停即刻停采（零后台轮询线程）。
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -14,7 +16,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Corners, Div, FontWeight, Hsla, SharedString, div, px,
+    AnyElement, ClipboardItem, Context, Corners, Div, FontWeight, GpuSpecs, Hsla, SharedString,
+    Window, div, px,
 };
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, RADIUS_CHIP, button, card, pill, soft};
 use qaqh_gpui_kit::motion::live_dot;
@@ -26,6 +29,9 @@ use qaqh_protocol::{
 };
 
 use crate::daemon::DaemonStore;
+use crate::frontend_probe::{
+    self, FRONTEND_RING_CAPACITY, FrontendGpuInfo, FrontendSample,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const BAR_WINDOW: usize = 24;
@@ -34,6 +40,10 @@ const BAR_WINDOW: usize = 24;
 pub struct ResourceMonitorState {
     pub latest: Option<ResourceSnapshotView>,
     pub history: VecDeque<ResourceSample>,
+    pub frontend_history: VecDeque<FrontendSample>,
+    pub gpu_info: FrontendGpuInfo,
+    gpui_specs: Option<GpuSpecs>,
+    frontend_seq: u64,
     pub paused: bool,
     pub loading: bool,
     pub error: Option<String>,
@@ -42,6 +52,29 @@ pub struct ResourceMonitorState {
 }
 
 impl ResourceMonitorState {
+    pub fn set_gpui_specs(&mut self, specs: Option<GpuSpecs>) {
+        if specs.is_some() {
+            self.gpui_specs = specs;
+        }
+    }
+
+    pub fn gpui_specs(&self) -> Option<&GpuSpecs> {
+        self.gpui_specs.as_ref()
+    }
+
+    pub fn next_frontend_seq(&mut self) -> u64 {
+        self.frontend_seq = self.frontend_seq.saturating_add(1);
+        self.frontend_seq
+    }
+
+    pub fn push_frontend(&mut self, sample: FrontendSample, gpu_info: FrontendGpuInfo) {
+        self.frontend_history.push_back(sample);
+        while self.frontend_history.len() > FRONTEND_RING_CAPACITY {
+            self.frontend_history.pop_front();
+        }
+        self.gpu_info = gpu_info;
+    }
+
     pub fn open(&mut self, tx: &UnboundedSender<BridgeRequest>) {
         self.paused = false;
         self.error = None;
@@ -74,7 +107,7 @@ impl ResourceMonitorState {
             .is_err()
         {
             self.loading = false;
-            self.error = Some("连接已断开，无法拉取资源快照".into());
+            self.error = Some("连接已断开，无法拉取后端资源快照".into());
         }
     }
 
@@ -125,7 +158,13 @@ impl ResourceMonitorState {
                 true
             }
             Ok(_) => false,
-            Err(error) => self.apply_error(error),
+            Err(error) => {
+                let changed = self.apply_error(error);
+                if changed && !self.paused {
+                    self.schedule_poll(tx, cx);
+                }
+                changed
+            }
         }
     }
 
@@ -148,7 +187,7 @@ impl ResourceMonitorState {
         let epoch = self.poll_epoch;
         cx.spawn(async move |daemon, cx| {
             cx.background_executor().timer(POLL_INTERVAL).await;
-            let _ = daemon.update(cx, |daemon, _| {
+            let _ = daemon.update(cx, |daemon, cx| {
                 if !daemon.resource_monitor_visible()
                     || daemon.monitor.paused
                     || daemon.monitor.poll_epoch != epoch
@@ -158,6 +197,11 @@ impl ResourceMonitorState {
                 }
                 let cursor = daemon.monitor.latest.as_ref().map(|v| v.latest_seq);
                 daemon.monitor.request_snapshot(&tx, cursor);
+                if daemon.monitor.error.is_some() {
+                    daemon.capture_frontend_sample();
+                    daemon.monitor.schedule_poll(tx, cx);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -165,17 +209,25 @@ impl ResourceMonitorState {
 }
 
 #[derive(Clone)]
-struct MemPoint {
+struct CombinedMemPoint {
     label: SharedString,
-    rss_mib: f64,
-    commit_mib: f64,
+    total_mib: f64,
+    backend_mib: f64,
+    frontend_mib: f64,
 }
 
 #[derive(Clone)]
-struct CpuPoint {
+struct CombinedCpuPoint {
     label: SharedString,
-    total_pct: f64,
-    sys_pct: f64,
+    backend_pct: f64,
+    frontend_pct: f64,
+}
+
+#[derive(Clone)]
+struct VramPoint {
+    label: SharedString,
+    local_mib: f64,
+    shared_mib: f64,
 }
 
 #[derive(Clone)]
@@ -266,17 +318,28 @@ fn cpu_delta_pct(prev: &ResourceSample, curr: &ResourceSample, cpu_cores: u16) -
     (total, sys)
 }
 
-fn build_series(
+fn frontend_cpu_delta_pct(
+    prev: &FrontendSample,
+    curr: &FrontendSample,
+    cpu_cores: u16,
+) -> (f64, f64) {
+    let wall_ms = curr.elapsed_ms.saturating_sub(prev.elapsed_ms);
+    if wall_ms == 0 {
+        return (0.0, 0.0);
+    }
+    let denom = (wall_ms as f64) * f64::from(cpu_cores.max(1));
+    let d_user = curr.user_cpu_ms.saturating_sub(prev.user_cpu_ms) as f64;
+    let d_sys = curr.sys_cpu_ms.saturating_sub(prev.sys_cpu_ms) as f64;
+    let total = ((d_user + d_sys) / denom * 100.0).clamp(0.0, 100.0);
+    let sys = (d_sys / denom * 100.0).clamp(0.0, total);
+    (total, sys)
+}
+
+fn build_backend_series(
     history: &VecDeque<ResourceSample>,
     cpu_cores: u16,
-) -> (
-    Vec<MemPoint>,
-    Vec<CpuPoint>,
-    Vec<TaskPoint>,
-    Vec<BarPoint>,
-    Vec<BarPoint>,
-) {
-    let mut mem = Vec::with_capacity(history.len());
+) -> (Vec<f64>, Vec<f64>, Vec<TaskPoint>, Vec<BarPoint>, Vec<BarPoint>) {
+    let mut rss = Vec::with_capacity(history.len());
     let mut cpu = Vec::with_capacity(history.len());
     let mut tasks = Vec::with_capacity(history.len());
     let mut queues = Vec::with_capacity(history.len());
@@ -285,19 +348,11 @@ fn build_series(
     let mut prev: Option<&ResourceSample> = None;
     for sample in history {
         let label = SharedString::from(format!("#{}", sample.seq));
-        mem.push(MemPoint {
-            label: label.clone(),
-            rss_mib: sample.rss_bytes.map(bytes_to_mib).unwrap_or(0.0),
-            commit_mib: sample.commit_bytes.map(bytes_to_mib).unwrap_or(0.0),
-        });
-        let (total_pct, sys_pct) = prev
+        rss.push(sample.rss_bytes.map(bytes_to_mib).unwrap_or(0.0));
+        let (total_pct, _) = prev
             .map(|p| cpu_delta_pct(p, sample, cpu_cores))
             .unwrap_or((0.0, 0.0));
-        cpu.push(CpuPoint {
-            label: label.clone(),
-            total_pct,
-            sys_pct,
-        });
+        cpu.push(total_pct);
         tasks.push(TaskPoint {
             label: label.clone(),
             alive: sample.tokio_alive_tasks.unwrap_or(0) as f64,
@@ -317,58 +372,243 @@ fn build_series(
         prev = Some(sample);
     }
 
-    let trim_tail = |mut v: Vec<BarPoint>| -> Vec<BarPoint> {
-        if v.len() > BAR_WINDOW {
-            let drop_n = v.len() - BAR_WINDOW;
-            v.drain(..drop_n);
+    (rss, cpu, tasks, trim_tail(queues), trim_tail(faults))
+}
+
+fn build_frontend_series(
+    history: &VecDeque<FrontendSample>,
+    cpu_cores: u16,
+) -> (
+    Vec<f64>,
+    Vec<f64>,
+    Vec<VramPoint>,
+    Vec<TaskPoint>,
+    Vec<BarPoint>,
+) {
+    let mut rss = Vec::with_capacity(history.len());
+    let mut cpu = Vec::with_capacity(history.len());
+    let mut vram = Vec::with_capacity(history.len());
+    let mut tasks = Vec::with_capacity(history.len());
+    let mut queues = Vec::with_capacity(history.len());
+
+    let mut prev: Option<&FrontendSample> = None;
+    for sample in history {
+        let label = SharedString::from(format!("#{}", sample.seq));
+        rss.push(bytes_to_mib(sample.rss_bytes));
+        let (total_pct, _) = prev
+            .map(|p| frontend_cpu_delta_pct(p, sample, cpu_cores))
+            .unwrap_or((0.0, 0.0));
+        cpu.push(total_pct);
+        if let Some(v) = sample.vram {
+            vram.push(VramPoint {
+                label: label.clone(),
+                local_mib: bytes_to_mib(v.local_used_bytes),
+                shared_mib: bytes_to_mib(v.shared_used_bytes),
+            });
         }
-        v
-    };
-    (mem, cpu, tasks, trim_tail(queues), trim_tail(faults))
+        tasks.push(TaskPoint {
+            label: label.clone(),
+            alive: sample.tokio_alive_tasks as f64,
+        });
+        queues.push(BarPoint {
+            label,
+            value: sample.tokio_queue_depth as f64,
+        });
+        prev = Some(sample);
+    }
+
+    (rss, cpu, vram, tasks, trim_tail(queues))
+}
+
+fn align_combined_mem(backend: &[f64], frontend: &[f64]) -> Vec<CombinedMemPoint> {
+    let len = backend.len().max(frontend.len());
+    let b_pad = len.saturating_sub(backend.len());
+    let f_pad = len.saturating_sub(frontend.len());
+    (0..len)
+        .map(|i| {
+            let b = if i >= b_pad { backend[i - b_pad] } else { 0.0 };
+            let f = if i >= f_pad { frontend[i - f_pad] } else { 0.0 };
+            CombinedMemPoint {
+                label: SharedString::from(format!("#{}", i + 1)),
+                total_mib: b + f,
+                backend_mib: b,
+                frontend_mib: f,
+            }
+        })
+        .collect()
+}
+
+fn align_combined_cpu(backend: &[f64], frontend: &[f64]) -> Vec<CombinedCpuPoint> {
+    let len = backend.len().max(frontend.len());
+    let b_pad = len.saturating_sub(backend.len());
+    let f_pad = len.saturating_sub(frontend.len());
+    (0..len)
+        .map(|i| {
+            let b = if i >= b_pad { backend[i - b_pad] } else { 0.0 };
+            let f = if i >= f_pad { frontend[i - f_pad] } else { 0.0 };
+            CombinedCpuPoint {
+                label: SharedString::from(format!("#{}", i + 1)),
+                backend_pct: b,
+                frontend_pct: f,
+            }
+        })
+        .collect()
+}
+
+fn trim_tail(mut v: Vec<BarPoint>) -> Vec<BarPoint> {
+    if v.len() > BAR_WINDOW {
+        let drop_n = v.len() - BAR_WINDOW;
+        v.drain(..drop_n);
+    }
+    v
 }
 
 fn format_report(state: &ResourceMonitorState) -> String {
-    let Some(snap) = &state.latest else {
-        return "暂无资源监控样本".to_owned();
-    };
-    let cur = &snap.current;
-    let mut out = format!(
-        "QAQHarness 资源监控快照\nseq: {} (缓冲 {}/{})\nsource: {:?}\ncpu_cores: {}\nelapsed: {}\ncpu_user_ms: {}\ncpu_sys_ms: {}\nrss: {}\npeak_rss: {}\ncommit: {}\npeak_commit: {}\npage_faults: {}\ntokio_workers: {:?}\ntokio_alive_tasks: {:?}\ntokio_queue_depth: {:?}\n",
-        snap.latest_seq,
-        state.history.len(),
-        snap.ring_capacity,
-        cur.source,
-        snap.cpu_cores,
-        format_duration_ms(cur.elapsed_ms),
-        cur.user_cpu_ms,
-        cur.sys_cpu_ms,
-        cur.rss_bytes.map(format_bytes).unwrap_or_else(|| "—".into()),
-        cur.peak_rss_bytes
-            .map(format_bytes)
-            .unwrap_or_else(|| "—".into()),
-        cur.commit_bytes
-            .map(format_bytes)
-            .unwrap_or_else(|| "—".into()),
-        cur.peak_commit_bytes
-            .map(format_bytes)
-            .unwrap_or_else(|| "—".into()),
-        cur.page_faults
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "—".into()),
-        cur.tokio_workers,
-        cur.tokio_alive_tasks,
-        cur.tokio_queue_depth,
-    );
-    out.push_str("gauges:\n");
-    for gauge in &snap.gauges {
-        let formatted = if gauge.kind == ResourceGaugeKind::BlobBytes {
-            format_bytes(gauge.value)
+    let mut out = String::from("QAQHarness 运行监控快照（总览）\n");
+    out.push_str("\n[后端 Daemon / qaqh]\n");
+    if let Some(snap) = &state.latest {
+        let cur = &snap.current;
+        out.push_str(&format!(
+            "seq: {} (缓冲 {}/{})\nsource: {:?}\ncpu_cores: {}\nelapsed: {}\ncpu_user_ms: {}\ncpu_sys_ms: {}\nrss: {}\npeak_rss: {}\ncommit: {}\npeak_commit: {}\npage_faults: {}\ntokio_workers: {:?}\ntokio_alive_tasks: {:?}\ntokio_queue_depth: {:?}\n",
+            snap.latest_seq,
+            state.history.len(),
+            snap.ring_capacity,
+            cur.source,
+            snap.cpu_cores,
+            format_duration_ms(cur.elapsed_ms),
+            cur.user_cpu_ms,
+            cur.sys_cpu_ms,
+            cur.rss_bytes.map(format_bytes).unwrap_or_else(|| "—".into()),
+            cur.peak_rss_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "—".into()),
+            cur.commit_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "—".into()),
+            cur.peak_commit_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "—".into()),
+            cur.page_faults
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".into()),
+            cur.tokio_workers,
+            cur.tokio_alive_tasks,
+            cur.tokio_queue_depth,
+        ));
+        out.push_str("gauges:\n");
+        for gauge in &snap.gauges {
+            let formatted = if gauge.kind == ResourceGaugeKind::BlobBytes {
+                format_bytes(gauge.value)
+            } else {
+                gauge.value.to_string()
+            };
+            out.push_str(&format!("  {}: {}\n", gauge_label(gauge.kind), formatted));
+        }
+    } else {
+        out.push_str("暂无后端样本\n");
+    }
+
+    out.push_str("\n[前端 Desktop / qaqh-gpui]\n");
+    out.push_str(&format!(
+        "renderer_backend: {}\ngpu_adapter: {}\ngpu_driver: {} {}\nsoftware_emulated: {}\n",
+        frontend_probe::renderer_backend_label(),
+        if state.gpu_info.adapter_name.is_empty() {
+            "—"
         } else {
-            gauge.value.to_string()
-        };
-        out.push_str(&format!("  {}: {}\n", gauge_label(gauge.kind), formatted));
+            &state.gpu_info.adapter_name
+        },
+        state.gpu_info.driver_name,
+        state.gpu_info.driver_info,
+        state.gpu_info.is_software_emulated,
+    ));
+    if let Some(fe) = state.frontend_history.back() {
+        out.push_str(&format!(
+            "seq: {} (缓冲 {}/{})\nelapsed: {}\ncpu_user_ms: {}\ncpu_sys_ms: {}\nrss: {}\npeak_rss: {}\ncommit: {}\npeak_commit: {}\npage_faults: {}\ntokio_workers: {}\ntokio_alive_tasks: {}\ntokio_queue_depth: {}\n",
+            fe.seq,
+            state.frontend_history.len(),
+            FRONTEND_RING_CAPACITY,
+            format_duration_ms(fe.elapsed_ms),
+            fe.user_cpu_ms,
+            fe.sys_cpu_ms,
+            format_bytes(fe.rss_bytes),
+            format_bytes(fe.peak_rss_bytes),
+            format_bytes(fe.commit_bytes),
+            format_bytes(fe.peak_commit_bytes),
+            fe.page_faults,
+            fe.tokio_workers,
+            fe.tokio_alive_tasks,
+            fe.tokio_queue_depth,
+        ));
+        if let Some(v) = fe.vram {
+            out.push_str(&format!(
+                "vram_local: {} / budget {} (total {})\nvram_shared: {} / budget {} (total {})\n",
+                format_bytes(v.local_used_bytes),
+                format_bytes(v.local_budget_bytes),
+                format_bytes(v.dedicated_total_bytes),
+                format_bytes(v.shared_used_bytes),
+                format_bytes(v.shared_budget_bytes),
+                format_bytes(v.shared_total_bytes),
+            ));
+        } else {
+            out.push_str("vram: 不可用（仅 Windows DXGI 提供）\n");
+        }
+        let c = fe.caches;
+        out.push_str(&format!(
+            "caches:\n  blob: {}/{} ({}/{})\n  image: {}/{} ({}/{})\n  highlight: {}/{} ({}/{})\n  markdown_split: {}/{} ({}/{})\n  backdrop: {}/{}\n  stores: {}\n  shell_tabs: {}\n  session_subs: {}\n",
+            c.blob_entries,
+            qaqh_gpui_session::blob_cache::MAX_BLOB_CACHE_ENTRIES,
+            format_bytes(c.blob_bytes as u64),
+            format_bytes(qaqh_gpui_session::blob_cache::MAX_BLOB_CACHE_BYTES as u64),
+            c.image_entries,
+            qaqh_gpui_render::media::MAX_IMAGE_CACHE_ENTRIES,
+            format_bytes(c.image_bytes as u64),
+            format_bytes(qaqh_gpui_render::media::MAX_IMAGE_CACHE_BYTES as u64),
+            c.highlight_entries,
+            qaqh_gpui_render::highlight::HIGHLIGHT_CACHE_MAX_ENTRIES,
+            format_bytes(c.highlight_bytes as u64),
+            format_bytes(qaqh_gpui_render::highlight::HIGHLIGHT_CACHE_MAX_BYTES as u64),
+            c.split_entries,
+            qaqh_gpui_session::sealed_row::SEALED_SPLIT_CACHE_MAX_ENTRIES,
+            format_bytes(c.split_bytes as u64),
+            format_bytes(qaqh_gpui_session::sealed_row::SEALED_SPLIT_CACHE_MAX_BYTES as u64),
+            c.backdrop_entries,
+            qaqh_gpui_kit::backdrop::MAX_CACHE_ENTRIES,
+            c.stores_count,
+            c.shell_tabs_count,
+            c.session_subs_count,
+        ));
+    } else {
+        out.push_str("暂无前端样本\n");
     }
     out
+}
+
+fn section_title(title: &'static str, meta: String, t: &Palette) -> AnyElement {
+    div()
+        .pt_2()
+        .pb_1()
+        .border_b_1()
+        .border_color(t.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text)
+                .child(title),
+        )
+        .child(
+            div()
+                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                .text_xs()
+                .text_color(t.faint)
+                .truncate()
+                .child(meta),
+        )
+        .into_any_element()
 }
 
 fn kpi_tile(
@@ -380,7 +620,7 @@ fn kpi_tile(
 ) -> AnyElement {
     card(t)
         .flex_1()
-        .min_w(px(140.))
+        .min_w(px(160.))
         .p_3()
         .rounded(px(RADIUS_CARD))
         .flex()
@@ -483,7 +723,7 @@ fn donut_card(
     let content: AnyElement = if total <= 0.0001 {
         div()
             .w_full()
-            .h(px(160.))
+            .h(px(164.))
             .flex()
             .items_center()
             .justify_center()
@@ -524,7 +764,7 @@ fn donut_card(
         });
         div()
             .w_full()
-            .h(px(160.))
+            .h(px(164.))
             .flex()
             .items_center()
             .gap_3()
@@ -539,7 +779,7 @@ fn donut_card(
                         .color(|d| d.color)
                         .tooltip_name(|d| d.label.clone())
                         .tooltip_value(|_, v, ratio| {
-                            format!("{v:.1} ({:.1}%)", ratio * 100.0).into()
+                            format!("{v:.1} MiB ({:.1}%)", ratio * 100.0).into()
                         }),
                 ),
             )
@@ -581,12 +821,37 @@ fn donut_card(
         .into_any_element()
 }
 
+fn kv_chip(label: &'static str, value: String, t: &Palette) -> AnyElement {
+    div()
+        .min_w(px(152.))
+        .flex_1()
+        .px_2p5()
+        .py_1p5()
+        .rounded(px(RADIUS_CHIP))
+        .bg(t.surface_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_xs().text_color(t.dim).child(label))
+        .child(
+            div()
+                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text)
+                .truncate()
+                .child(value),
+        )
+        .into_any_element()
+}
+
 fn icon_action(
     id: &'static str,
     icon: IconName,
     tip: &'static str,
     t: &Palette,
-    on_click: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     div()
         .id(id)
@@ -606,17 +871,31 @@ fn icon_action(
         .into_any_element()
 }
 
-pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) -> Div {
+pub fn render(
+    daemon: &mut DaemonStore,
+    window: &mut Window,
+    cx: &mut Context<DaemonStore>,
+    t: &Palette,
+) -> Div {
+    let specs = window.gpu_specs();
+    daemon.monitor.set_gpui_specs(specs);
+    if daemon.monitor.frontend_history.is_empty() {
+        daemon.capture_frontend_sample();
+    }
+
     let state = &daemon.monitor;
+    let fe_cores = frontend_probe::cpu_cores();
+    let be_cores = state.latest.as_ref().map(|s| s.cpu_cores).unwrap_or(fe_cores);
+
     let live_color = if state.error.is_some() {
-        t.bad
-    } else if state.paused {
         t.warn
+    } else if state.paused {
+        t.dim
     } else {
         t.ok
     };
     let status_label = if state.error.is_some() {
-        "采样异常"
+        "后端异常"
     } else if state.paused {
         "已暂停"
     } else {
@@ -639,6 +918,9 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
             let _ = weak.update(cx, |daemon, cx| {
                 let tx = daemon.requests.clone();
                 daemon.monitor.toggle_pause(&tx);
+                if !daemon.monitor.paused {
+                    daemon.capture_frontend_sample();
+                }
                 cx.notify();
             });
         })
@@ -654,6 +936,7 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
                 let _ = weak.update(cx, |daemon, cx| {
                     let tx = daemon.requests.clone();
                     daemon.monitor.refresh_now(&tx);
+                    daemon.capture_frontend_sample();
                     cx.notify();
                 });
             },
@@ -664,7 +947,7 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
         icon_action(
             "monitor-copy",
             IconName::Copy,
-            "复制监控快照",
+            "复制总览监控快照",
             t,
             move |window, cx| {
                 let report = weak
@@ -684,14 +967,18 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
         .as_ref()
         .map(|s| match s.current.source {
             ResourceSampleSource::Mimalloc => "mimalloc",
-            ResourceSampleSource::Unavailable => "无分配器数据",
+            ResourceSampleSource::Unavailable => "后端无分配器",
         })
-        .unwrap_or("等待首帧");
-    let window_meta = state
-        .latest
-        .as_ref()
-        .map(|s| format!("{} 核 · {}/{} 点", s.cpu_cores, state.history.len(), s.ring_capacity))
-        .unwrap_or_else(|| "按需采样".to_owned());
+        .unwrap_or("mimalloc");
+    let be_cap = state.latest.as_ref().map(|s| s.ring_capacity).unwrap_or(120);
+    let window_meta = format!(
+        "{} 核 · 后端 {}/{} · 前端 {}/{}",
+        fe_cores,
+        state.history.len(),
+        be_cap,
+        state.frontend_history.len(),
+        FRONTEND_RING_CAPACITY
+    );
 
     let header = div()
         .flex()
@@ -707,6 +994,7 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
                 .child(live_dot(live_color, !state.paused && state.error.is_none()))
                 .child(pill(status_label, live_color, t))
                 .child(pill(source_text, t.dim, t))
+                .child(pill(frontend_probe::renderer_backend_short(), t.accent, t))
                 .child(
                     div()
                         .font_family(qaqh_gpui_kit::fonts::mono_font_family())
@@ -727,140 +1015,125 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
                 .child(copy_btn),
         );
 
-    if let Some(error) = &state.error {
-        return div()
+    let error_banner = state.error.as_ref().map(|error| {
+        card(t)
+            .p_3()
             .flex()
-            .flex_col()
-            .gap_4()
-            .child(header)
+            .items_center()
+            .justify_between()
+            .gap_3()
             .child(
-                card(t)
-                    .p_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.bad)
-                            .child(format!("无法读取资源监控快照：{error}")),
-                    )
-                    .child(button(
-                        cx,
-                        BtnKind::Soft,
-                        "monitor-retry",
-                        "重试",
-                        t,
-                        cx.listener(|daemon, _, _, cx| {
-                            let tx = daemon.requests.clone();
-                            daemon.monitor.open(&tx);
-                            cx.notify();
-                        }),
-                    )),
-            );
-    }
+                div()
+                    .text_xs()
+                    .text_color(t.warn)
+                    .child(format!("后端快照暂不可用（前端与 GPU 仍在本地采样）：{error}")),
+            )
+            .child(button(
+                cx,
+                BtnKind::Soft,
+                "monitor-retry",
+                "重试后端",
+                t,
+                cx.listener(|daemon, _, _, cx| {
+                    let tx = daemon.requests.clone();
+                    daemon.monitor.open(&tx);
+                    daemon.capture_frontend_sample();
+                    cx.notify();
+                }),
+            ))
+    });
 
-    let Some(snap) = &state.latest else {
-        return div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(header)
-            .child(
-                card(t)
-                    .p_6()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Gauge)
-                            .with_size(Size::Small)
-                            .text_color(t.faint),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.dim)
-                            .child("正在采集首帧内存、CPU 与运行时指标…"),
-                    ),
-            );
+    let (be_rss_vec, be_cpu_vec, be_task_pts, be_queue_bars, be_fault_bars) =
+        build_backend_series(&state.history, be_cores);
+    let (fe_rss_vec, fe_cpu_vec, fe_vram_pts, fe_task_pts, fe_queue_bars) =
+        build_frontend_series(&state.frontend_history, fe_cores);
+
+    let be_cur = state.latest.as_ref().map(|s| &s.current);
+    let fe_cur = state.frontend_history.back();
+
+    let be_rss = be_cur.and_then(|c| c.rss_bytes).unwrap_or(0);
+    let fe_rss = fe_cur.map(|c| c.rss_bytes).unwrap_or(0);
+    let total_rss = be_rss.saturating_add(fe_rss);
+
+    let be_commit = be_cur.and_then(|c| c.commit_bytes).unwrap_or(0);
+    let fe_commit = fe_cur.map(|c| c.commit_bytes).unwrap_or(0);
+    let total_commit = be_commit.saturating_add(fe_commit);
+
+    let be_cpu_pct = be_cpu_vec.last().copied().unwrap_or(0.0);
+    let fe_cpu_pct = fe_cpu_vec.last().copied().unwrap_or(0.0);
+    let total_cpu_pct = (be_cpu_pct + fe_cpu_pct).clamp(0.0, 100.0);
+
+    let vram_cur = fe_cur.and_then(|c| c.vram);
+    let (vram_value, vram_meta) = match vram_cur {
+        Some(v) => (
+            format_bytes(v.local_used_bytes),
+            format!(
+                "预算 {} · 共享 {}",
+                format_bytes(v.local_budget_bytes),
+                format_bytes(v.shared_used_bytes)
+            ),
+        ),
+        None => ("—".to_owned(), "非 Windows DXGI 不可用".to_owned()),
     };
 
-    let cur = &snap.current;
-    let (mem_pts, cpu_pts, task_pts, queue_bars, fault_bars) =
-        build_series(&state.history, snap.cpu_cores);
-
-    let last_cpu_pct = cpu_pts.last().map(|p| p.total_pct).unwrap_or(0.0);
-    let peak_rss_mib = cur.peak_rss_bytes.map(bytes_to_mib).unwrap_or(0.0);
-    let blob_bytes = gauge_value(&snap.gauges, ResourceGaugeKind::BlobBytes);
-
+    // Row 1: Combined Overview KPI Strip
     let kpi_row = div()
         .flex()
         .flex_wrap()
         .gap_3()
         .child(kpi_tile(
-            "RSS 常驻内存",
-            cur.rss_bytes.map(format_bytes).unwrap_or_else(|| "—".into()),
-            format!(
-                "峰值 {}",
-                cur.peak_rss_bytes
-                    .map(format_bytes)
-                    .unwrap_or_else(|| "—".into())
-            ),
+            "总 RSS 常驻内存",
+            format_bytes(total_rss),
+            format!("后端 {} · 前端 {}", format_bytes(be_rss), format_bytes(fe_rss)),
             t.accent,
             t,
         ))
         .child(kpi_tile(
-            "Commit 提交内存",
-            cur.commit_bytes
-                .map(format_bytes)
-                .unwrap_or_else(|| "—".into()),
+            "总 Commit 提交内存",
+            format_bytes(total_commit),
             format!(
-                "峰值 {}",
-                cur.peak_commit_bytes
-                    .map(format_bytes)
-                    .unwrap_or_else(|| "—".into())
+                "后端 {} · 前端 {}",
+                format_bytes(be_commit),
+                format_bytes(fe_commit)
             ),
             t.dim,
             t,
         ))
         .child(kpi_tile(
-            "进程 CPU",
-            format!("{last_cpu_pct:.1}%"),
-            format!("U {}ms · S {}ms", cur.user_cpu_ms, cur.sys_cpu_ms),
+            "总进程 CPU",
+            format!("{total_cpu_pct:.1}%"),
+            format!("后端 {be_cpu_pct:.1}% · 前端 {fe_cpu_pct:.1}%"),
             t.ok,
             t,
         ))
         .child(kpi_tile(
-            "Tokio 存活任务",
-            cur.tokio_alive_tasks
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "—".into()),
-            format!(
-                "队列 {} · Worker {}",
-                cur.tokio_queue_depth.unwrap_or(0),
-                cur.tokio_workers.unwrap_or(0)
-            ),
+            "前端 GPU 显存",
+            vram_value,
+            vram_meta,
             t.warn,
             t,
         ));
 
-    // Chart 1: RSS vs Commit AreaChart
-    let mut mem_chart = AreaChart::new(mem_pts)
+    // Row 2: Combined RSS Trend AreaChart
+    let mem_pts = align_combined_mem(&be_rss_vec, &fe_rss_vec);
+    let mem_chart = AreaChart::new(mem_pts)
         .id("monitor-chart-memory")
         .appear(false)
         .x(|d| d.label.clone())
-        .y(|d| d.commit_mib)
-        .name("Commit")
-        .stroke(t.dim)
-        .fill(soft(t.dim, 0.14))
-        .natural()
-        .y(|d| d.rss_mib)
-        .name("RSS")
+        .y(|d| d.total_mib)
+        .name("总 RSS")
         .stroke(t.accent)
-        .fill(soft(t.accent, 0.22))
+        .fill(soft(t.accent, 0.14))
+        .natural()
+        .y(|d| d.backend_mib)
+        .name("后端 RSS")
+        .stroke(t.ok)
+        .fill(soft(t.ok, 0.18))
+        .natural()
+        .y(|d| d.frontend_mib)
+        .name("前端 RSS")
+        .stroke(t.warn)
+        .fill(soft(t.warn, 0.22))
         .natural()
         .y_axis(true)
         .y_tick_count(4)
@@ -868,30 +1141,38 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
         .x_tick_count(5)
         .grid(true)
         .tooltip_value(|_, _, v| format!("{v:.1} MiB").into());
-    if peak_rss_mib > 0.0 {
-        mem_chart = mem_chart.reference_line(peak_rss_mib);
-    }
     let mem_card = chart_card(
-        "内存占用趋势（RSS vs Commit）",
-        format!("虚线为生命周期峰值 RSS {:.1} MiB", peak_rss_mib),
-        vec![("RSS", t.accent), ("Commit", t.dim)],
-        196.0,
+        "内存占用趋势（后端 vs 前端 RSS）",
+        format!(
+            "当前合计 {} · 后端峰值 {} · 前端峰值 {}",
+            format_bytes(total_rss),
+            be_cur
+                .and_then(|c| c.peak_rss_bytes)
+                .map(format_bytes)
+                .unwrap_or_else(|| "—".into()),
+            fe_cur
+                .map(|c| format_bytes(c.peak_rss_bytes))
+                .unwrap_or_else(|| "—".into())
+        ),
+        vec![("总 RSS", t.accent), ("后端 RSS", t.ok), ("前端 RSS", t.warn)],
+        200.0,
         mem_chart.into_any_element(),
         t,
     );
 
-    // Chart 2: CPU Total% vs System% AreaChart
+    // Row 3: Combined CPU Trend AreaChart
+    let cpu_pts = align_combined_cpu(&be_cpu_vec, &fe_cpu_vec);
     let cpu_chart = AreaChart::new(cpu_pts)
         .id("monitor-chart-cpu")
         .appear(false)
         .x(|d| d.label.clone())
-        .y(|d| d.total_pct)
-        .name("总 CPU")
+        .y(|d| d.backend_pct)
+        .name("后端 CPU")
         .stroke(t.ok)
-        .fill(soft(t.ok, 0.22))
+        .fill(soft(t.ok, 0.20))
         .natural()
-        .y(|d| d.sys_pct)
-        .name("内核态")
+        .y(|d| d.frontend_pct)
+        .name("前端 CPU")
         .stroke(t.warn)
         .fill(soft(t.warn, 0.24))
         .natural()
@@ -903,238 +1184,525 @@ pub fn render(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette) 
         .grid(true)
         .tooltip_value(|_, _, v| format!("{v:.1}%").into());
     let cpu_card = chart_card(
-        "进程 CPU 利用率",
-        format!(
-            "累计运行 {} · 按相邻采样差分除以 {} 核",
-            format_duration_ms(cur.elapsed_ms),
-            snap.cpu_cores
-        ),
-        vec![("总 CPU", t.ok), ("内核态", t.warn)],
+        "进程 CPU 利用率（后端 vs 前端）",
+        format!("按相邻采样差分除以 {} 逻辑核", fe_cores),
+        vec![("后端 CPU", t.ok), ("前端 CPU", t.warn)],
         176.0,
         cpu_chart.into_any_element(),
         t,
     );
 
-    // Chart 3 & 4: Tokio Alive Tasks LineChart + Tokio Queue Depth BarChart
-    let task_chart = LineChart::new(task_pts)
-        .id("monitor-chart-tasks")
-        .appear(false)
-        .x(|d| d.label.clone())
-        .y(|d| d.alive)
-        .name("存活任务")
-        .stroke(t.accent)
-        .dot()
-        .natural()
-        .y_axis(true)
-        .y_tick_count(4)
-        .x_tick_count(4)
-        .grid(true)
-        .tooltip_value(|_, v| format!("{v:.0}").into());
-    let queue_accent = t.warn;
-    let queue_chart = BarChart::new(queue_bars)
-        .id("monitor-chart-queue")
-        .appear(false)
-        .band(|d| d.label.clone())
-        .value(|d| d.value)
-        .name("全局队列")
-        .fill(move |_, _, _, _| soft(queue_accent, 0.78))
-        .corner_radii(Corners::all(px(3.)))
-        .value_axis(true)
-        .value_tick_count(4)
-        .band_tick_count(4)
-        .grid(true)
-        .tooltip_value(|_, v| format!("{v:.0}").into());
-    let runtime_row = div()
-        .flex()
-        .gap_3()
-        .child(chart_card(
-            "Tokio 存活任务",
-            format!("Worker 线程数 {}", cur.tokio_workers.unwrap_or(0)),
-            vec![("任务", t.accent)],
-            156.0,
-            task_chart.into_any_element(),
+    // Row 4: GPU VRAM Trend + Combined Memory Donut
+    let vram_card = if !fe_vram_pts.is_empty() {
+        let vram_sub = match vram_cur {
+            Some(v) => format!(
+                "{} · 专用总量 {} · 共享预算 {}",
+                if state.gpu_info.adapter_name.is_empty() {
+                    "当前适配器"
+                } else {
+                    &state.gpu_info.adapter_name
+                },
+                format_bytes(v.dedicated_total_bytes),
+                format_bytes(v.shared_budget_bytes),
+            ),
+            None => "DXGI 进程显存".to_owned(),
+        };
+        let vram_chart = AreaChart::new(fe_vram_pts)
+            .id("monitor-chart-vram")
+            .appear(false)
+            .x(|d| d.label.clone())
+            .y(|d| d.local_mib)
+            .name("Dedicated")
+            .stroke(t.warn)
+            .fill(soft(t.warn, 0.24))
+            .natural()
+            .y(|d| d.shared_mib)
+            .name("Shared")
+            .stroke(t.dim)
+            .fill(soft(t.dim, 0.16))
+            .natural()
+            .y_axis(true)
+            .y_tick_count(4)
+            .y_tick_format(|v| format!("{v:.0}M"))
+            .x_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, _, v| format!("{v:.1} MiB").into());
+        chart_card(
+            "前端 GPU 显存趋势（Local vs Shared）",
+            vram_sub,
+            vec![("Dedicated", t.warn), ("Shared", t.dim)],
+            164.0,
+            vram_chart.into_any_element(),
             t,
-        ))
-        .child(chart_card(
-            "Tokio 全局队列深度",
-            format!("最近 {BAR_WINDOW} 次采样"),
-            vec![("排队", t.warn)],
-            156.0,
-            queue_chart.into_any_element(),
-            t,
-        ));
+        )
+    } else {
+        card(t)
+            .flex_1()
+            .min_w(px(0.))
+            .p_3p5()
+            .rounded(px(RADIUS_CARD))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text)
+                    .child("前端 GPU 显存趋势（Local vs Shared）"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(164.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(t.faint)
+                    .child("当前平台暂未提供 DXGI 进程级显存读数"),
+            )
+            .into_any_element()
+    };
 
-    // Chart 5 & 6: Page faults BarChart + Domain gauge BarChart
-    let fault_accent = t.tonal_fg;
-    let fault_chart = BarChart::new(fault_bars)
-        .id("monitor-chart-faults")
-        .appear(false)
-        .band(|d| d.label.clone())
-        .value(|d| d.value)
-        .name("Δ缺页中断")
-        .fill(move |_, _, _, _| soft(fault_accent, 0.70))
-        .corner_radii(Corners::all(px(3.)))
-        .value_axis(true)
-        .value_tick_count(4)
-        .band_tick_count(4)
-        .grid(true)
-        .tooltip_value(|_, v| format!("{v:.0}").into());
-
-    let gauge_bars: Vec<BarPoint> = snap
-        .gauges
-        .iter()
-        .filter(|g| g.kind != ResourceGaugeKind::BlobBytes)
-        .map(|g| BarPoint {
-            label: SharedString::from(gauge_label(g.kind)),
-            value: g.value as f64,
-        })
-        .collect();
-    let gauge_accent = t.accent;
-    let gauge_chart = BarChart::new(gauge_bars)
-        .id("monitor-chart-gauges")
-        .appear(false)
-        .band(|d| d.label.clone())
-        .value(|d| d.value)
-        .name("数量")
-        .fill(move |_, _, _, _| soft(gauge_accent, 0.80))
-        .corner_radii(Corners::all(px(4.)))
-        .value_axis(true)
-        .value_tick_count(4)
-        .grid(true)
-        .tooltip_value(|_, v| format!("{v:.0}").into());
-
-    let fault_gauge_row = div()
-        .flex()
-        .gap_3()
-        .child(chart_card(
-            "缺页中断增量（ΔPage Faults）",
-            format!("累计 {} 次", cur.page_faults.unwrap_or(0)),
-            vec![("缺页", t.tonal_fg)],
-            160.0,
-            fault_chart.into_any_element(),
-            t,
-        ))
-        .child(chart_card(
-            "运行域对象计数",
-            format!("Blob 占用 {}", format_bytes(blob_bytes)),
-            vec![("对象", t.accent)],
-            160.0,
-            gauge_chart.into_any_element(),
-            t,
-        ));
-
-    // Chart 7 & 8: Memory Breakdown Donut + CPU User/Sys Donut
-    let rss_f = cur.rss_bytes.unwrap_or(0) as f32;
-    let commit_only_f = cur
-        .commit_bytes
-        .unwrap_or(0)
-        .saturating_sub(cur.rss_bytes.unwrap_or(0)) as f32;
-    let blob_f = blob_bytes as f32;
-    let rss_ex_blob_f = (rss_f - blob_f).max(0.0);
     let mem_slices = vec![
         SlicePoint {
-            label: "常驻（非 Blob）".into(),
-            value: rss_ex_blob_f,
+            label: "后端 Daemon RSS".into(),
+            value: bytes_to_mib(be_rss) as f32,
+            color: t.ok,
+        },
+        SlicePoint {
+            label: "前端 Desktop RSS".into(),
+            value: bytes_to_mib(fe_rss) as f32,
             color: t.accent,
         },
         SlicePoint {
-            label: "Blob 缓存".into(),
-            value: blob_f,
-            color: t.ok,
-        },
-        SlicePoint {
-            label: "未驻留 Commit".into(),
-            value: commit_only_f,
-            color: t.dim,
-        },
-    ];
-    let cpu_slices = vec![
-        SlicePoint {
-            label: "用户态 (User)".into(),
-            value: cur.user_cpu_ms as f32,
-            color: t.ok,
-        },
-        SlicePoint {
-            label: "内核态 (System)".into(),
-            value: cur.sys_cpu_ms as f32,
+            label: "前端 Dedicated 显存".into(),
+            value: vram_cur
+                .map(|v| bytes_to_mib(v.local_used_bytes) as f32)
+                .unwrap_or(0.0),
             color: t.warn,
         },
     ];
-    let donut_row = div()
-        .flex()
-        .gap_3()
-        .child(donut_card(
-            "monitor-pie-memory",
-            "内存构成占比",
-            "RSS / Blob 缓存 / 未驻留 Commit".to_owned(),
-            mem_slices,
-            "当前构建未提供进程内存统计",
-            t,
-        ))
-        .child(donut_card(
-            "monitor-pie-cpu",
-            "CPU 累计时间占比",
-            format!("总计 {} ms", cur.user_cpu_ms.saturating_add(cur.sys_cpu_ms)),
-            cpu_slices,
-            "累计 CPU 时间尚未产生",
-            t,
-        ));
+    let mem_donut = donut_card(
+        "monitor-pie-overview",
+        "总内存构成占比",
+        "后端 RSS / 前端 RSS / 前端 Dedicated 显存".to_owned(),
+        mem_slices,
+        "等待采集首帧内存样本",
+        t,
+    );
+    let gpu_overview_row = div().flex().gap_3().child(vram_card).child(mem_donut);
 
-    // Exact numeric summary grid
-    let gauge_cells = snap.gauges.iter().map(|g| {
-        let formatted = if g.kind == ResourceGaugeKind::BlobBytes {
-            format_bytes(g.value)
-        } else {
-            g.value.to_string()
-        };
-        div()
-            .min_w(px(136.))
-            .flex_1()
-            .px_2p5()
-            .py_1p5()
-            .rounded(px(RADIUS_CHIP))
-            .bg(t.surface_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(div().text_xs().text_color(t.dim).child(gauge_label(g.kind)))
-            .child(
-                div()
-                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text)
-                    .child(formatted),
-            )
-    });
-    let detail_card = card(t)
-        .p_3p5()
-        .rounded(px(RADIUS_CARD))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text)
-                .child("精确域读数明细"),
-        )
-        .child(div().flex().flex_wrap().gap_2().children(gauge_cells));
-
-    div()
+    let mut root = div()
         .flex()
         .flex_col()
         .gap_4()
         .child(header)
+        .children(error_banner)
         .child(kpi_row)
         .child(mem_card)
         .child(cpu_card)
-        .child(runtime_row)
-        .child(fault_gauge_row)
-        .child(donut_row)
-        .child(detail_card)
+        .child(gpu_overview_row);
+
+    // Section: Backend Daemon (qaqh)
+    if let Some(snap) = &state.latest {
+        let cur = &snap.current;
+        let blob_bytes = gauge_value(&snap.gauges, ResourceGaugeKind::BlobBytes);
+        root = root.child(section_title(
+            "后端 Daemon（qaqh）",
+            format!(
+                "RSS {} · Commit {} · 运行 {}",
+                cur.rss_bytes.map(format_bytes).unwrap_or_else(|| "—".into()),
+                cur.commit_bytes
+                    .map(format_bytes)
+                    .unwrap_or_else(|| "—".into()),
+                format_duration_ms(cur.elapsed_ms)
+            ),
+            t,
+        ));
+
+        let be_task_chart = LineChart::new(be_task_pts)
+            .id("monitor-chart-be-tasks")
+            .appear(false)
+            .x(|d| d.label.clone())
+            .y(|d| d.alive)
+            .name("存活任务")
+            .stroke(t.ok)
+            .dot()
+            .natural()
+            .y_axis(true)
+            .y_tick_count(4)
+            .x_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, v| format!("{v:.0}").into());
+        let be_queue_accent = t.warn;
+        let be_queue_chart = BarChart::new(be_queue_bars)
+            .id("monitor-chart-be-queue")
+            .appear(false)
+            .band(|d| d.label.clone())
+            .value(|d| d.value)
+            .name("全局队列")
+            .fill(move |_, _, _, _| soft(be_queue_accent, 0.78))
+            .corner_radii(Corners::all(px(3.)))
+            .value_axis(true)
+            .value_tick_count(4)
+            .band_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, v| format!("{v:.0}").into());
+        root = root.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(chart_card(
+                    "后端 Tokio 存活任务",
+                    format!("Worker 线程数 {}", cur.tokio_workers.unwrap_or(0)),
+                    vec![("任务", t.ok)],
+                    150.0,
+                    be_task_chart.into_any_element(),
+                    t,
+                ))
+                .child(chart_card(
+                    "后端 Tokio 全局队列深度",
+                    format!("最近 {BAR_WINDOW} 次采样"),
+                    vec![("排队", t.warn)],
+                    150.0,
+                    be_queue_chart.into_any_element(),
+                    t,
+                )),
+        );
+
+        let fault_accent = t.tonal_fg;
+        let fault_chart = BarChart::new(be_fault_bars)
+            .id("monitor-chart-be-faults")
+            .appear(false)
+            .band(|d| d.label.clone())
+            .value(|d| d.value)
+            .name("Δ缺页中断")
+            .fill(move |_, _, _, _| soft(fault_accent, 0.70))
+            .corner_radii(Corners::all(px(3.)))
+            .value_axis(true)
+            .value_tick_count(4)
+            .band_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, v| format!("{v:.0}").into());
+
+        let gauge_bars: Vec<BarPoint> = snap
+            .gauges
+            .iter()
+            .filter(|g| g.kind != ResourceGaugeKind::BlobBytes)
+            .map(|g| BarPoint {
+                label: SharedString::from(gauge_label(g.kind)),
+                value: g.value as f64,
+            })
+            .collect();
+        let gauge_accent = t.accent;
+        let gauge_chart = BarChart::new(gauge_bars)
+            .id("monitor-chart-be-gauges")
+            .appear(false)
+            .band(|d| d.label.clone())
+            .value(|d| d.value)
+            .name("数量")
+            .fill(move |_, _, _, _| soft(gauge_accent, 0.80))
+            .corner_radii(Corners::all(px(4.)))
+            .value_axis(true)
+            .value_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, v| format!("{v:.0}").into());
+
+        root = root.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(chart_card(
+                    "后端缺页中断增量（ΔPage Faults）",
+                    format!("累计 {} 次", cur.page_faults.unwrap_or(0)),
+                    vec![("缺页", t.tonal_fg)],
+                    150.0,
+                    fault_chart.into_any_element(),
+                    t,
+                ))
+                .child(chart_card(
+                    "后端运行域对象计数",
+                    format!("Blob 占用 {}", format_bytes(blob_bytes)),
+                    vec![("对象", t.accent)],
+                    150.0,
+                    gauge_chart.into_any_element(),
+                    t,
+                )),
+        );
+
+        let gauge_cells = snap.gauges.iter().map(|g| {
+            let formatted = if g.kind == ResourceGaugeKind::BlobBytes {
+                format_bytes(g.value)
+            } else {
+                g.value.to_string()
+            };
+            kv_chip(gauge_label(g.kind), formatted, t)
+        });
+        root = root.child(
+            card(t)
+                .p_3p5()
+                .rounded(px(RADIUS_CARD))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child("后端精确域读数明细"),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(gauge_cells)),
+        );
+    }
+
+    // Section: Frontend Desktop (qaqh-gpui)
+    if let Some(fe) = fe_cur {
+        root = root.child(section_title(
+            "前端 Desktop（qaqh-gpui）",
+            format!(
+                "RSS {} · Commit {} · 运行 {}",
+                format_bytes(fe.rss_bytes),
+                format_bytes(fe.commit_bytes),
+                format_duration_ms(fe.elapsed_ms)
+            ),
+            t,
+        ));
+
+        let gpu = &state.gpu_info;
+        let mode_label = if gpu.is_software_emulated {
+            "软件模拟（WARP/CPU）"
+        } else {
+            "硬件加速"
+        };
+        let driver_text = if gpu.driver_info.is_empty() {
+            gpu.driver_name.clone()
+        } else {
+            format!("{} · {}", gpu.driver_name, gpu.driver_info)
+        };
+        let gpu_chips = vec![
+            kv_chip(
+                "渲染后端",
+                frontend_probe::renderer_backend_label().to_owned(),
+                t,
+            ),
+            kv_chip(
+                "显卡设备",
+                if gpu.adapter_name.is_empty() {
+                    "—".to_owned()
+                } else {
+                    gpu.adapter_name.clone()
+                },
+                t,
+            ),
+            kv_chip(
+                "驱动信息",
+                if driver_text.trim().is_empty() {
+                    "—".to_owned()
+                } else {
+                    driver_text
+                },
+                t,
+            ),
+            kv_chip("加速模式", mode_label.to_owned(), t),
+            kv_chip(
+                "专用显存（进程/预算）",
+                fe.vram
+                    .map(|v| {
+                        format!(
+                            "{} / {}",
+                            format_bytes(v.local_used_bytes),
+                            format_bytes(v.local_budget_bytes)
+                        )
+                    })
+                    .unwrap_or_else(|| "—".into()),
+                t,
+            ),
+            kv_chip(
+                "专用显存总量",
+                fe.vram
+                    .map(|v| format_bytes(v.dedicated_total_bytes))
+                    .unwrap_or_else(|| "—".into()),
+                t,
+            ),
+            kv_chip(
+                "共享显存（进程/预算）",
+                fe.vram
+                    .map(|v| {
+                        format!(
+                            "{} / {}",
+                            format_bytes(v.shared_used_bytes),
+                            format_bytes(v.shared_budget_bytes)
+                        )
+                    })
+                    .unwrap_or_else(|| "—".into()),
+                t,
+            ),
+            kv_chip(
+                "前端累计缺页",
+                fe.page_faults.to_string(),
+                t,
+            ),
+        ];
+        root = root.child(
+            card(t)
+                .p_3p5()
+                .rounded(px(RADIUS_CARD))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text)
+                                .child("前端渲染管线与 GPU"),
+                        )
+                        .child(pill(
+                            mode_label,
+                            if gpu.is_software_emulated {
+                                t.warn
+                            } else {
+                                t.ok
+                            },
+                            t,
+                        )),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(gpu_chips)),
+        );
+
+        let fe_task_chart = LineChart::new(fe_task_pts)
+            .id("monitor-chart-fe-tasks")
+            .appear(false)
+            .x(|d| d.label.clone())
+            .y(|d| d.alive)
+            .name("存活任务")
+            .stroke(t.accent)
+            .dot()
+            .natural()
+            .y_axis(true)
+            .y_tick_count(4)
+            .x_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, v| format!("{v:.0}").into());
+        let fe_queue_accent = t.warn;
+        let fe_queue_chart = BarChart::new(fe_queue_bars)
+            .id("monitor-chart-fe-queue")
+            .appear(false)
+            .band(|d| d.label.clone())
+            .value(|d| d.value)
+            .name("全局队列")
+            .fill(move |_, _, _, _| soft(fe_queue_accent, 0.78))
+            .corner_radii(Corners::all(px(3.)))
+            .value_axis(true)
+            .value_tick_count(4)
+            .band_tick_count(4)
+            .grid(true)
+            .tooltip_value(|_, v| format!("{v:.0}").into());
+        root = root.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(chart_card(
+                    "前端 Tokio 存活任务（qaqh-client）",
+                    format!("Worker 线程数 {}", fe.tokio_workers),
+                    vec![("任务", t.accent)],
+                    148.0,
+                    fe_task_chart.into_any_element(),
+                    t,
+                ))
+                .child(chart_card(
+                    "前端 Tokio 全局队列深度",
+                    format!("最近 {BAR_WINDOW} 次采样"),
+                    vec![("排队", t.warn)],
+                    148.0,
+                    fe_queue_chart.into_any_element(),
+                    t,
+                )),
+        );
+
+        let c = fe.caches;
+        let cache_chips = vec![
+            kv_chip(
+                "Blob 缓存",
+                format!(
+                    "{}/{} · {}",
+                    c.blob_entries,
+                    qaqh_gpui_session::blob_cache::MAX_BLOB_CACHE_ENTRIES,
+                    format_bytes(c.blob_bytes as u64)
+                ),
+                t,
+            ),
+            kv_chip(
+                "图片解码缓存",
+                format!(
+                    "{}/{} · {}",
+                    c.image_entries,
+                    qaqh_gpui_render::media::MAX_IMAGE_CACHE_ENTRIES,
+                    format_bytes(c.image_bytes as u64)
+                ),
+                t,
+            ),
+            kv_chip(
+                "代码高亮缓存",
+                format!(
+                    "{}/{} · {}",
+                    c.highlight_entries,
+                    qaqh_gpui_render::highlight::HIGHLIGHT_CACHE_MAX_ENTRIES,
+                    format_bytes(c.highlight_bytes as u64)
+                ),
+                t,
+            ),
+            kv_chip(
+                "Markdown 切分缓存",
+                format!(
+                    "{}/{} · {}",
+                    c.split_entries,
+                    qaqh_gpui_session::sealed_row::SEALED_SPLIT_CACHE_MAX_ENTRIES,
+                    format_bytes(c.split_bytes as u64)
+                ),
+                t,
+            ),
+            kv_chip(
+                "背景贴图缓存",
+                format!(
+                    "{}/{}",
+                    c.backdrop_entries,
+                    qaqh_gpui_kit::backdrop::MAX_CACHE_ENTRIES
+                ),
+                t,
+            ),
+            kv_chip("驻留会话 Store", c.stores_count.to_string(), t),
+            kv_chip("Shell 标签", c.shell_tabs_count.to_string(), t),
+            kv_chip("事件订阅", c.session_subs_count.to_string(), t),
+        ];
+        root = root.child(
+            card(t)
+                .p_3p5()
+                .rounded(px(RADIUS_CARD))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child("前端缓存与对象占用"),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(cache_chips)),
+        );
+    }
+
+    root
 }
 
 #[cfg(test)]
@@ -1178,17 +1746,26 @@ mod tests {
     }
 
     #[test]
-    fn build_series_computes_fault_deltas_and_trims_bar_window() {
+    fn build_backend_series_computes_fault_deltas_and_trims_bar_window() {
         let mut hist = VecDeque::new();
         for seq in 1..=30 {
             hist.push_back(sample(seq, seq * 1000, seq * 10, seq * 5));
         }
-        let (mem, cpu, tasks, queues, faults) = build_series(&hist, 4);
-        assert_eq!(mem.len(), 30);
+        let (rss, cpu, tasks, queues, faults) = build_backend_series(&hist, 4);
+        assert_eq!(rss.len(), 30);
         assert_eq!(cpu.len(), 30);
         assert_eq!(tasks.len(), 30);
         assert_eq!(queues.len(), BAR_WINDOW);
         assert_eq!(faults.len(), BAR_WINDOW);
         assert!((faults[0].value - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn align_combined_mem_right_aligns_shorter_series() {
+        let aligned = align_combined_mem(&[10.0, 20.0], &[1.0, 2.0, 3.0]);
+        assert_eq!(aligned.len(), 3);
+        assert!((aligned[0].total_mib - 1.0).abs() < 0.001);
+        assert!((aligned[1].backend_mib - 10.0).abs() < 0.001);
+        assert!((aligned[2].total_mib - 23.0).abs() < 0.001);
     }
 }

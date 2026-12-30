@@ -38,7 +38,7 @@ pub(crate) mod permission_card;
 pub mod persist;
 pub(crate) mod persist_writer;
 pub mod reducer;
-pub(crate) mod sealed_row;
+pub mod sealed_row;
 pub mod selection_quote;
 pub(crate) mod session_composer;
 pub mod store;
