@@ -11,10 +11,10 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, ImageFormat, KeyDownEvent, MouseButton, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, ImageFormat, KeyDownEvent, MouseButton, SharedString, Window, div,
+    prelude::*, px,
 };
-use qaqh_gpui_kit::kit::RADIUS_CONTROL;
+use qaqh_gpui_kit::kit::{RADIUS_CONTROL, copy_button};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{ContentHash, ContentRef, ImageRefView};
@@ -263,24 +263,11 @@ pub fn render_lightbox(
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(
-                                    div()
-                                        .id("image-lightbox-copy-hash")
-                                        .p_1()
-                                        .rounded(px(RADIUS_CONTROL))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(t.hover))
-                                        .on_click(move |_, _, cx: &mut App| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_hash.clone(),
-                                            ));
-                                        })
-                                        .child(
-                                            Icon::new(IconName::Copy)
-                                                .with_size(Size::XSmall)
-                                                .text_color(t.dim),
-                                        ),
-                                )
+                                .child(copy_button(
+                                    "image-lightbox-copy-hash",
+                                    copy_hash,
+                                    "复制图片哈希",
+                                ))
                                 .child(
                                     div()
                                         .id("image-lightbox-close")

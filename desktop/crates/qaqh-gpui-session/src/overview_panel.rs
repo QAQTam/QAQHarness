@@ -3,7 +3,6 @@
 //! 与右侧 `inspector_dock`（团队任务）通过 `SidePanelOpenChanged` 互斥展开。
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,6 +10,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{HandleEdge, InteractiveElementExt as _, ResizeHandleState, resize_handle};
+use gpui_kit::component::diff::DiffMode;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
@@ -41,16 +41,8 @@ impl Render for OverviewDragGhost {
     }
 }
 
-/// 单个 Diff 视图的高亮缓存键与各 Patch 高亮结果。
+/// 未追踪文件高亮缓存结果。
 pub type CachedHighlightSpans = Arc<Vec<Vec<(Range<usize>, HighlightStyle)>>>;
-
-pub struct DiffHighlightCache {
-    pub diff_gen: u64,
-    pub palette_key: u64,
-    pub syntax_on: bool,
-    pub expanded: bool,
-    pub patches: HashMap<usize, (usize, CachedHighlightSpans)>,
-}
 
 pub struct UntrackedHighlightCache {
     pub path: String,
@@ -91,9 +83,12 @@ pub struct OverviewState {
     pub stage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 手动覆盖当前 Diff / 未追踪预览的语法着色开关（`None` 时按 1000 行阈值自动决定）。
     pub diff_syntax_override: Option<bool>,
-    /// 是否已展开超过 `DIFF_INITIAL_VISIBLE_ROWS` 的全部行。
+    /// 是否已展开超过 `DIFF_INITIAL_VISIBLE_ROWS` 的全部行（仅用于未追踪文件/非补丁纯文本）。
     pub diff_expanded: bool,
-    pub diff_highlight_cache: Option<DiffHighlightCache>,
+    /// 虚拟化 Diff 视图显示模式（Unified / Split，Git 与预览页签共享偏好）。
+    pub diff_mode: DiffMode,
+    pub git_diff_surface: Option<crate::diff_view::DiffSurface>,
+    pub preview_diff_surface: Option<crate::diff_view::DiffSurface>,
     pub untracked_highlight_cache: Option<UntrackedHighlightCache>,
     pub tab_switch: TabSwitch,
     git_poll_task: Option<Task<()>>,
@@ -183,7 +178,7 @@ impl SessionStore {
     pub fn reset_git_view_caches(&mut self) {
         self.overview.diff_syntax_override = None;
         self.overview.diff_expanded = false;
-        self.overview.diff_highlight_cache = None;
+        self.overview.git_diff_surface = None;
         self.overview.untracked_highlight_cache = None;
     }
 

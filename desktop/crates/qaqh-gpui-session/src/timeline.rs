@@ -3512,7 +3512,7 @@ impl Render for SessionStore {
             .child(conversation)
             .children(crate::overview_panel::render(self, &t, &ty, window, cx))
             .children(crate::terminal_panel::render(self, &t, &ty, window, cx))
-            .children(crate::composer::model_params_modal(self, cx, &t))
+            .children(crate::composer::model_params_modal(self, window, cx, &t))
             .children(crate::attachments::image_lightbox(self, cx, &t))
     }
 }

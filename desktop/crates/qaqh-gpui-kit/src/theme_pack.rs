@@ -13,6 +13,9 @@ use crate::theme::{Appearance, Palette, ThemePreset};
 
 pub const BUILTIN_WARM_PAPER: &str = "warm-paper";
 pub const BUILTIN_PURE_STUDIO: &str = "pure-studio";
+pub const BUILTIN_SLATE_COBALT: &str = "slate-cobalt";
+pub const BUILTIN_MOSS_INK: &str = "moss-ink";
+pub const BUILTIN_AMBER_DUSK: &str = "amber-dusk";
 pub const BUILTIN_CHRISTMAS_HEARTH: &str = "christmas-hearth";
 
 /// 兼容旧 `ThemePreset` 枚举字符串并规范化主题 ID。
@@ -24,6 +27,11 @@ pub fn normalize_theme_id(raw: &str) -> String {
     match trimmed {
         "WarmPaper" | "warm_paper" | "warm-paper" => BUILTIN_WARM_PAPER.to_owned(),
         "PureStudio" | "pure_studio" | "pure-studio" => BUILTIN_PURE_STUDIO.to_owned(),
+        "SlateCobalt" | "slate_cobalt" | "slate-cobalt" | "cobalt" => {
+            BUILTIN_SLATE_COBALT.to_owned()
+        }
+        "MossInk" | "moss_ink" | "moss-ink" | "moss" => BUILTIN_MOSS_INK.to_owned(),
+        "AmberDusk" | "amber_dusk" | "amber-dusk" | "amber" => BUILTIN_AMBER_DUSK.to_owned(),
         "ChristmasHearth" | "christmas_hearth" | "christmas-hearth" | "christmas" => {
             BUILTIN_CHRISTMAS_HEARTH.to_owned()
         }
@@ -499,8 +507,197 @@ pub fn builtin_themes() -> Vec<ThemeDefinition> {
             base_dir: None,
             legacy_preset: Some(ThemePreset::PureStudio),
         },
+        slate_cobalt_theme(),
+        moss_ink_theme(),
+        amber_dusk_theme(),
         christmas_hearth_theme(),
     ]
+}
+
+fn slate_cobalt_theme() -> ThemeDefinition {
+    ThemeDefinition {
+        id: BUILTIN_SLATE_COBALT.to_owned(),
+        name: "靛蓝工作室".to_owned(),
+        description: "冷雾纸感舞台与深空午夜蓝，克制钴蓝主强调".to_owned(),
+        author: "QAQHarness".to_owned(),
+        light: PaletteOverrides {
+            bg: s("#EFF3F8"),
+            chrome: s("#EFF3F8CC"),
+            stage: s("#F8FAFC"),
+            surface_subtle: s("#E9EEF5"),
+            panel: s("#EFF3F8"),
+            card: s("#FFFFFF"),
+            card_hover: s("#F4F7FB"),
+            bubble: s("#EBF1F8"),
+            btn: s("#E6ECF4"),
+            btn_hover: s("#DBE4F0"),
+            selected: s("#DCE8FB"),
+            accent: s("#2563EB"),
+            accent_hover: s("#1D4ED8"),
+            accent_soft: s("#2563EB18"),
+            accent_bg: s("#DBEAFE"),
+            on_accent: s("#FFFFFF"),
+            tonal: s("#E4ECFA"),
+            tonal_hover: s("#D6E3F8"),
+            tonal_fg: s("#1E3A8A"),
+            code_bg: s("#EDF2F7"),
+            ..PaletteOverrides::default()
+        },
+        dark: PaletteOverrides {
+            bg: s("#0D1117"),
+            chrome: s("#0D1117D6"),
+            stage: s("#131922"),
+            surface_subtle: s("#1A222E"),
+            panel: s("#10151E"),
+            card: s("#1B2330"),
+            card_hover: s("#222C3C"),
+            bubble: s("#1E2837"),
+            btn: s("#222C3B"),
+            btn_hover: s("#2B3749"),
+            selected: s("#1E304A"),
+            text: s("#EFF4FB"),
+            dim: s("#9AA8BC"),
+            faint: s("#6B7A90"),
+            accent: s("#60A5FA"),
+            accent_hover: s("#93C5FD"),
+            accent_soft: s("#60A5FA22"),
+            accent_bg: s("#1B2D48"),
+            on_accent: s("#0B111C"),
+            tonal: s("#1D2A3F"),
+            tonal_hover: s("#253650"),
+            tonal_fg: s("#DBEAFE"),
+            code_bg: s("#161E29"),
+            ..PaletteOverrides::default()
+        },
+        background: BackgroundSpec::default(),
+        builtin: true,
+        base_dir: None,
+        legacy_preset: None,
+    }
+}
+
+fn moss_ink_theme() -> ThemeDefinition {
+    ThemeDefinition {
+        id: BUILTIN_MOSS_INK.to_owned(),
+        name: "苔藓墨绿".to_owned(),
+        description: "淡青玉纸感与深松墨夜，柔和翡翠语义点缀".to_owned(),
+        author: "QAQHarness".to_owned(),
+        light: PaletteOverrides {
+            bg: s("#EEF3F0"),
+            chrome: s("#EEF3F0CC"),
+            stage: s("#F6FAF7"),
+            surface_subtle: s("#E6EFEA"),
+            panel: s("#EEF3F0"),
+            card: s("#FFFFFF"),
+            card_hover: s("#F2F7F4"),
+            bubble: s("#E8F0EB"),
+            btn: s("#E3ECE7"),
+            btn_hover: s("#D6E4DC"),
+            selected: s("#D7ECE2"),
+            accent: s("#176B53"),
+            accent_hover: s("#115340"),
+            accent_soft: s("#176B5318"),
+            accent_bg: s("#D7F0E6"),
+            on_accent: s("#FFFFFF"),
+            tonal: s("#E0EFE8"),
+            tonal_hover: s("#D1E7DD"),
+            tonal_fg: s("#114B3A"),
+            code_bg: s("#E9F0EC"),
+            ..PaletteOverrides::default()
+        },
+        dark: PaletteOverrides {
+            bg: s("#0E1412"),
+            chrome: s("#0E1412D6"),
+            stage: s("#141C19"),
+            surface_subtle: s("#1B2622"),
+            panel: s("#111815"),
+            card: s("#1D2824"),
+            card_hover: s("#25332E"),
+            bubble: s("#202D28"),
+            btn: s("#22302B"),
+            btn_hover: s("#2B3D36"),
+            selected: s("#1D382F"),
+            text: s("#EFF6F3"),
+            dim: s("#9BB0A7"),
+            faint: s("#6B8077"),
+            accent: s("#34D399"),
+            accent_hover: s("#6EE7B7"),
+            accent_soft: s("#34D39920"),
+            accent_bg: s("#183329"),
+            on_accent: s("#0B1612"),
+            tonal: s("#1B3129"),
+            tonal_hover: s("#234036"),
+            tonal_fg: s("#D1FAE5"),
+            code_bg: s("#17211E"),
+            ..PaletteOverrides::default()
+        },
+        background: BackgroundSpec::default(),
+        builtin: true,
+        base_dir: None,
+        legacy_preset: None,
+    }
+}
+
+fn amber_dusk_theme() -> ThemeDefinition {
+    ThemeDefinition {
+        id: BUILTIN_AMBER_DUSK.to_owned(),
+        name: "琥珀暮色".to_owned(),
+        description: "温润沙纸与深焙炭黑，复古暖琥珀高亮焦点".to_owned(),
+        author: "QAQHarness".to_owned(),
+        light: PaletteOverrides {
+            bg: s("#F4F0E9"),
+            chrome: s("#F4F0E9CC"),
+            stage: s("#FAF7F1"),
+            surface_subtle: s("#EFE9DE"),
+            panel: s("#F3EEE6"),
+            card: s("#FFFEFB"),
+            card_hover: s("#F9F5EC"),
+            bubble: s("#F0E9DD"),
+            btn: s("#ECE5D9"),
+            btn_hover: s("#E2D8C8"),
+            selected: s("#F3E5CE"),
+            accent: s("#B45309"),
+            accent_hover: s("#92400E"),
+            accent_soft: s("#B4530918"),
+            accent_bg: s("#FDECC8"),
+            on_accent: s("#FFFFFF"),
+            tonal: s("#F3E8D6"),
+            tonal_hover: s("#EBDAC0"),
+            tonal_fg: s("#78350F"),
+            code_bg: s("#EFEAE0"),
+            ..PaletteOverrides::default()
+        },
+        dark: PaletteOverrides {
+            bg: s("#14110E"),
+            chrome: s("#14110ED6"),
+            stage: s("#1B1713"),
+            surface_subtle: s("#241F1A"),
+            panel: s("#171310"),
+            card: s("#26211B"),
+            card_hover: s("#302921"),
+            bubble: s("#2B241D"),
+            btn: s("#2E2720"),
+            btn_hover: s("#3A3128"),
+            selected: s("#3B2D1B"),
+            text: s("#F7F3EC"),
+            dim: s("#B5A999"),
+            faint: s("#827668"),
+            accent: s("#F59E0B"),
+            accent_hover: s("#FBBF24"),
+            accent_soft: s("#F59E0B22"),
+            accent_bg: s("#362712"),
+            on_accent: s("#16110B"),
+            tonal: s("#332617"),
+            tonal_hover: s("#42311D"),
+            tonal_fg: s("#FEF3C7"),
+            code_bg: s("#201B16"),
+            ..PaletteOverrides::default()
+        },
+        background: BackgroundSpec::default(),
+        builtin: true,
+        base_dir: None,
+        legacy_preset: None,
+    }
 }
 
 fn s(v: &str) -> Option<String> {

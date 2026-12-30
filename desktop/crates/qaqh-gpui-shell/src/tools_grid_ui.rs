@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, px};
-use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, RADIUS_CONTROL, button, card, pill, soft};
+use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, button, card, pill, soft};
 use qaqh_gpui_kit::motion::{effective_motion, shimmer_label, stagger_enter};
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
@@ -359,17 +359,28 @@ pub(crate) fn render_skills(
             card(t)
                 .p_4()
                 .flex()
-                .items_center()
-                .gap_2()
+                .flex_col()
+                .gap_3()
                 .child(
-                    Icon::new(IconName::RefreshCw)
-                        .with_size(Size::XSmall)
-                        .text_color(t.dim),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::RefreshCw)
+                                .with_size(Size::XSmall)
+                                .text_color(t.dim),
+                        )
+                        .child(shimmer_label(
+                            "tools-scan-shimmer",
+                            "正在扫描 daemon Skills 目录…",
+                            t,
+                        )),
                 )
-                .child(shimmer_label(
-                    "tools-scan-shimmer",
-                    "正在扫描 daemon Skills 目录…",
+                .child(qaqh_gpui_kit::motion::skeleton_lines(
+                    &[0.68, 0.86, 0.52],
                     t,
+                    cx,
                 ))
                 .into_any_element(),
         );
@@ -377,42 +388,29 @@ pub(crate) fn render_skills(
     }
 
     let Some(report) = &daemon.skills_report else {
-        blocks.push(
-            card(t)
-                .p_4()
-                .text_xs()
-                .text_color(t.dim)
-                .child("点击右上角「重新扫描」拉取 daemon Skills 目录。")
-                .into_any_element(),
-        );
+        blocks.push(qaqh_gpui_kit::kit::empty_state(
+            IconName::Sparkles,
+            "尚未扫描 Skills 目录",
+            "点击右上角「重新扫描」拉取 daemon Skills 目录。",
+            None,
+            t,
+        ));
         return blocks;
     };
 
     if !report.diagnostics.is_empty() {
-        let issue_rows = report.diagnostics.iter().map(|issue| {
-            let color = if issue.severity == "error" {
-                t.bad
+        let issue_rows = report.diagnostics.iter().enumerate().map(|(idx, issue)| {
+            let variant = if issue.severity == "error" {
+                gpui_kit::component::alert::AlertVariant::Error
             } else {
-                t.warn
+                gpui_kit::component::alert::AlertVariant::Warning
             };
-            div()
-                .px_3()
-                .py_2()
-                .rounded(px(RADIUS_CONTROL))
-                .bg(soft(color, 0.08))
-                .border_1()
-                .border_color(soft(color, 0.22))
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .with_size(Size::XSmall)
-                        .text_color(color),
-                )
-                .child(div().flex_1().min_w_0().text_xs().text_color(t.text).child(
-                    SharedString::from(format!("{} · {}", issue.path, issue.message)),
-                ))
+            qaqh_gpui_kit::kit::alert_banner(
+                format!("skill-diag-{idx}"),
+                variant,
+                Some(SharedString::from(issue.path.clone())),
+                issue.message.clone(),
+            )
         });
         blocks.push(
             div()
@@ -503,12 +501,7 @@ fn skill_group_grid(
         .child(div().text_xs().text_color(t.faint).child(hint));
 
     let body: AnyElement = if skills.is_empty() {
-        card(t)
-            .p_3p5()
-            .text_xs()
-            .text_color(t.dim)
-            .child(empty_text)
-            .into_any_element()
+        qaqh_gpui_kit::kit::empty_state(icon, title, empty_text, None, t)
     } else {
         let count = skills.len();
         let cols = grid_cols(window);

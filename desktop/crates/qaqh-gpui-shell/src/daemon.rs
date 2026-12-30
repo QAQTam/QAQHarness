@@ -225,6 +225,8 @@ pub struct DaemonStore {
     pub pet: crate::pet_panel::PetController,
     /// 窗口内开屏覆层状态(渲染在 splash_ui,就绪退场后卸载)。
     pub splash: crate::splash_ui::SplashState,
+    /// 全局命令面板状态（Ctrl+K，渲染在 command_palette）。
+    pub palette: crate::command_palette::CommandPaletteState,
     pub requests: UnboundedSender<BridgeRequest>,
 }
 
@@ -374,6 +376,7 @@ impl DaemonStore {
             monitor: crate::resource_monitor_ui::ResourceMonitorState::default(),
             pet: crate::pet_panel::PetController::default(),
             splash: crate::splash_ui::SplashState::default(),
+            palette: crate::command_palette::CommandPaletteState::new(window, cx),
             requests,
         }
     }

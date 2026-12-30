@@ -38,6 +38,7 @@ fn render_attachment_strip(
                     index,
                     &image,
                     bytes,
+                    upload.display_name.as_deref(),
                     move |_, window, cx| {
                         on_open(
                             ComposerEvent::OpenLightbox {
@@ -86,6 +87,7 @@ fn render_attachment_strip(
                 index,
                 block,
                 composer.blobs.get(&block.hash),
+                composer.props.attachment_names.get(&block.hash).map(String::as_str),
                 move |_, window, cx| {
                     on_open(
                         ComposerEvent::OpenLightbox {

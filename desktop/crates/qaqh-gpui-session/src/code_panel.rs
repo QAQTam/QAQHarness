@@ -8,14 +8,18 @@ use gpui_kit::base::{ElementExt as _, SelectableText};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Div, PathPromptOptions, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, Context, Div, PathPromptOptions, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::{RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::motion::scroll_enter;
 use qaqh_protocol::ToolCallView;
 use qaqh_protocol::{ContentRef, ToolCallId, TurnId};
 
 use crate::store::SessionStore;
-use qaqh_gpui_kit::{settings, settings::Typography, theme::Palette};
+use qaqh_gpui_kit::{
+    settings,
+    settings::Typography,
+    theme::{ActiveTheme as _, Palette},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -346,9 +350,9 @@ struct Excerpt {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Patch {
     pub(crate) path: String,
-    deleted: bool,
-    edits: usize,
-    rows: Vec<DiffRow>,
+    pub(crate) deleted: bool,
+    pub(crate) edits: usize,
+    pub(crate) rows: Vec<DiffRow>,
 }
 
 impl Patch {
@@ -358,7 +362,7 @@ impl Patch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DiffRowKind {
+pub(crate) enum DiffRowKind {
     Code,
     HunkHeader,
     Meta,
@@ -366,11 +370,11 @@ enum DiffRowKind {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct DiffRow {
-    text: String,
-    old: Option<usize>,
-    new: Option<usize>,
-    kind: DiffRowKind,
+pub(crate) struct DiffRow {
+    pub(crate) text: String,
+    pub(crate) old: Option<usize>,
+    pub(crate) new: Option<usize>,
+    pub(crate) kind: DiffRowKind,
 }
 
 fn path_within_root_strict(path: &Path, root: &Path) -> bool {
@@ -1649,232 +1653,6 @@ fn render_files_strip(
     )
 }
 
-/// 计算单个 Patch 的语法高亮（最多计算 `row_limit` 行，供外部缓存复用）。
-pub(crate) fn highlight_patch_rows(
-    patch: &Patch,
-    row_limit: usize,
-    t: &Palette,
-) -> Vec<Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)>> {
-    let lang = Path::new(&patch.path)
-        .extension()
-        .and_then(|extension| extension.to_str());
-    let limit = row_limit.min(patch.rows.len());
-    let code_lines: Vec<&str> = patch.rows[..limit]
-        .iter()
-        .map(|row| {
-            if row.kind == DiffRowKind::Code {
-                row.text.get(1..).unwrap_or("")
-            } else {
-                ""
-            }
-        })
-        .collect();
-    qaqh_gpui_render::highlight::highlight_lines(&code_lines, lang, t)
-}
-
-pub(crate) fn render_patch_body(
-    request: usize,
-    selected_idx: usize,
-    patch: &Patch,
-    wrap: bool,
-    greyed_out: bool,
-    trailing_pulse: bool,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> (Div, String) {
-    let copy_all = patch
-        .rows
-        .iter()
-        .filter(|row| row.kind != DiffRowKind::StepDivider)
-        .map(|row| row.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let spans = if greyed_out {
-        None
-    } else {
-        Some(highlight_patch_rows(patch, patch.rows.len(), t))
-    };
-    let body = render_patch_body_sliced(
-        request,
-        selected_idx,
-        patch,
-        patch.rows.len(),
-        spans.as_deref(),
-        wrap,
-        greyed_out,
-        trailing_pulse,
-        t,
-        cx,
-    );
-    (body, copy_all)
-}
-
-/// 渲染 Patch 前 `row_limit` 行，直接消费外部缓存的高亮 span（`None` 时零语法着色）。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_patch_body_sliced(
-    request: usize,
-    selected_idx: usize,
-    patch: &Patch,
-    row_limit: usize,
-    cached_spans: Option<&[Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)>]>,
-    wrap: bool,
-    greyed_out: bool,
-    trailing_pulse: bool,
-    t: &Palette,
-    cx: &mut Context<SessionStore>,
-) -> Div {
-    let mut body = if wrap {
-        div().w_full().min_w_0().flex().flex_col()
-    } else {
-        div().min_w_full().flex().flex_col()
-    };
-    let total_rows = patch.rows.len();
-    let visible = row_limit.min(total_rows);
-    body = body.children(
-        patch.rows[..visible]
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let spans = if greyed_out {
-                    Vec::new()
-                } else {
-                    cached_spans
-                        .and_then(|all| all.get(index))
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                if row.kind == DiffRowKind::StepDivider {
-                    return div()
-                        .id(("diff-step-sep", index))
-                        .my_2()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(t.faint)
-                                .child(SharedString::from(row.text.clone())),
-                        )
-                        .child(div().flex_1().h(px(1.)).bg(t.border_subtle))
-                        .into_any_element();
-                }
-                let first = row.text.as_bytes().first().copied();
-                let (sign_str, color, row_bg, is_code) = if greyed_out {
-                    match (row.kind, first) {
-                        (DiffRowKind::Code, Some(b'+')) => {
-                            ("+", t.faint, Some(soft(t.faint, 0.07)), true)
-                        }
-                        (DiffRowKind::Code, Some(b'-')) => {
-                            ("-", t.faint, Some(soft(t.faint, 0.05)), true)
-                        }
-                        (DiffRowKind::Code, Some(b' ')) => (" ", t.faint, None, true),
-                        (DiffRowKind::HunkHeader, _) => {
-                            ("", t.dim, Some(soft(t.faint, 0.06)), false)
-                        }
-                        _ => ("", t.dim, None, false),
-                    }
-                } else {
-                    match (row.kind, first) {
-                        (DiffRowKind::Code, Some(b'+')) => {
-                            ("+", t.ok, Some(soft(t.ok, 0.08)), true)
-                        }
-                        (DiffRowKind::Code, Some(b'-')) => {
-                            ("-", t.bad, Some(soft(t.bad, 0.08)), true)
-                        }
-                        (DiffRowKind::Code, Some(b' ')) => (" ", t.dim, None, true),
-                        (DiffRowKind::HunkHeader, _) => {
-                            ("", t.accent, Some(soft(t.accent, 0.07)), false)
-                        }
-                        _ => ("", t.text, None, false),
-                    }
-                };
-                let is_streaming_tail = trailing_pulse && index + 1 == total_rows && is_code;
-                let code_body = if is_code {
-                    row.text.get(1..).unwrap_or("").to_owned()
-                } else {
-                    row.text.clone()
-                };
-                let path = PathBuf::from(&patch.path);
-                let line = row.new;
-                let text_el = ordered_code_line(
-                    SelectableText::new(
-                        SharedString::from(format!("code-diff-{request}-{selected_idx}-{index}")),
-                        code_body,
-                    )
-                    .highlights(spans)
-                    .selection_color(t.selection_wash),
-                    index,
-                );
-                div()
-                    .id(("diff-line", index))
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .px_1p5()
-                    .rounded(px(4.))
-                    .when(wrap, |row| row.w_full().min_w_0())
-                    .when(!wrap, |row| row.whitespace_nowrap())
-                    .text_color(if greyed_out {
-                        t.dim
-                    } else if is_code {
-                        t.text
-                    } else {
-                        color
-                    })
-                    .when(is_streaming_tail, |el| {
-                        el.bg(soft(t.accent, 0.14))
-                            .border_l_2()
-                            .border_color(t.accent)
-                    })
-                    .when(!is_streaming_tail, |el| {
-                        el.when_some(row_bg, |el, bg| el.bg(bg))
-                    })
-                    .child(
-                        div()
-                            .w(px(82.))
-                            .flex_shrink_0()
-                            .text_color(t.dim)
-                            .child(format!(
-                                "{:>4} {:>4}",
-                                row.old.map(|line| line.to_string()).unwrap_or_default(),
-                                line.map(|line| line.to_string()).unwrap_or_default()
-                            )),
-                    )
-                    .when(is_code, |el| {
-                        el.child(
-                            div()
-                                .w(px(10.))
-                                .flex_shrink_0()
-                                .text_color(color)
-                                .child(sign_str),
-                        )
-                    })
-                    .child(line_text_cell(text_el, wrap))
-                    .when(!greyed_out, |el| {
-                        el.when_some(line.filter(|_| !patch.deleted), |element, line| {
-                            element.cursor_pointer().on_click(cx.listener(
-                                move |store, _, _, cx| {
-                                    open_source(
-                                        store,
-                                        Location {
-                                            path: path.clone(),
-                                            line,
-                                            column: None,
-                                        },
-                                        cx,
-                                    );
-                                },
-                            ))
-                        })
-                    })
-                    .into_any_element()
-            }),
-    );
-    body
-}
-
 pub(crate) fn render_preview_pane(
     store: &mut SessionStore,
     t: &Palette,
@@ -1883,12 +1661,13 @@ pub(crate) fn render_preview_pane(
     cx: &mut Context<SessionStore>,
 ) -> Div {
     let wrap = store.code_panel.wrap;
+    let diff_mode = store.overview.diff_mode;
     let root = store
         .code_panel
         .local_root
         .clone()
         .or_else(|| store.code_panel.cwd.clone());
-    let Some(view) = store.code_panel.view.as_ref() else {
+    if store.code_panel.view.is_none() {
         return div()
             .flex_1()
             .min_h_0()
@@ -1898,8 +1677,17 @@ pub(crate) fn render_preview_pane(
             .text_xs()
             .text_color(t.faint)
             .child("点击消息中的文件引用或本轮改动以预览");
-    };
-    let (title, sub_header, body, full_copy_text) = match view {
+    }
+
+    let request = store.code_panel.request;
+    let is_diff_kind = matches!(
+        store.code_panel.view.as_ref(),
+        Some(View::Diff(_) | View::LivePatch(_))
+    );
+    let mut virtual_diff_body: Option<AnyElement> = None;
+    let mut streaming_badge = false;
+
+    let (title, sub_header, body, full_copy_text) = match store.code_panel.view.as_ref().unwrap() {
         View::Loading(location) => (
             location.path.display().to_string(),
             None,
@@ -1933,10 +1721,7 @@ pub(crate) fn render_preview_pane(
                                 .w_full()
                                 .min_w_0()
                                 .child(crate::markdown::render_document(
-                                    SharedString::from(format!(
-                                        "code-src-md-{}",
-                                        store.code_panel.request
-                                    )),
+                                    SharedString::from(format!("code-src-md-{request}")),
                                     &copy_all,
                                     &md_extensions,
                                     weak,
@@ -1966,8 +1751,7 @@ pub(crate) fn render_preview_pane(
                                     let blame_rel = rel_blame_path.clone();
                                     let line_no_el = div()
                                         .id(SharedString::from(format!(
-                                            "code-src-ln-{}-{number}",
-                                            store.code_panel.request
+                                            "code-src-ln-{request}-{number}"
                                         )))
                                         .w(px(48.))
                                         .flex_shrink_0()
@@ -2009,8 +1793,7 @@ pub(crate) fn render_preview_pane(
                                             ordered_code_line(
                                                 SelectableText::new(
                                                     SharedString::from(format!(
-                                                        "code-src-{}-{number}",
-                                                        store.code_panel.request
+                                                        "code-src-{request}-{number}"
                                                     )),
                                                     line.clone(),
                                                 )
@@ -2031,13 +1814,17 @@ pub(crate) fn render_preview_pane(
         }
         View::Diff(review) => {
             let Review {
-                patches, selected, ..
+                patches,
+                selected,
+                loading,
+                failed,
+                ..
             } = review;
             let selected_idx = (*selected).min(patches.len().saturating_sub(1));
             let paths: Vec<String> = patches.iter().map(|p| p.path.clone()).collect();
             let edits: Vec<usize> = patches.iter().map(|p| p.edits).collect();
             let files_bar = render_files_strip(
-                store.code_panel.request,
+                request,
                 &paths,
                 &edits,
                 selected_idx,
@@ -2046,49 +1833,119 @@ pub(crate) fn render_preview_pane(
                 t,
                 cx,
             );
-            let (mut body, copy_all) = if let Some(patch) = patches.get(selected_idx) {
-                render_patch_body(
-                    store.code_panel.request,
-                    selected_idx,
-                    patch,
-                    wrap,
-                    false,
-                    false,
-                    t,
-                    cx,
-                )
+            let mut copy_all = String::new();
+            let mut fallback = div().w_full().min_w_0().flex().flex_col().gap_1();
+            if let Some(patch) = patches.get(selected_idx) {
+                copy_all = crate::diff_view::patch_copy_text(patch);
+                let key = crate::diff_view::patch_content_key(request, selected_idx, patch);
+                let files = crate::diff_view::patch_to_diff_files(patch);
+                if !files.is_empty() {
+                    let jump_path = PathBuf::from(&patch.path);
+                    let deleted = patch.deleted;
+                    let weak = cx.weak_entity();
+                    let on_line_click = (!deleted).then(|| {
+                        Box::new(
+                            move |pos: &gpui_kit::component::diff::DiffLinePosition,
+                                  _: &gpui_kit::ClickEvent,
+                                  _: &mut Window,
+                                  cx: &mut gpui_kit::App| {
+                                let line = pos.line();
+                                let path = jump_path.clone();
+                                let _ = weak.update(cx, |store, cx| {
+                                    open_source(
+                                        store,
+                                        Location {
+                                            path,
+                                            line,
+                                            column: None,
+                                        },
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                            as Box<
+                                dyn Fn(
+                                    &gpui_kit::component::diff::DiffLinePosition,
+                                    &gpui_kit::ClickEvent,
+                                    &mut Window,
+                                    &mut gpui_kit::App,
+                                ),
+                            >
+                    });
+                    let target_palette = *cx.target_colors();
+                    let state = crate::diff_view::sync_surface(
+                        &mut store.overview.preview_diff_surface,
+                        key,
+                        diff_mode,
+                        target_palette,
+                        || files,
+                        cx,
+                    );
+                    let mut host = div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(crate::diff_view::render_diff_view(
+                            &state,
+                            wrap,
+                            true,
+                            true,
+                            true,
+                            on_line_click,
+                        ));
+                    if *loading {
+                        host = host.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .text_color(t.dim)
+                                .child("正在读取工具结果…"),
+                        );
+                    }
+                    if *failed {
+                        host = host.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .text_color(t.warn)
+                                .child("部分工具结果读取失败"),
+                        );
+                    }
+                    virtual_diff_body = Some(host.into_any_element());
+                } else {
+                    fallback = fallback.child("当前工具结果没有可显示的补丁正文");
+                }
             } else {
-                (
-                    if wrap {
-                        div().w_full().min_w_0().flex().flex_col()
-                    } else {
-                        div().min_w_full().flex().flex_col()
-                    },
-                    String::new(),
-                )
-            };
-            if patches.get(selected_idx).is_none() && !review.loading && !review.failed {
-                body = body.child("当前工具结果没有可显示的补丁正文");
-            }
-            if review.loading {
-                body = body.child("正在读取工具结果…");
-            }
-            if review.failed {
-                body = body.child(div().text_color(t.warn).child("部分工具结果读取失败"));
+                if !*loading && !*failed {
+                    fallback = fallback.child("当前工具结果没有可显示的补丁正文");
+                }
+                if *loading {
+                    fallback = fallback.child("正在读取工具结果…");
+                }
+                if *failed {
+                    fallback = fallback.child(div().text_color(t.warn).child("部分工具结果读取失败"));
+                }
             }
             let diff_title = if patches.is_empty() {
                 "本轮改动".to_string()
             } else {
                 format!("本轮改动 · {} 个文件", patches.len())
             };
-            (diff_title, files_bar, body, copy_all)
+            (diff_title, files_bar, fallback, copy_all)
         }
         View::LivePatch(live) => {
             let selected_idx = live.selected.min(live.files.len().saturating_sub(1));
             let paths: Vec<String> = live.files.iter().map(|f| f.path.clone()).collect();
             let edits: Vec<usize> = vec![1; paths.len()];
             let files_bar = render_files_strip(
-                store.code_panel.request,
+                request,
                 &paths,
                 &edits,
                 selected_idx,
@@ -2098,32 +1955,81 @@ pub(crate) fn render_preview_pane(
                 cx,
             );
             let greyed_out = matches!(live.status, LivePatchStatus::Failed(_));
-            let trailing_pulse =
+            streaming_badge =
                 matches!(live.status, LivePatchStatus::Streaming) && !live.args_complete;
-            let (body, copy_all, live_title) = if let Some(file) = live.files.get(selected_idx) {
+            let (fallback, copy_all, live_title) = if let Some(file) = live.files.get(selected_idx)
+            {
                 let baseline = store
                     .code_panel
                     .live_baselines
                     .get(&file.path)
                     .and_then(|opt| opt.as_deref());
                 let (patch, locked_line) = build_live_preview_patch(file, baseline);
-                let (mut body, copy_all) = render_patch_body(
-                    store.code_panel.request,
+                let copy_all = crate::diff_view::patch_copy_text(&patch);
+                let key = crate::diff_view::patch_content_key(
+                    request.wrapping_add(0x4C49_5645),
                     selected_idx,
                     &patch,
-                    wrap,
-                    greyed_out,
-                    trailing_pulse,
-                    t,
-                    cx,
                 );
-                if let LivePatchStatus::Failed(reason) = &live.status {
-                    body = div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
+                let files = crate::diff_view::patch_to_diff_files(&patch);
+                if !files.is_empty() {
+                    let jump_path = PathBuf::from(&patch.path);
+                    let deleted = patch.deleted;
+                    let weak = cx.weak_entity();
+                    let on_line_click = (!greyed_out && !deleted).then(|| {
+                        Box::new(
+                            move |pos: &gpui_kit::component::diff::DiffLinePosition,
+                                  _: &gpui_kit::ClickEvent,
+                                  _: &mut Window,
+                                  cx: &mut gpui_kit::App| {
+                                let line = pos.line();
+                                let path = jump_path.clone();
+                                let _ = weak.update(cx, |store, cx| {
+                                    open_source(
+                                        store,
+                                        Location {
+                                            path,
+                                            line,
+                                            column: None,
+                                        },
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
+                            as Box<
+                                dyn Fn(
+                                    &gpui_kit::component::diff::DiffLinePosition,
+                                    &gpui_kit::ClickEvent,
+                                    &mut Window,
+                                    &mut gpui_kit::App,
+                                ),
+                            >
+                    });
+                    let target_palette = *cx.target_colors();
+                    let state = crate::diff_view::sync_surface(
+                        &mut store.overview.preview_diff_surface,
+                        key,
+                        diff_mode,
+                        target_palette,
+                        || files,
+                        cx,
+                    );
+                    let diff_el = crate::diff_view::render_diff_view(
+                        &state,
+                        wrap,
+                        !greyed_out,
+                        true,
+                        !greyed_out,
+                        on_line_click,
+                    );
+                    let mut host = div().flex_1().min_h_0().w_full().flex().flex_col();
+                    if let LivePatchStatus::Failed(reason) = &live.status {
+                        host = host.child(
                             div()
+                                .flex_shrink_0()
+                                .mx_3()
+                                .mt_2()
                                 .px_3()
                                 .py_2()
                                 .rounded(px(RADIUS_CARD))
@@ -2135,8 +2041,22 @@ pub(crate) fn render_preview_pane(
                                 .child(SharedString::from(format!(
                                     "补丁未应用（已置灰预览） · {reason}"
                                 ))),
-                        )
-                        .child(body);
+                        );
+                    }
+                    let diff_wrap = if greyed_out {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .opacity(0.62)
+                            .child(diff_el)
+                            .into_any_element()
+                    } else {
+                        diff_el
+                    };
+                    virtual_diff_body = Some(host.child(diff_wrap).into_any_element());
                 }
                 let short_name = strip_root_prefix(&file.path, root.as_deref());
                 let title = match (&live.status, locked_line) {
@@ -2153,7 +2073,7 @@ pub(crate) fn render_preview_pane(
                     }
                     (LivePatchStatus::Streaming, None) => format!("实时修改 · {short_name}"),
                 };
-                (body, copy_all, title)
+                (div().child("等待补丁内容…"), copy_all, title)
             } else {
                 (
                     div().child("等待补丁内容…"),
@@ -2161,59 +2081,82 @@ pub(crate) fn render_preview_pane(
                     "实时修改预览".to_owned(),
                 )
             };
-            (live_title, files_bar, body, copy_all)
+            (live_title, files_bar, fallback, copy_all)
         }
     };
-    let content_key = match view {
-        View::Loading(_) => format!("cp-load-{}", store.code_panel.request),
-        View::Source(_, _) => format!("cp-src-{}", store.code_panel.request),
-        View::Diff(review) => format!("cp-diff-{}-{}", store.code_panel.request, review.selected),
-        View::LivePatch(live) => format!("cp-live-{}-{}", store.code_panel.request, live.selected),
-    };
-    let animated_body = scroll_enter(content_key, wrap, body.into_any_element(), window, cx);
-    let scroll_id = SharedString::from(match view {
-        View::Diff(review) => {
-            format!("diff-body-{}-{}", store.code_panel.request, review.selected)
-        }
-        View::LivePatch(live) => {
-            format!("live-body-{}-{}", store.code_panel.request, live.selected)
-        }
-        _ => format!("source-body-{}", store.code_panel.request),
-    });
-    let scroll_box = div()
-        .id(scroll_id.clone())
-        .min_h_0()
-        .flex_1()
-        .p_3p5()
-        .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-        .text_size(px(ty.code_font_size))
-        .child(animated_body);
-    let selection_scope = SharedString::from(format!("{scroll_id}-selection"));
-    let scrollable = if wrap {
-        scroll_box
-            .overflow_y_scrollbar()
-            .id(SharedString::from(format!("{scroll_id}-y")))
-            .contain_text_selection(selection_scope)
-            .into_any_element()
+
+    let view = store.code_panel.view.as_ref().unwrap();
+    let body_viewport: AnyElement = if let Some(diff_el) = virtual_diff_body {
+        diff_el
     } else {
-        scroll_box
-            .overflow_scrollbar()
-            .id(SharedString::from(format!("{scroll_id}-xy")))
-            .contain_text_selection(selection_scope)
-            .into_any_element()
+        let content_key = match view {
+            View::Loading(_) => format!("cp-load-{request}"),
+            View::Source(_, _) => format!("cp-src-{request}"),
+            View::Diff(review) => format!("cp-diff-{request}-{}", review.selected),
+            View::LivePatch(live) => format!("cp-live-{request}-{}", live.selected),
+        };
+        let animated_body = scroll_enter(content_key, wrap, body.into_any_element(), window, cx);
+        let scroll_id = SharedString::from(match view {
+            View::Diff(review) => format!("diff-body-{request}-{}", review.selected),
+            View::LivePatch(live) => format!("live-body-{request}-{}", live.selected),
+            _ => format!("source-body-{request}"),
+        });
+        let scroll_box = div()
+            .id(scroll_id.clone())
+            .min_h_0()
+            .flex_1()
+            .p_3p5()
+            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+            .text_size(px(ty.code_font_size))
+            .child(animated_body);
+        let selection_scope = SharedString::from(format!("{scroll_id}-selection"));
+        let bounce = qaqh_gpui_kit::motion::scroll_bounce_enabled(cx);
+        let scrollable = if wrap {
+            scroll_box
+                .overflow_y_scrollbar()
+                .scroll_bounce(bounce)
+                .id(SharedString::from(format!("{scroll_id}-y")))
+                .contain_text_selection(selection_scope)
+                .into_any_element()
+        } else {
+            scroll_box
+                .overflow_scrollbar()
+                .scroll_bounce(bounce)
+                .id(SharedString::from(format!("{scroll_id}-xy")))
+                .contain_text_selection(selection_scope)
+                .into_any_element()
+        };
+        crate::selection_quote::wrap_selectable_viewport(
+            scroll_id,
+            scrollable,
+            crate::selection_quote::QuoteSource::Code,
+            title.clone(),
+            "复制全部内容",
+            full_copy_text.clone(),
+            cx.weak_entity(),
+            t,
+            window,
+            cx,
+        )
     };
-    let body_viewport = crate::selection_quote::wrap_selectable_viewport(
-        scroll_id,
-        scrollable,
-        crate::selection_quote::QuoteSource::Code,
-        title.clone(),
-        "复制全部内容",
-        full_copy_text,
-        cx.weak_entity(),
-        t,
-        window,
-        cx,
-    );
+
+    let diff_copy_btn = (is_diff_kind && !full_copy_text.is_empty()).then(|| {
+        qaqh_gpui_kit::kit::copy_button("cp-diff-copy", full_copy_text.clone(), "复制补丁正文")
+    });
+    let diff_mode_btn = is_diff_kind.then(|| {
+        crate::diff_view::render_mode_toggle(
+            "cp-diff-mode-toggle",
+            diff_mode,
+            t,
+            cx.listener(|store, _, _, cx| {
+                store.overview.diff_mode = crate::diff_view::toggle_mode(store.overview.diff_mode);
+                cx.notify();
+            }),
+        )
+    });
+    let live_streaming_el = streaming_badge.then(|| {
+        qaqh_gpui_kit::motion::shimmer_label("cp-live-streaming", "流式写入中…", t)
+    });
 
     div()
         .flex_1()
@@ -2231,21 +2174,20 @@ pub(crate) fn render_preview_pane(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(t.dim)
-                        .child(title),
-                )
+                .child(qaqh_gpui_kit::kit::path_title_or_breadcrumb(
+                    "cp-title-crumb",
+                    title,
+                    t,
+                ))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1p5()
                         .flex_shrink_0()
+                        .children(live_streaming_el)
+                        .children(diff_copy_btn)
+                        .children(diff_mode_btn)
                         .children(
                             match view {
                                 View::Source(location, Ok(_))

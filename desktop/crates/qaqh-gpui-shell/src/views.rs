@@ -9,8 +9,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, FontWeight, Radians,
-    SharedString, Window, div, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Window, div, px,
 };
 use gpui_kit::{Role, TestSupportExt as _};
 use qaqh_config_schema::profile::ConfigPatch;
@@ -45,31 +44,19 @@ pub(crate) fn sidebar_row(
     on_aux_click: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
     let status_slot: AnyElement = match row.activity {
-        qaqh_protocol::ActivityState::Running => {
-            let icon = Icon::new(IconName::LoaderCircle)
-                .with_size(Size::XSmall)
-                .text_color(t.accent);
-            let icon_el: AnyElement = if animate_motion {
-                icon.with_animation(
-                    SharedString::from(format!("sess-spin-run-{}", row.id)),
-                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                    |icon, value| icon.rotate(Radians(value * std::f32::consts::TAU)),
-                )
-                .into_any_element()
-            } else {
-                icon.into_any_element()
-            };
-            div()
-                .id(SharedString::from(format!("sess-state-{}", row.id)))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("运行中").build(window, cx)
-                })
-                .child(icon_el)
-                .into_any_element()
-        }
+        qaqh_protocol::ActivityState::Running => div()
+            .id(SharedString::from(format!("sess-state-{}", row.id)))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("运行中").build(window, cx)
+            })
+            .child(qaqh_gpui_kit::motion::live_spinner_icon(
+                t.accent,
+                animate_motion,
+            ))
+            .into_any_element(),
         qaqh_protocol::ActivityState::WaitingUser => div()
             .id(SharedString::from(format!("sess-state-{}", row.id)))
             .flex_shrink_0()
@@ -84,31 +71,19 @@ pub(crate) fn sidebar_row(
                     .text_color(t.warn),
             )
             .into_any_element(),
-        qaqh_protocol::ActivityState::Cancelling => {
-            let icon = Icon::new(IconName::LoaderCircle)
-                .with_size(Size::XSmall)
-                .text_color(t.warn);
-            let icon_el: AnyElement = if animate_motion {
-                icon.with_animation(
-                    SharedString::from(format!("sess-spin-cancel-{}", row.id)),
-                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                    |icon, value| icon.rotate(Radians(value * std::f32::consts::TAU)),
-                )
-                .into_any_element()
-            } else {
-                icon.into_any_element()
-            };
-            div()
-                .id(SharedString::from(format!("sess-state-{}", row.id)))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("正在取消").build(window, cx)
-                })
-                .child(icon_el)
-                .into_any_element()
-        }
+        qaqh_protocol::ActivityState::Cancelling => div()
+            .id(SharedString::from(format!("sess-state-{}", row.id)))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("正在取消").build(window, cx)
+            })
+            .child(qaqh_gpui_kit::motion::live_spinner_icon(
+                t.warn,
+                animate_motion,
+            ))
+            .into_any_element(),
         qaqh_protocol::ActivityState::Idle if tone == Some(false) => div()
             .id(SharedString::from(format!("sess-state-{}", row.id)))
             .flex_shrink_0()
@@ -161,7 +136,7 @@ pub(crate) fn sidebar_row(
             .text_color(t.accent)
             .child(label)
     });
-    div()
+    let row_el = div()
         .id(SharedString::from(format!("sess-{}", row.id)))
         .test_support()
         .role(Role::ListItem)
@@ -203,6 +178,8 @@ pub(crate) fn sidebar_row(
         .child(qaqh_gpui_session::handoff::anchor_probe(move |bounds| {
             anchors.record_sidebar_row(&anchor_id, bounds);
         }))
+        .into_any_element();
+    crate::session_preview::wrap_session_row(row, display_title, parent_title, t, row_el)
 }
 
 /// 右侧弹簧团队任务面板(仅当当前会话存在团队协作任务时渲染)。

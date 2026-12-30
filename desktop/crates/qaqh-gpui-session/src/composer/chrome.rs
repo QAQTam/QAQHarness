@@ -3,15 +3,19 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::attachment::{
+    Attachment, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentStatus,
+    AttachmentTitle,
+};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, px, relative,
+    AnyElement, App, Axis, ClickEvent, FontWeight, Hsla, ImageSource, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, px, relative,
 };
-use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_COMPOSER, RADIUS_CONTROL, soft};
+use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_COMPOSER, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::ImageRefView;
 
@@ -352,50 +356,53 @@ pub(super) fn status_icon(icon: IconName, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn image_chip(
     id_prefix: &'static str,
     index: usize,
     image: &ImageRefView,
     bytes: Option<Arc<[u8]>>,
+    display_name: Option<&str>,
     on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     t: &Palette,
 ) -> AnyElement {
-    div()
-        .relative()
-        .child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-open-{index}")))
-                .role(gpui_kit::Role::Button)
-                .aria_label(SharedString::from(format!("打开附件 {}", index + 1)))
-                .cursor_pointer()
-                .on_click(on_open)
-                .child(qaqh_gpui_render::media::thumb(image, bytes)),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-remove-{index}")))
-                .role(gpui_kit::Role::Button)
-                .aria_label(SharedString::from(format!("移除附件 {}", index + 1)))
-                .absolute()
-                .top(px(-4.))
-                .right(px(-4.))
-                .size(px(16.))
-                .rounded_full()
-                .bg(t.bad)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|style| style.bg(hover_shift(t.bad, t, 0.06)))
-                .on_click(on_remove)
-                .child(
-                    Icon::new(IconName::X)
-                        .with_size(Size::XSmall)
-                        .text_color(t.stage),
+    let tip = match display_name.filter(|s| !s.trim().is_empty()) {
+        Some(name) => format!("{name} · {}", crate::attachments::format_bytes(image.len)),
+        None => format!(
+            "{} · {}",
+            image.mime_type,
+            crate::attachments::format_bytes(image.len)
+        ),
+    };
+    let card_id = SharedString::from(format!("{id_prefix}-{index}"));
+    match qaqh_gpui_render::media::image_arc(image, bytes) {
+        Ok(arc_img) => Attachment::new()
+            .id(card_id)
+            .axis(Axis::Vertical)
+            .with_size(Size::Medium)
+            .tooltip(tip)
+            .media(AttachmentMedia::new().src(ImageSource::Image(arc_img)))
+            .on_click(on_open)
+            .on_remove(on_remove)
+            .into_any_element(),
+        Err(msg) => Attachment::new()
+            .id(card_id)
+            .axis(Axis::Vertical)
+            .with_size(Size::Medium)
+            .status(AttachmentStatus::Pending)
+            .tooltip(format!("{tip}（{msg}）"))
+            .media(
+                AttachmentMedia::new().child(
+                    Icon::new(IconName::Image)
+                        .with_size(Size::Small)
+                        .text_color(t.dim),
                 ),
-        )
-        .into_any_element()
+            )
+            .on_click(on_open)
+            .on_remove(on_remove)
+            .into_any_element(),
+    }
 }
 
 pub(super) fn file_chip(
@@ -405,44 +412,27 @@ pub(super) fn file_chip(
     on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     t: &Palette,
 ) -> AnyElement {
-    let remove_name = SharedString::from(format!("移除文件 {label}"));
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_0p5()
-        .rounded(px(RADIUS_CONTROL))
-        .bg(t.surface_subtle)
-        .border_1()
-        .border_color(t.border_subtle)
-        .child(
-            Icon::new(IconName::FileText)
-                .with_size(Size::XSmall)
-                .text_color(t.dim),
+    let (title, description) = match label.split_once(" · ") {
+        Some((name, meta)) => (name.to_owned(), Some(meta.to_owned())),
+        None => (label.clone(), None),
+    };
+    let mut content = AttachmentContent::new().title(AttachmentTitle::new(title));
+    if let Some(desc) = description {
+        content = content.description(AttachmentDescription::new(desc));
+    }
+    Attachment::new()
+        .id(SharedString::from(format!("{id_prefix}-{index}")))
+        .axis(Axis::Horizontal)
+        .with_size(Size::XSmall)
+        .tooltip(label)
+        .media(
+            AttachmentMedia::new().child(
+                Icon::new(IconName::FileText)
+                    .with_size(Size::XSmall)
+                    .text_color(t.dim),
+            ),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.dim)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .max_w(px(180.))
-                .child(SharedString::from(label)),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-remove-{index}")))
-                .role(gpui_kit::Role::Button)
-                .aria_label(remove_name)
-                .cursor_pointer()
-                .hover(|style| style.text_color(t.bad))
-                .on_click(on_remove)
-                .child(
-                    Icon::new(IconName::X)
-                        .with_size(Size::XSmall)
-                        .text_color(t.dim),
-                ),
-        )
+        .content(content)
+        .on_remove(on_remove)
         .into_any_element()
 }

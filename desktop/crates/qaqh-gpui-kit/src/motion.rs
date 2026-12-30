@@ -13,6 +13,7 @@ use gpui_kit::base::{
     transition_with_status,
 };
 use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -207,6 +208,21 @@ pub fn spring_f32(
     }
 }
 
+/// 与 `gpui-component` `MotionTokens::easing_enter` 对齐的指数级减速入场曲线。
+pub fn ease_enter() -> Easing {
+    Easing::CubicBezier {
+        x1: 0.16,
+        y1: 1.0,
+        x2: 0.3,
+        y2: 1.0,
+    }
+}
+
+/// 当前动效档位下是否开启滚动边界弹性回弹（Full 开启，Reduced/Off 关闭）。
+pub fn scroll_bounce_enabled(cx: &App) -> bool {
+    effective_motion(cx) == MotionLevel::Full
+}
+
 /// 浮层/模态窗真实进退场采样(支持退出播完再卸载 & 半途反向打断)。
 pub fn presence_overlay(
     id: impl Into<TransitionId>,
@@ -220,13 +236,7 @@ pub fn presence_overlay(
         MotionLevel::Reduced => {
             Transition::new(Duration::from_millis((duration_ms / 2).max(60))).easing(Easing::EaseOut)
         }
-        MotionLevel::Full => Transition::new(Duration::from_millis(duration_ms))
-            .easing(Easing::CubicBezier {
-                x1: 0.2,
-                y1: 0.0,
-                x2: 0.0,
-                y2: 1.0,
-            }),
+        MotionLevel::Full => Transition::new(Duration::from_millis(duration_ms)).easing(ease_enter()),
     };
     Presence::new(id, open)
         .transition(transition)
@@ -321,7 +331,7 @@ pub fn stagger_enter(
     .expect("valid stagger keyframes");
     let timing = Timing::new(Duration::from_millis(200))
         .delay(SignedDuration::positive(delay))
-        .ease(Easing::EaseOut);
+        .ease(ease_enter());
     let p = animate_keyframes(id, &keyframes, timing, window, cx).value;
     if p >= 0.999 {
         child
@@ -350,7 +360,7 @@ fn enter_progress(
         Keyframe::new(1.0, 1.0_f32),
     ])
     .expect("valid page keyframes");
-    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(Easing::EaseOut);
+    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(ease_enter());
     let p = animate_keyframes(id, &keyframes, timing, window, cx).value;
     if p >= 0.999 {
         return None;
@@ -380,7 +390,7 @@ pub fn paragraph_enter(
         Keyframe::new(1.0, 1.0_f32),
     ])
     .expect("valid paragraph keyframes");
-    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(Easing::EaseOut);
+    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(ease_enter());
     let p = animate_keyframes(id, &keyframes, timing, window, cx).value;
     if p >= 0.999 {
         return child;
@@ -609,7 +619,7 @@ pub fn tab_enter(
         Keyframe::new(1.0, 1.0_f32),
     ])
     .expect("valid tab keyframes");
-    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(Easing::EaseOut);
+    let timing = Timing::new(Duration::from_millis(duration_ms)).ease(ease_enter());
     let progress = animate_keyframes(id, &keyframes, timing, window, cx).value;
     if progress >= 0.999 {
         return child;
@@ -630,6 +640,55 @@ pub fn tab_enter(
 /// 0..1 往返正弦呼吸曲线。
 pub fn pulse_easing(t: f32) -> f32 {
     0.5 - 0.5 * (t * std::f32::consts::TAU).cos()
+}
+
+/// 侧栏运行中旋转图标的墙钟相位周期（900ms 一圈），由 8Hz 低频脉冲驱动，
+/// 彻底避免 `Animation::repeat()` 触发整窗 192~240Hz 空载重绘。
+const LIVE_SPINNER_CYCLE: Duration = Duration::from_millis(900);
+
+/// 墙钟相位对应的旋转弧度（`0..TAU`）。
+pub fn live_spinner_angle() -> f32 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let elapsed = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    let phase = (elapsed.as_secs_f32() / LIVE_SPINNER_CYCLE.as_secs_f32()).fract();
+    phase * std::f32::consts::TAU
+}
+
+/// 低开销活体旋转指示图标（无无限 `Animation::repeat()`，由 8Hz ticker 统一驱动）。
+pub fn live_spinner_icon(color: Hsla, animate: bool) -> AnyElement {
+    let icon = Icon::new(IconName::LoaderCircle)
+        .with_size(Size::XSmall)
+        .text_color(color);
+    if animate {
+        icon.rotate(Radians(live_spinner_angle())).into_any_element()
+    } else {
+        icon.into_any_element()
+    }
+}
+
+/// 短时异步加载骨架屏（仅限拉取列表/详情的瞬态等待期使用，数据到达即卸载；
+/// `MotionLevel::Off` 下退化为静态占位条，零帧请求）。
+pub fn skeleton_lines(widths: &[f32], t: &Palette, cx: &App) -> Div {
+    let animate = effective_motion(cx) != MotionLevel::Off;
+    let mut col = div().w_full().flex().flex_col().gap_2();
+    for (idx, &w) in widths.iter().enumerate() {
+        let bar: AnyElement = if animate {
+            let mut sk = Skeleton::new().h(px(12.)).rounded(px(6.)).w(gpui_kit::relative(w.clamp(0.15, 1.0)));
+            if idx % 2 == 1 {
+                sk = sk.secondary();
+            }
+            sk.into_any_element()
+        } else {
+            div()
+                .h(px(12.))
+                .rounded(px(6.))
+                .w(gpui_kit::relative(w.clamp(0.15, 1.0)))
+                .bg(t.surface_subtle)
+                .into_any_element()
+        };
+        col = col.child(bar);
+    }
+    col
 }
 
 /// 呼吸光点的一个来回。

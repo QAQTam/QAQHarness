@@ -12,7 +12,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{ClipboardItem, Context, Div, FontWeight, SharedString, div, px, relative};
+use gpui_kit::{Context, Div, FontWeight, SharedString, div, px, relative};
 use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, card, pill, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
@@ -463,7 +463,7 @@ fn step_row(
     idx: usize,
     step: &SandboxPreflightStepView,
     copied: bool,
-    cx: &mut Context<DaemonStore>,
+    _cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> Div {
     let (icon, color) = match step.status {
@@ -566,17 +566,12 @@ fn step_row(
                     ),
             );
         if let Some(cmd) = copy_cmd {
-            rem_box = rem_box.child(button(
-                cx,
-                BtnKind::Ghost,
+            let _ = copied;
+            let _ = step_id;
+            rem_box = rem_box.child(qaqh_gpui_kit::kit::copy_button(
                 format!("sandbox-copy-cmd-{idx}"),
-                if copied { "已复制" } else { "复制命令" },
-                t,
-                cx.listener(move |daemon: &mut DaemonStore, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
-                    daemon.sandbox.last_copied_step = Some(step_id.clone());
-                    cx.notify();
-                }),
+                cmd,
+                "复制修复命令",
             ));
         }
         content = content.child(rem_box);

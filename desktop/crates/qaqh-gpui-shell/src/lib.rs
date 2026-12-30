@@ -6,6 +6,7 @@
 pub mod acp_settings_ui;
 pub mod acp_state;
 mod backend_picker;
+pub mod command_palette;
 mod config_optimistic;
 pub mod daemon;
 mod daemon_sync;
@@ -24,6 +25,7 @@ pub mod pet_panel;
 pub mod plugins_ui;
 pub mod resource_monitor_ui;
 pub mod sandbox_ui;
+mod session_preview;
 pub mod settings_ui;
 pub mod shell_panel;
 pub mod sidebar;

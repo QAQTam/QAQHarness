@@ -6,7 +6,6 @@
 //! - 顶部点分支名可查看/跳转 Worktrees（无创建/删除按钮）；
 //! - 抽屉宽度 ≥ 480px 左右分栏，窄宽度自动退化为顶部水平文件条 + 下方 diff。
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -23,15 +22,14 @@ use gpui_kit::{
 };
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
 use qaqh_gpui_kit::motion::spring_chevron;
-use qaqh_gpui_kit::theme::Palette;
+use qaqh_gpui_kit::theme::{ActiveTheme as _, Palette};
 use qaqh_protocol::{GitFileStatus, GitStatus};
 
-use crate::code_panel::{highlight_patch_rows, render_patch_body_sliced};
 use crate::git_state::{
     DIFF_INITIAL_VISIBLE_ROWS, DIFF_SYNTAX_HIGHLIGHT_MAX_LINES, GitDiffContent, branch_display,
     is_untracked, short_sha, status_badge_letter, untracked_count,
 };
-use crate::overview_panel::{DiffHighlightCache, UntrackedHighlightCache};
+use crate::overview_panel::UntrackedHighlightCache;
 use crate::store::SessionStore;
 
 fn palette_cache_key(t: &Palette) -> u64 {
@@ -346,7 +344,8 @@ fn render_file_rail(store: &SessionStore, t: &Palette, cx: &mut Context<SessionS
         .flex()
         .flex_col()
         .gap_0p5()
-        .overflow_y_scrollbar();
+        .overflow_y_scrollbar()
+        .scroll_bounce(qaqh_gpui_kit::motion::scroll_bounce_enabled(cx));
 
     // 顶项：全部已追踪改动（需显式点击，避免展开抽屉时自动拉全仓 Diff）
     let all_active = store.git_state.diff_all_selected;
@@ -639,8 +638,11 @@ fn render_detail_pane(
         total_lines_for_toggle.is_some_and(|n| n > DIFF_SYNTAX_HIGHLIGHT_MAX_LINES);
     let syntax_on = syntax_override.unwrap_or(!syntax_auto_disabled);
     let expanded = store.overview.diff_expanded;
-    let palette_key = palette_cache_key(t);
+    let target_palette = *cx.target_colors();
+    let palette_key = palette_cache_key(&target_palette);
+    let diff_mode = store.overview.diff_mode;
 
+    let mut is_virtual_diff = false;
     let body: AnyElement = if store.git_state.selected_is_untracked {
         render_untracked_preview(store, syntax_on, expanded, palette_key, t, cx)
     } else if !store.git_state.has_tracked_selection() {
@@ -711,32 +713,29 @@ fn render_detail_pane(
                         .children((hidden > 0).then(|| render_expand_banner(hidden, cx, t)))
                         .into_any_element()
                 } else {
+                    is_virtual_diff = true;
                     let diff_gen = store.git_state.diff_gen();
-                    let cache_valid =
-                        store
-                            .overview
-                            .diff_highlight_cache
-                            .as_ref()
-                            .is_some_and(|c| {
-                                c.diff_gen == diff_gen
-                                    && c.palette_key == palette_key
-                                    && c.syntax_on == syntax_on
-                                    && c.expanded == expanded
-                            });
-                    if !cache_valid {
-                        store.overview.diff_highlight_cache = Some(DiffHighlightCache {
-                            diff_gen,
-                            palette_key,
-                            syntax_on,
-                            expanded,
-                            patches: HashMap::new(),
-                        });
-                    }
-
-                    let mut container = div().w_full().min_w_0().flex().flex_col().gap_3();
+                    let state = crate::diff_view::sync_surface(
+                        &mut store.overview.git_diff_surface,
+                        diff_gen,
+                        diff_mode,
+                        target_palette,
+                        || crate::diff_view::parse_git_or_patches(&text, &patches),
+                        cx,
+                    );
+                    let mut container = div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col();
                     if truncated {
                         container = container.child(
                             div()
+                                .flex_shrink_0()
+                                .mx_3()
+                                .mt_2()
                                 .px_2p5()
                                 .py_1()
                                 .rounded(px(RADIUS_CHIP))
@@ -749,6 +748,9 @@ fn render_detail_pane(
                     if total_rows > DIFF_SYNTAX_HIGHLIGHT_MAX_LINES && !syntax_on {
                         container = container.child(
                             div()
+                                .flex_shrink_0()
+                                .mx_3()
+                                .mt_2()
                                 .px_2p5()
                                 .py_1()
                                 .rounded(px(RADIUS_CHIP))
@@ -756,94 +758,36 @@ fn render_detail_pane(
                                 .text_xs()
                                 .text_color(t.dim)
                                 .child(SharedString::from(format!(
-                                    "共 {total_rows} 行（超过 {DIFF_SYNTAX_HIGHLIGHT_MAX_LINES} 行），已自动关闭语法着色以保持流畅，可点右上角开关强制开启"
+                                    "共 {total_rows} 行（超过 {DIFF_SYNTAX_HIGHLIGHT_MAX_LINES} 行），已自动关闭语法着色，可点右上角开关强制开启"
                                 ))),
                         );
                     }
-
-                    let mut remaining = if expanded {
-                        usize::MAX
-                    } else {
-                        DIFF_INITIAL_VISIBLE_ROWS
-                    };
-                    let mut rendered_rows = 0usize;
-
-                    for (idx, patch) in patches.iter().enumerate() {
-                        if remaining == 0 {
-                            break;
-                        }
-                        let row_limit = patch.row_count().min(remaining);
-                        let cached_spans = if syntax_on {
-                            let cache = store
-                                .overview
-                                .diff_highlight_cache
-                                .as_mut()
-                                .expect("cache initialized");
-                            let entry = cache.patches.entry(idx).or_insert_with(|| {
-                                (
-                                    row_limit,
-                                    Arc::new(highlight_patch_rows(patch, row_limit, t)),
-                                )
-                            });
-                            if entry.0 < row_limit {
-                                *entry = (
-                                    row_limit,
-                                    Arc::new(highlight_patch_rows(patch, row_limit, t)),
-                                );
-                            }
-                            Some(Arc::clone(&entry.1))
-                        } else {
-                            None
-                        };
-                        let patch_el = render_patch_body_sliced(
-                            900_000,
-                            idx,
-                            patch,
-                            row_limit,
-                            cached_spans.as_deref().map(Vec::as_slice),
+                    container
+                        .child(crate::diff_view::render_diff_view(
+                            &state,
                             wrap,
-                            false,
-                            false,
-                            t,
-                            cx,
-                        );
-                        rendered_rows += row_limit;
-                        remaining = remaining.saturating_sub(row_limit);
-                        container = container.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(px(RADIUS_CHIP))
-                                        .bg(t.surface_subtle)
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(t.text)
-                                        .child(SharedString::from(patch.path.clone())),
-                                )
-                                .child(patch_el),
-                        );
-                    }
-
-                    let hidden_rows = patches
-                        .iter()
-                        .map(|p| p.row_count())
-                        .sum::<usize>()
-                        .saturating_sub(rendered_rows);
-                    if hidden_rows > 0 {
-                        container = container.child(render_expand_banner(hidden_rows, cx, t));
-                    } else if expanded && total_rows > DIFF_INITIAL_VISIBLE_ROWS {
-                        container = container.child(render_collapse_banner(cx, t));
-                    }
-                    container.into_any_element()
+                            syntax_on,
+                            true,
+                            true,
+                            None,
+                        ))
+                        .into_any_element()
                 }
             }
         }
     };
+
+    let mode_toggle = is_virtual_diff.then(|| {
+        crate::diff_view::render_mode_toggle(
+            "git-diff-mode-toggle",
+            diff_mode,
+            t,
+            cx.listener(|store, _, _, cx| {
+                store.overview.diff_mode = crate::diff_view::toggle_mode(store.overview.diff_mode);
+                cx.notify();
+            }),
+        )
+    });
 
     let syntax_toggle = total_lines_for_toggle.map(|lines| {
         let tip: SharedString = if syntax_on {
@@ -871,7 +815,6 @@ fn render_detail_pane(
             .on_click(cx.listener(move |store, _, _, cx| {
                 let next = !syntax_on;
                 store.overview.diff_syntax_override = Some(next);
-                store.overview.diff_highlight_cache = None;
                 store.overview.untracked_highlight_cache = None;
                 cx.notify();
             }))
@@ -906,9 +849,19 @@ fn render_detail_pane(
                         .text_color(t.dim)
                         .child(SharedString::from(header_text)),
                 )
-                .children(syntax_toggle),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .children(mode_toggle)
+                        .children(syntax_toggle),
+                ),
         )
-        .child({
+        .child(if is_virtual_diff {
+            body
+        } else {
             let scroll = div()
                 .id("git-diff-scroll")
                 .flex_1()
@@ -917,10 +870,17 @@ fn render_detail_pane(
                 .font_family(qaqh_gpui_kit::fonts::mono_font_family())
                 .text_xs()
                 .child(body);
+            let bounce = qaqh_gpui_kit::motion::scroll_bounce_enabled(cx);
             if wrap {
-                scroll.overflow_y_scrollbar().into_any_element()
+                scroll
+                    .overflow_y_scrollbar()
+                    .scroll_bounce(bounce)
+                    .into_any_element()
             } else {
-                scroll.overflow_scrollbar().into_any_element()
+                scroll
+                    .overflow_scrollbar()
+                    .scroll_bounce(bounce)
+                    .into_any_element()
             }
         })
 }
@@ -1043,7 +1003,12 @@ fn render_untracked_preview(
             });
         if !hit {
             let lang = path.rsplit('.').next();
-            let computed = Arc::new(qaqh_gpui_render::highlight::highlight_lines(slice, lang, t));
+            let target_palette = *cx.target_colors();
+            let computed = Arc::new(qaqh_gpui_render::highlight::highlight_lines(
+                slice,
+                lang,
+                &target_palette,
+            ));
             store.overview.untracked_highlight_cache = Some(UntrackedHighlightCache {
                 path,
                 byte_len,

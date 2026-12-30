@@ -241,30 +241,45 @@ pub(crate) fn render(
 
     let team_btn = (in_session && team_counts.is_some()).then(|| {
         let (done, total) = team_counts.unwrap();
-        titlebar_pill(
-            "tb-inspector",
-            IconName::Users,
-            Some("团队".into()),
-            Some(SharedString::from(format!("{done}/{total}"))),
-            daemon.inspector_open,
-            "收起/展开团队任务面板",
-            t,
-            cx.listener(|daemon, _, _, cx| {
-                let opening = !daemon.inspector_open;
-                daemon.inspector_open = opening;
-                if opening && let Some(current) = daemon.current.clone() {
-                    current.update(cx, |store, cx| {
-                        if store.code_panel.is_open() {
-                            qaqh_gpui_session::code_panel::close(store, cx);
-                        }
-                        if store.github.drawer_open {
-                            qaqh_gpui_session::github::drawer::close(store, cx);
-                        }
-                    });
-                }
-                cx.notify();
-            }),
-        )
+        let pct = if total == 0 {
+            0.0
+        } else {
+            (done as f32 / total as f32) * 100.0
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(qaqh_gpui_kit::kit::progress_ring(
+                "tb-team-ring",
+                pct,
+                if done == total { t.ok } else { t.accent },
+                Size::XSmall,
+            ))
+            .child(titlebar_pill(
+                "tb-inspector",
+                IconName::Users,
+                Some("团队".into()),
+                Some(SharedString::from(format!("{done}/{total}"))),
+                daemon.inspector_open,
+                "收起/展开团队任务面板",
+                t,
+                cx.listener(|daemon, _, _, cx| {
+                    let opening = !daemon.inspector_open;
+                    daemon.inspector_open = opening;
+                    if opening && let Some(current) = daemon.current.clone() {
+                        current.update(cx, |store, cx| {
+                            if store.code_panel.is_open() {
+                                qaqh_gpui_session::code_panel::close(store, cx);
+                            }
+                            if store.github.drawer_open {
+                                qaqh_gpui_session::github::drawer::close(store, cx);
+                            }
+                        });
+                    }
+                    cx.notify();
+                }),
+            ))
     });
 
     let shell_count = daemon.shells.len();
@@ -309,6 +324,7 @@ pub(crate) fn render(
         .flex_shrink_0()
         .when(cfg!(target_os = "windows"), |el| el.pr_1p5())
         .when(!cfg!(target_os = "windows"), |el| el.pr_2())
+        .child(crate::command_palette::titlebar_trigger(cx, t))
         .children(overview_btn)
         .children(github_btn)
         .children(team_btn)

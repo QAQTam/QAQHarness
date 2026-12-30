@@ -1,11 +1,23 @@
 //! 视觉原语层(DESIGN LAW v2.0):七档圆角梯级 / 四级光学阴影 / 舞台岛 / 卡片 / 胶囊 / 分段控件。
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::{Alert, AlertVariant};
+use gpui_kit::component::badge::Badge;
+use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::{Sizable, Size};
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::tag::{Tag, TagVariant};
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop,
+    linear_gradient, px,
 };
 use gpui_kit::{Role, TestSupportExt as _};
 
@@ -99,14 +111,26 @@ pub fn stage_surface(t: &Palette) -> Div {
         .overflow_hidden()
 }
 
-/// L2 圆角卡片容器。
+/// L2 圆角卡片容器（不透明态叠加极轻顶光渐变，消除纯平色块感）。
 pub fn card(t: &Palette) -> Div {
-    div()
+    let base = div()
         .rounded(px(RADIUS_CARD))
-        .bg(t.card)
         .border_1()
         .border_color(t.border_subtle)
-        .shadow(shadow_card(t))
+        .shadow(shadow_card(t));
+    if t.card.a >= 0.999 {
+        let top = Hsla {
+            l: (t.card.l + if t.bg.l > 0.5 { 0.012 } else { 0.018 }).clamp(0.0, 1.0),
+            ..t.card
+        };
+        base.bg(linear_gradient(
+            180.0,
+            linear_color_stop(top, 0.0),
+            linear_color_stop(t.card, 1.0),
+        ))
+    } else {
+        base.bg(t.card)
+    }
 }
 
 /// 带舒适内边距的内容卡。
@@ -217,18 +241,168 @@ pub fn button(
     button.on_click(listener).into_any_element()
 }
 
-/// 键帽 pill:快捷键提示。
-pub fn kbd(key: &str, t: &Palette) -> Div {
-    div()
-        .px_1p5()
-        .py(px(2.))
+/// 键帽 pill:复用 `gpui-component::kbd::Kbd`，保持原生键帽观感与一致圆角。
+pub fn kbd(key: &str, t: &Palette) -> AnyElement {
+    Kbd::label(key.to_owned())
         .rounded(px(RADIUS_CHIP))
         .bg(t.surface_subtle)
+        .border_color(t.border_subtle)
+        .text_color(t.dim)
+        .into_any_element()
+}
+
+/// 带勾选微反馈的复制按钮（`gpui-component::clipboard::Clipboard`）。
+pub fn copy_button(
+    id: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    tooltip: impl Into<SharedString>,
+) -> AnyElement {
+    Clipboard::new(id.into())
+        .with_size(Size::XSmall)
+        .value(value.into())
+        .tooltip(tooltip.into())
+        .into_any_element()
+}
+
+/// 带回调的复制按钮（可串联 Notification 提示）。
+pub fn copy_button_with_callback(
+    id: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    tooltip: impl Into<SharedString>,
+    on_copied: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Clipboard::new(id.into())
+        .with_size(Size::XSmall)
+        .value(value.into())
+        .tooltip(tooltip.into())
+        .on_copied(on_copied)
+        .into_any_element()
+}
+
+/// 统一空状态容器（`gpui-component::empty::Empty`：柔和虚线框 + 图标徽章 + 标题/说明 + 可选动作）。
+pub fn empty_state(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    action: Option<AnyElement>,
+    t: &Palette,
+) -> AnyElement {
+    let title: SharedString = title.into();
+    let description: SharedString = description.into();
+    let mut header = EmptyHeader::new()
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .bg(t.surface_subtle)
+                .border_1()
+                .border_color(t.border_subtle)
+                .child(Icon::new(icon).with_size(Size::Small).text_color(t.accent)),
+        )
+        .title(EmptyTitle::new().text_color(t.text).child(title));
+    if !description.is_empty() {
+        header = header.description(
+            EmptyDescription::new()
+                .text_color(t.dim)
+                .child(description),
+        );
+    }
+    let mut empty = Empty::new()
         .border_1()
         .border_color(t.border_subtle)
+        .rounded(px(RADIUS_CARD))
+        .header(header);
+    if let Some(act) = action {
+        empty = empty.content(EmptyContent::new().child(act));
+    }
+    empty.into_any_element()
+}
+
+/// 统一语义提示条（`gpui-component::alert::Alert`）。
+pub fn alert_banner(
+    id: impl Into<SharedString>,
+    variant: AlertVariant,
+    title: Option<SharedString>,
+    message: impl Into<SharedString>,
+) -> AnyElement {
+    let mut alert = Alert::new(id.into(), message.into())
+        .with_variant(variant)
+        .with_size(Size::Small);
+    if let Some(title) = title {
+        alert = alert.title(title);
+    }
+    alert.into_any_element()
+}
+
+/// 统一语义标签（`gpui-component::tag::Tag`）。
+pub fn tag_chip(label: impl Into<SharedString>, variant: TagVariant) -> AnyElement {
+    Tag::new()
+        .with_variant(variant)
+        .small()
+        .rounded(px(RADIUS_CHIP))
+        .child(label.into())
+        .into_any_element()
+}
+
+/// 环形进度指示器（`gpui-component::progress::ProgressCircle`）。
+pub fn progress_ring(
+    id: impl Into<SharedString>,
+    value_pct: f32,
+    color: Hsla,
+    size: Size,
+) -> AnyElement {
+    ProgressCircle::new(id.into())
+        .value(value_pct)
+        .color(color)
+        .with_size(size)
+        .into_any_element()
+}
+
+/// 路径面包屑（`gpui-component::breadcrumb::Breadcrumb`）。
+pub fn breadcrumb_path(id: impl Into<SharedString>, segments: &[&str]) -> AnyElement {
+    Breadcrumb::new()
+        .id(id.into())
         .text_xs()
-        .text_color(t.dim)
-        .child(SharedString::from(key.to_owned()))
+        .children(segments.iter().map(|seg| BreadcrumbItem::new((*seg).to_owned())))
+        .into_any_element()
+}
+
+/// 路径自动转面包屑（含多段路径时取末尾 4 段渲染 `Breadcrumb`，否则常规截断标题）。
+pub fn path_title_or_breadcrumb(
+    id: impl Into<SharedString>,
+    title: String,
+    t: &Palette,
+) -> AnyElement {
+    let segs: Vec<&str> = title
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs.len() > 1 {
+        let tail = &segs[segs.len().saturating_sub(4)..];
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .child(breadcrumb_path(id, tail))
+            .into_any_element()
+    } else {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.dim)
+            .child(title)
+            .into_any_element()
+    }
+}
+
+/// 计数/圆点角标包装（`gpui-component::badge::Badge`）。
+pub fn status_badge(count: usize, color: Hsla, child: AnyElement) -> AnyElement {
+    Badge::new()
+        .count(count)
+        .color(color)
+        .small()
+        .child(child)
+        .into_any_element()
 }
 
 /// 空状态/欢迎 hero:居中圆角舞台卡。

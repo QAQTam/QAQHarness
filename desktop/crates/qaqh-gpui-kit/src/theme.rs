@@ -343,6 +343,9 @@ struct ThemeState {
     registry: crate::theme_pack::ThemeRegistry,
     active_theme_id: String,
     palette: Palette,
+    target_palette: Palette,
+    transition: Option<crate::theme_transition::PaletteTransition>,
+    transition_gen: u64,
 }
 
 impl Global for ThemeState {}
@@ -387,9 +390,89 @@ pub fn init(cx: &mut App) {
         registry,
         active_theme_id,
         palette,
+        target_palette: palette,
+        transition: None,
+        transition_gen: 0,
     });
     crate::fonts::init(cx);
     sync_component_theme(cx);
+}
+
+fn spawn_transition_loop(generation: u64, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(crate::theme_transition::TRANSITION_FRAME_INTERVAL)
+                .await;
+            let keep_going = cx.update(|cx| {
+                let (next_palette, finished) = {
+                    let state = cx.global_mut::<ThemeState>();
+                    if state.transition_gen != generation {
+                        return false;
+                    }
+                    let Some(tr) = state.transition.as_ref() else {
+                        return false;
+                    };
+                    tr.sample_at(std::time::Instant::now())
+                };
+                let (applied_palette, light_target) = {
+                    let state = cx.global_mut::<ThemeState>();
+                    if finished {
+                        state.palette = state.target_palette;
+                        state.transition = None;
+                    } else {
+                        state.palette = next_palette;
+                    }
+                    (state.palette, state.target_palette.bg.l > 0.5)
+                };
+                gpui_kit::component::Theme::update(cx, |theme| {
+                    apply_component_colors(&mut theme.colors, applied_palette, light_target);
+                });
+                !finished
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn commit_palette_change(active_theme_id: String, new_target: Palette, cx: &mut App) {
+    let motion_level = crate::settings::get(cx).appearance.motion_level;
+    let duration = crate::theme_transition::transition_duration(motion_level, cx.reduce_motion());
+    let spawn_gen = {
+        let state = cx.global_mut::<ThemeState>();
+        state.active_theme_id = active_theme_id;
+        let target_changed =
+            !crate::theme_transition::palette_approx_eq(&state.target_palette, &new_target);
+        if duration.is_zero() {
+            state.transition_gen = state.transition_gen.wrapping_add(1);
+            state.transition = None;
+            state.palette = new_target;
+            state.target_palette = new_target;
+            None
+        } else if target_changed {
+            let from = state.palette;
+            state.target_palette = new_target;
+            state.transition = Some(crate::theme_transition::PaletteTransition {
+                from,
+                to: new_target,
+                started_at: std::time::Instant::now(),
+                duration,
+            });
+            state.transition_gen = state.transition_gen.wrapping_add(1);
+            Some(state.transition_gen)
+        } else {
+            None
+        }
+    };
+    sync_component_theme(cx);
+    if let Some(generation) = spawn_gen {
+        spawn_transition_loop(generation, cx);
+    } else {
+        cx.refresh_windows();
+    }
 }
 
 /// 设置的 theme_mode 变化时重选色板并刷新窗口。
@@ -409,13 +492,11 @@ pub fn apply_appearance(mode: ThemeMode, preset: ThemePreset, cx: &mut App) {
 
 /// 外观设置变化时统一重算色板、同步组件库与动效偏好并刷新窗口。
 pub fn apply_settings(appearance_settings: &crate::settings::AppearanceContent, cx: &mut App) {
-    let state = cx.global_mut::<ThemeState>();
-    let (active_theme_id, palette) =
-        resolve_palette_for_settings(&state.registry, state.appearance, appearance_settings);
-    state.active_theme_id = active_theme_id;
-    state.palette = palette;
-    sync_component_theme(cx);
-    cx.refresh_windows();
+    let (active_theme_id, palette) = {
+        let state = cx.global::<ThemeState>();
+        resolve_palette_for_settings(&state.registry, state.appearance, appearance_settings)
+    };
+    commit_palette_change(active_theme_id, palette, cx);
 }
 
 /// 重扫本地外部主题目录并清空离屏贴图缓存。
@@ -423,47 +504,48 @@ pub fn reload_themes(cx: &mut App) {
     crate::backdrop::clear_cache();
     let appearance_settings = crate::settings::get(cx).appearance.clone();
     let registry = crate::theme_pack::ThemeRegistry::load_default();
-    let state = cx.global_mut::<ThemeState>();
-    state.registry = registry;
-    let (active_theme_id, palette) =
-        resolve_palette_for_settings(&state.registry, state.appearance, &appearance_settings);
-    state.active_theme_id = active_theme_id;
-    state.palette = palette;
-    sync_component_theme(cx);
-    cx.refresh_windows();
+    let (active_theme_id, palette) = {
+        let state = cx.global_mut::<ThemeState>();
+        state.registry = registry;
+        resolve_palette_for_settings(&state.registry, state.appearance, &appearance_settings)
+    };
+    commit_palette_change(active_theme_id, palette, cx);
 }
 
 /// 系统外观变化:更新快照;设置模式为 System 时重选色板。
 pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App) {
     let app_settings = crate::settings::get(cx).appearance.clone();
-    let state = cx.global_mut::<ThemeState>();
-    state.appearance = appearance.into();
-    let (active_theme_id, palette) =
-        resolve_palette_for_settings(&state.registry, state.appearance, &app_settings);
-    state.active_theme_id = active_theme_id;
-    state.palette = palette;
-    sync_component_theme(cx);
-    cx.refresh_windows();
+    let (active_theme_id, palette) = {
+        let state = cx.global_mut::<ThemeState>();
+        state.appearance = appearance.into();
+        resolve_palette_for_settings(&state.registry, state.appearance, &app_settings)
+    };
+    commit_palette_change(active_theme_id, palette, cx);
 }
 
 /// 把本仓中性色板映射进 gpui-component 全局主题,并同步动效降级偏好。
 pub fn sync_component_theme(cx: &mut App) {
     let appearance_settings = crate::settings::get(cx).appearance.clone();
-    match appearance_settings.theme_mode {
-        ThemeMode::System => gpui_kit::component::Theme::sync_system_appearance(None, cx),
-        ThemeMode::Light => gpui_kit::component::Theme::change(
-            gpui_kit::component::ThemeMode::Light,
-            None,
-            cx,
-        ),
-        ThemeMode::Dark => gpui_kit::component::Theme::change(
-            gpui_kit::component::ThemeMode::Dark,
-            None,
-            cx,
-        ),
+    let target_dark = cx.target_colors().bg.l <= 0.5;
+    let current_dark = gpui_kit::component::Theme::global(cx).mode.is_dark();
+    if current_dark != target_dark {
+        match appearance_settings.theme_mode {
+            ThemeMode::System => gpui_kit::component::Theme::sync_system_appearance(None, cx),
+            ThemeMode::Light => gpui_kit::component::Theme::change(
+                gpui_kit::component::ThemeMode::Light,
+                None,
+                cx,
+            ),
+            ThemeMode::Dark => gpui_kit::component::Theme::change(
+                gpui_kit::component::ThemeMode::Dark,
+                None,
+                cx,
+            ),
+        }
     }
+    let motion_level = appearance_settings.motion_level;
     gpui_kit::base::set_reduce_motion_preference(
-        match appearance_settings.motion_level {
+        match motion_level {
             crate::settings::MotionLevel::Off => gpui_kit::base::ReduceMotionPreference::Reduce,
             crate::settings::MotionLevel::Full | crate::settings::MotionLevel::Reduced => {
                 gpui_kit::base::ReduceMotionPreference::System
@@ -472,12 +554,7 @@ pub fn sync_component_theme(cx: &mut App) {
         cx,
     );
     let p = *cx.colors();
-    let shift = |c: Hsla, delta: f32| Hsla {
-        l: (c.l + delta).clamp(0., 1.),
-        ..c
-    };
-    let light_theme = p.bg.l > 0.5;
-    let danger_step = if light_theme { -0.06 } else { 0.06 };
+    let light_target = !target_dark;
     let typography = &crate::settings::get(cx).typography;
     let custom_ui_font = typography.ui_font_family.trim().to_owned();
     let ui_font_size = typography.ui_font_size;
@@ -493,52 +570,217 @@ pub fn sync_component_theme(cx: &mut App) {
         // gpui-component 的 Root 每帧用 cx.theme().font_size 重置 window rem_size
         theme.font_size = px_val(ui_font_size);
         theme.radius = px_val(crate::kit::RADIUS_CONTROL);
-        let c = &mut theme.colors;
-        c.background = p.stage;
-        c.foreground = p.text;
-        c.border = p.border;
-        c.input = p.border;
-        c.ring = p.accent;
-        c.popover = p.card;
-        c.popover_foreground = p.text;
-        c.muted = p.surface_subtle;
-        c.muted_foreground = p.dim;
-        c.accent = p.hover;
-        c.accent_foreground = p.text;
-        c.primary = p.accent;
-        c.primary_foreground = p.on_accent;
-        c.primary_hover = p.accent_hover;
-        c.secondary = p.btn;
-        c.secondary_foreground = p.text;
-        c.danger = p.bad;
-        c.danger_foreground = rgb(0xffffff).into();
-        c.success = p.ok;
-        c.warning = p.warn;
-        c.link = p.syn_function;
-        c.selection = p.selection_wash;
-        c.switch = if light_theme {
-            rgb(0xd4d4d8).into()
-        } else {
-            rgb(0x63636b).into()
-        };
-        c.switch_thumb = p.on_accent;
-        c.title_bar = gpui_kit::transparent_black();
-        c.title_bar_border = gpui_kit::transparent_black();
-        c.sidebar = p.chrome;
-        c.sidebar_border = p.border_subtle;
-        c.tab_active = p.card;
-        c.button_primary = p.accent;
-        c.button_primary_foreground = p.on_accent;
-        c.button_primary_hover = p.accent_hover;
-        c.button_primary_active = shift(p.accent_hover, -0.04);
-        c.button_secondary = p.btn;
-        c.button_secondary_hover = p.btn_hover;
-        c.button_secondary_foreground = p.text;
-        c.button_danger = p.bad;
-        c.button_danger_foreground = rgb(0xffffff).into();
-        c.button_danger_hover = shift(p.bad, danger_step);
-        c.button_danger_active = shift(p.bad, danger_step * 1.5);
+        theme.radius_lg = px_val(crate::kit::RADIUS_CARD);
+        theme.shadow = true;
+        theme.focus_ring = true;
+
+        // 对齐 gpui-component MotionTokens 与本仓三档动效策略
+        let m = &mut theme.motion;
+        match motion_level {
+            crate::settings::MotionLevel::Full => {
+                m.duration_fast = std::time::Duration::from_millis(120);
+                m.duration_normal = std::time::Duration::from_millis(180);
+                m.duration_slow = std::time::Duration::from_millis(260);
+                m.spring_control = gpui_kit::base::Spring::new(std::time::Duration::from_millis(180));
+                m.spring_move = gpui_kit::base::Spring::new(std::time::Duration::from_millis(260))
+                    .with_damping(0.88)
+                    .with_epsilon(0.1);
+            }
+            crate::settings::MotionLevel::Reduced => {
+                m.duration_fast = std::time::Duration::from_millis(70);
+                m.duration_normal = std::time::Duration::from_millis(100);
+                m.duration_slow = std::time::Duration::from_millis(140);
+                m.spring_control = gpui_kit::base::Spring::new(std::time::Duration::from_millis(110))
+                    .with_damping(1.0);
+                m.spring_move = gpui_kit::base::Spring::new(std::time::Duration::from_millis(140))
+                    .with_damping(1.0)
+                    .with_epsilon(0.2);
+            }
+            crate::settings::MotionLevel::Off => {
+                m.duration_fast = std::time::Duration::ZERO;
+                m.duration_normal = std::time::Duration::ZERO;
+                m.duration_slow = std::time::Duration::ZERO;
+                m.spring_control =
+                    gpui_kit::base::Spring::new(std::time::Duration::ZERO).with_travel(false);
+                m.spring_move =
+                    gpui_kit::base::Spring::new(std::time::Duration::ZERO).with_travel(false);
+            }
+        }
+
+        apply_component_colors(&mut theme.colors, p, light_target);
     });
+}
+
+fn apply_component_colors(
+    c: &mut gpui_kit::component::ThemeColor,
+    p: Palette,
+    light_theme: bool,
+) {
+    let shift = |color: Hsla, delta: f32| Hsla {
+        l: (color.l + delta).clamp(0., 1.),
+        ..color
+    };
+    let alpha = |color: Hsla, a: f32| Hsla { a, ..color };
+    let bg_l = p.bg.l.clamp(0.0, 1.0);
+    let danger_step = if light_theme { -0.06 } else { 0.06 };
+    let info_color = p.syn_function;
+
+    // 基础表面与文本
+    c.background = p.stage;
+    c.foreground = p.text;
+    c.border = p.border;
+    c.input = p.border;
+    c.ring = alpha(p.accent, 0.45);
+    c.caret = p.accent;
+    c.overlay = p.scrim;
+    c.popover = p.card;
+    c.popover_foreground = p.text;
+    c.muted = p.surface_subtle;
+    c.muted_foreground = p.dim;
+    c.skeleton = alpha(p.text, 0.11 - 0.03 * bg_l);
+    c.accordion = p.surface_subtle;
+    c.group_box = p.card;
+    c.group_box_foreground = p.text;
+    c.description_list_label = p.surface_subtle;
+    c.description_list_label_foreground = p.dim;
+    c.drag_border = p.accent;
+    c.drop_target = p.accent_soft;
+
+    // 交互强调色
+    c.accent = p.hover;
+    c.accent_foreground = p.text;
+    c.primary = p.accent;
+    c.primary_foreground = p.on_accent;
+    c.primary_hover = p.accent_hover;
+    c.primary_active = shift(p.accent_hover, -0.04);
+    c.secondary = p.btn;
+    c.secondary_foreground = p.text;
+    c.secondary_hover = p.btn_hover;
+    c.secondary_active = shift(p.btn_hover, if light_theme { -0.03 } else { 0.03 });
+
+    // 语义状态色
+    c.danger = p.bad;
+    c.danger_foreground = rgb(0xffffff).into();
+    c.danger_hover = shift(p.bad, danger_step);
+    c.danger_active = shift(p.bad, danger_step * 1.5);
+    c.success = p.ok;
+    c.success_foreground = rgb(0xffffff).into();
+    c.success_hover = shift(p.ok, danger_step);
+    c.success_active = shift(p.ok, danger_step * 1.5);
+    c.warning = p.warn;
+    c.warning_foreground = rgb(0x18181b).into();
+    c.warning_hover = shift(p.warn, danger_step);
+    c.warning_active = shift(p.warn, danger_step * 1.5);
+    c.info = info_color;
+    c.info_foreground = rgb(0xffffff).into();
+    c.info_hover = shift(info_color, danger_step);
+    c.info_active = shift(info_color, danger_step * 1.5);
+    c.link = info_color;
+    c.link_hover = shift(info_color, danger_step);
+    c.link_active = shift(info_color, danger_step * 1.5);
+    c.selection = p.selection_wash;
+
+    // 列表、命令面板与表格
+    c.list = p.card;
+    c.list_hover = p.hover;
+    c.list_active = p.selected;
+    c.list_active_border = alpha(p.accent, 0.28);
+    c.list_even = p.surface_subtle;
+    c.list_head = p.surface_subtle;
+    c.list_highlight_foreground = p.accent;
+    c.table = p.card;
+    c.table_head = p.surface_subtle;
+    c.table_head_foreground = p.dim;
+    c.table_foot = p.surface_subtle;
+    c.table_foot_foreground = p.dim;
+    c.table_hover = p.hover;
+    c.table_active = p.selected;
+    c.table_active_border = alpha(p.accent, 0.28);
+    c.table_even = alpha(p.surface_subtle, 0.55);
+    c.table_row_border = p.border_subtle;
+
+    // 控件（Switch / Slider / Progress / Scrollbar）
+    c.switch = crate::theme_transition::mix_color(
+        rgb(0x63636b).into(),
+        rgb(0xd4d4d8).into(),
+        bg_l,
+    );
+    c.switch_thumb = p.on_accent;
+    c.progress_bar = p.accent;
+    c.slider_bar = p.accent;
+    c.slider_thumb = p.card;
+    c.scrollbar = gpui_kit::transparent_black();
+    c.scrollbar_thumb = alpha(p.text, 0.24 - 0.02 * bg_l);
+    c.scrollbar_thumb_hover = alpha(p.text, 0.40 - 0.02 * bg_l);
+
+    // 外壳（TitleBar / Sidebar / TabBar / StatusBar）
+    c.title_bar = gpui_kit::transparent_black();
+    c.title_bar_border = gpui_kit::transparent_black();
+    c.status_bar = p.surface_subtle;
+    c.status_bar_border = p.border_subtle;
+    c.sidebar = p.chrome;
+    c.sidebar_foreground = p.text;
+    c.sidebar_border = p.border_subtle;
+    c.sidebar_accent = p.selected;
+    c.sidebar_accent_foreground = p.text;
+    c.sidebar_primary = p.accent;
+    c.sidebar_primary_foreground = p.on_accent;
+    c.tab = gpui_kit::transparent_black();
+    c.tab_foreground = p.dim;
+    c.tab_active = p.card;
+    c.tab_active_foreground = p.text;
+    c.tab_bar = p.surface_subtle;
+    c.tab_bar_segmented = p.surface_subtle;
+
+    // 按钮族
+    c.button = p.btn;
+    c.button_foreground = p.text;
+    c.button_hover = p.btn_hover;
+    c.button_active = shift(p.btn_hover, if light_theme { -0.03 } else { 0.03 });
+    c.button_primary = p.accent;
+    c.button_primary_foreground = p.on_accent;
+    c.button_primary_hover = p.accent_hover;
+    c.button_primary_active = shift(p.accent_hover, -0.04);
+    c.button_secondary = p.btn;
+    c.button_secondary_hover = p.btn_hover;
+    c.button_secondary_active = shift(p.btn_hover, if light_theme { -0.03 } else { 0.03 });
+    c.button_secondary_foreground = p.text;
+    c.button_danger = p.bad;
+    c.button_danger_foreground = rgb(0xffffff).into();
+    c.button_danger_hover = shift(p.bad, danger_step);
+    c.button_danger_active = shift(p.bad, danger_step * 1.5);
+    c.button_info = info_color;
+    c.button_info_foreground = rgb(0xffffff).into();
+    c.button_info_hover = shift(info_color, danger_step);
+    c.button_info_active = shift(info_color, danger_step * 1.5);
+    c.button_success = p.ok;
+    c.button_success_foreground = rgb(0xffffff).into();
+    c.button_success_hover = shift(p.ok, danger_step);
+    c.button_success_active = shift(p.ok, danger_step * 1.5);
+    c.button_warning = p.warn;
+    c.button_warning_foreground = rgb(0x18181b).into();
+    c.button_warning_hover = shift(p.warn, danger_step);
+    c.button_warning_active = shift(p.warn, danger_step * 1.5);
+
+    // 图表与基础色相（供 Chart / Badge / Diff / Tag 使用）
+    c.chart_1 = info_color;
+    c.chart_2 = p.ok;
+    c.chart_3 = p.warn;
+    c.chart_4 = p.syn_keyword;
+    c.chart_5 = p.syn_number;
+    c.chart_grid = p.border_subtle;
+    c.red = p.bad;
+    c.red_light = alpha(p.bad, 0.16);
+    c.green = p.ok;
+    c.green_light = alpha(p.ok, 0.16);
+    c.blue = info_color;
+    c.blue_light = alpha(info_color, 0.16);
+    c.yellow = p.warn;
+    c.yellow_light = alpha(p.warn, 0.16);
+    c.magenta = p.syn_keyword;
+    c.magenta_light = alpha(p.syn_keyword, 0.16);
+    c.cyan = p.syn_type;
+    c.cyan_light = alpha(p.syn_type, 0.16);
 }
 
 fn px_val(v: f32) -> gpui_kit::Pixels {
@@ -547,6 +789,10 @@ fn px_val(v: f32) -> gpui_kit::Pixels {
 
 pub trait ActiveTheme {
     fn colors(&self) -> &Palette;
+    /// 目标色板:过渡动画期间指向终点色板,供 Diff/高亮缓存避免每帧重建。
+    fn target_colors(&self) -> &Palette;
+    /// 当前是否正处于暗/亮或主题配色平滑过渡窗口内。
+    fn is_theme_transitioning(&self) -> bool;
     fn theme_mode(&self) -> ThemeMode;
     fn theme_preset(&self) -> ThemePreset;
     fn active_theme(&self) -> &crate::theme_pack::ThemeDefinition;
@@ -557,6 +803,14 @@ pub trait ActiveTheme {
 impl ActiveTheme for App {
     fn colors(&self) -> &Palette {
         &self.global::<ThemeState>().palette
+    }
+
+    fn target_colors(&self) -> &Palette {
+        &self.global::<ThemeState>().target_palette
+    }
+
+    fn is_theme_transitioning(&self) -> bool {
+        self.global::<ThemeState>().transition.is_some()
     }
 
     fn theme_mode(&self) -> ThemeMode {
@@ -747,5 +1001,125 @@ mod tests {
         assert_eq!(initial, px_val(18.0));
         assert_eq!(after_update, px_val(19.0));
         assert_eq!(after_mode, px_val(19.0));
+    }
+
+    #[test]
+    fn sync_component_theme_maps_extended_tokens_and_motion_levels() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "qaqh-theme-extended-sync-test-{}",
+            std::process::id()
+        ));
+        let tmp_path = tmp_dir.join("settings.json");
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured_out = captured.clone();
+
+        gpui_kit::platform::headless().run(move |cx| {
+            let mut content = crate::settings::SettingsContent::default();
+            content.appearance.theme_id = crate::theme_pack::BUILTIN_SLATE_COBALT.to_owned();
+            content.appearance.motion_level = crate::settings::MotionLevel::Full;
+            crate::settings::init_for_test(cx, content, tmp_path);
+            gpui_kit::init(cx);
+            super::init(cx);
+
+            let full_fast = gpui_kit::component::Theme::global(cx).motion.duration_fast;
+            let skeleton_a = gpui_kit::component::Theme::global(cx).colors.skeleton.a;
+            let chart_1 = gpui_kit::component::Theme::global(cx).colors.chart_1;
+            let primary = gpui_kit::component::Theme::global(cx).colors.primary;
+
+            crate::settings::update(cx, |s| {
+                s.appearance.motion_level = crate::settings::MotionLevel::Off;
+            });
+            let off_fast = gpui_kit::component::Theme::global(cx).motion.duration_fast;
+
+            *captured_out.lock().expect("lock") =
+                Some((full_fast, off_fast, skeleton_a, chart_1, primary));
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let (full_fast, off_fast, skeleton_a, chart_1, primary) =
+            captured.lock().expect("lock").expect("ran");
+        assert_eq!(full_fast, std::time::Duration::from_millis(120));
+        assert_eq!(off_fast, std::time::Duration::ZERO);
+        assert!(skeleton_a > 0.05 && skeleton_a < 0.25);
+        assert!(chart_1.a > 0.9);
+        assert!(primary.s > 0.3, "slate-cobalt primary accent should carry saturation");
+    }
+
+    #[test]
+    fn theme_mode_switch_starts_oklab_transition_and_respects_motion_off() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "qaqh-theme-transition-test-{}",
+            std::process::id()
+        ));
+        let tmp_path = tmp_dir.join("settings.json");
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured_out = captured.clone();
+
+        gpui_kit::platform::headless().run(move |cx| {
+            let mut content = crate::settings::SettingsContent::default();
+            content.appearance.theme_mode = ThemeMode::Light;
+            content.appearance.motion_level = crate::settings::MotionLevel::Full;
+            crate::settings::init_for_test(cx, content, tmp_path);
+            gpui_kit::init(cx);
+            super::init(cx);
+
+            // 非色彩设置变更不应触发过渡动画
+            crate::settings::update(cx, |s| s.typography.ui_font_size = 16.0);
+            let after_font_transitioning = cx.is_theme_transitioning();
+
+            // Light -> Dark (Full): 立即切目标色板,当前渲染色板仍停在亮色等待平滑插值
+            super::apply_mode(ThemeMode::Dark, cx);
+            let l2d_transitioning = cx.is_theme_transitioning();
+            let l2d_current_bg_l = cx.colors().bg.l;
+            let l2d_target_bg_l = cx.target_colors().bg.l;
+            let l2d_comp_stage_l = gpui_kit::component::Theme::global(cx).colors.background.l;
+
+            // MotionLevel::Off 必须立即落位并取消在途动画
+            crate::settings::update(cx, |s| {
+                s.appearance.motion_level = crate::settings::MotionLevel::Off;
+                s.appearance.theme_mode = ThemeMode::Light;
+            });
+            let off_transitioning = cx.is_theme_transitioning();
+            let off_current_bg_l = cx.colors().bg.l;
+            let off_target_bg_l = cx.target_colors().bg.l;
+
+            *captured_out.lock().expect("lock") = Some((
+                after_font_transitioning,
+                l2d_transitioning,
+                l2d_current_bg_l,
+                l2d_target_bg_l,
+                l2d_comp_stage_l,
+                off_transitioning,
+                off_current_bg_l,
+                off_target_bg_l,
+            ));
+            cx.spawn(async move |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let (
+            after_font_transitioning,
+            l2d_transitioning,
+            l2d_current_bg_l,
+            l2d_target_bg_l,
+            l2d_comp_stage_l,
+            off_transitioning,
+            off_current_bg_l,
+            off_target_bg_l,
+        ) = captured.lock().expect("lock").expect("ran");
+        assert!(!after_font_transitioning, "font change must not start palette transition");
+        assert!(l2d_transitioning, "Light->Dark under Full must start transition");
+        assert!(l2d_current_bg_l > 0.8, "initial frame must start from Light bg, got {l2d_current_bg_l}");
+        assert!(l2d_target_bg_l < 0.2, "target_colors must already point to Dark bg, got {l2d_target_bg_l}");
+        assert!(l2d_comp_stage_l > 0.8, "component Theme background must not snap-flash to Dark, got {l2d_comp_stage_l}");
+        assert!(!off_transitioning, "MotionLevel::Off must cancel transition");
+        assert!((off_current_bg_l - off_target_bg_l).abs() < 1e-4, "MotionLevel::Off must snap immediately");
     }
 }

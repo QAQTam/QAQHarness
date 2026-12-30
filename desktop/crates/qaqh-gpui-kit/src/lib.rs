@@ -12,3 +12,4 @@ pub mod primitives;
 pub mod settings;
 pub mod theme;
 pub mod theme_pack;
+pub mod theme_transition;

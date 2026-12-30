@@ -197,6 +197,7 @@ fn render_tree_pane(
                 .flex_col()
                 .gap_0p5()
                 .overflow_y_scrollbar()
+                .scroll_bounce(qaqh_gpui_kit::motion::scroll_bounce_enabled(cx))
                 .children(rows),
         )
 }
@@ -744,10 +745,11 @@ fn render_file_viewer(
                 .font_family(qaqh_gpui_kit::fonts::mono_font_family())
                 .text_xs()
                 .child(body);
+            let bounce = qaqh_gpui_kit::motion::scroll_bounce_enabled(cx);
             if wrap {
-                scroll.overflow_y_scrollbar().into_any_element()
+                scroll.overflow_y_scrollbar().scroll_bounce(bounce).into_any_element()
             } else {
-                scroll.overflow_scrollbar().into_any_element()
+                scroll.overflow_scrollbar().scroll_bounce(bounce).into_any_element()
             }
         })
         .children(

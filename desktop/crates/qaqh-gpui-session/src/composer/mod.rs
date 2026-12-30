@@ -32,7 +32,7 @@ use qaqh_protocol::{
 use crate::blob_cache::SharedBlobCache;
 use crate::store::{HandoffSeal, SessionTelemetry};
 
-pub use model_params::model_params_modal;
+pub use model_params::{ModelParamsState, model_params_modal, open_model_params};
 
 /// 主页草稿态已通过本地 4 MiB / MIME 校验、待建会话后上传的附件载荷。
 #[derive(Clone, Debug)]

@@ -730,6 +730,11 @@ impl Render for DaemonStore {
             .children(backdrop_layer)
             .on_key_down(cx.listener(|daemon, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
+                    if daemon.palette.open {
+                        daemon.palette.close(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if daemon.ctx_menu.is_some() {
                         daemon.ctx_menu = None;
                         cx.stop_propagation();
@@ -789,10 +794,7 @@ impl Render for DaemonStore {
                         daemon.open_startup(None, window, cx);
                     }
                     "k" => {
-                        daemon.toggle_sidebar_manual(Some(true), cx);
-                        daemon
-                            .session_search
-                            .update(cx, |field, cx| field.focus(window, cx));
+                        daemon.palette.toggle(window, cx);
                     }
                     "," => {
                         daemon.open_settings(SettingsEditor::Local, window, cx);
@@ -823,6 +825,7 @@ impl Render for DaemonStore {
                     .child(main_area),
             )
             .children(settings_modal)
+            .children(crate::command_palette::render(self, window, cx, &t))
             .children(exec_modal)
             .children(
                 self.ctx_menu

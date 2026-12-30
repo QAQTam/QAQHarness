@@ -17,6 +17,7 @@ pub mod code_panel;
 pub mod composer;
 pub mod composer_git;
 pub mod controls;
+pub mod diff_view;
 mod drawer_frame;
 pub mod git_consent;
 pub mod git_state;

@@ -51,6 +51,11 @@ fn cached_image(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> Result<Ar
     })
 }
 
+/// 解析并命中 S3-FIFO 解码缓存的图片句柄（供 `AttachmentMedia::src` 等原生组件复用）。
+pub fn image_arc(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> Result<Arc<Image>, String> {
+    cached_image(reference, bytes)
+}
+
 /// 时间线消息内联预览：保持原始宽高比，点击灯箱放大交互由调用方包层挂 `on_click`。
 pub fn preview(reference: &ImageRefView, bytes: Option<Arc<[u8]>>) -> AnyElement {
     match cached_image(reference, bytes) {

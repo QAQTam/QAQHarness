@@ -363,11 +363,8 @@ pub struct SessionStore {
     pub github: crate::github::GitHubSessionState,
     /// Overview 抽屉惰性控件状态。
     pub overview: crate::overview_panel::OverviewState,
-    /// Composer 模型选择器「管理」弹出卡片开关与行内输入框。
-    pub model_params_open: bool,
-    pub model_params_max_output: Option<Entity<InputState>>,
-    pub model_params_routing_only: Option<Entity<InputState>>,
-    pub model_params_custom_tools: Option<Entity<InputState>>,
+    /// Composer 模型选择器「管理」弹出卡片状态（收拢于 `composer::model_params`）。
+    pub model_params: crate::composer::ModelParamsState,
     pub requests: UnboundedSender<BridgeRequest>,
 }
 
@@ -510,10 +507,7 @@ impl SessionStore {
             git_state: crate::git_state::GitState::default(),
             github: crate::github::GitHubSessionState::default(),
             overview: crate::overview_panel::OverviewState::default(),
-            model_params_open: false,
-            model_params_max_output: None,
-            model_params_routing_only: None,
-            model_params_custom_tools: None,
+            model_params: crate::composer::ModelParamsState::default(),
             requests,
         }
     }
@@ -1440,61 +1434,7 @@ impl SessionStore {
     }
 
     pub fn open_model_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let effective = self.effective_model_selection();
-        let max_out_val = effective
-            .as_ref()
-            .and_then(|m| m.options.max_output_tokens)
-            .map(|n| n.to_string())
-            .unwrap_or_default();
-        let routing_only_val = effective
-            .as_ref()
-            .and_then(|m| m.options.provider_routing.as_ref())
-            .map(|r| r.only.join(", "))
-            .unwrap_or_default();
-        let custom_tools_val = self
-            .settings
-            .as_ref()
-            .map(|s| s.custom_tools.join(", "))
-            .unwrap_or_default();
-
-        let max_out_input = match &self.model_params_max_output {
-            Some(input) => input.clone(),
-            None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("模型默认"));
-                self.model_params_max_output = Some(input.clone());
-                input
-            }
-        };
-        max_out_input.update(cx, |state, cx| state.set_value(&max_out_val, window, cx));
-
-        let routing_only_input = match &self.model_params_routing_only {
-            Some(input) => input.clone(),
-            None => {
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("如 tencent/fp8；留空继承默认")
-                });
-                self.model_params_routing_only = Some(input.clone());
-                input
-            }
-        };
-        routing_only_input.update(cx, |state, cx| {
-            state.set_value(&routing_only_val, window, cx)
-        });
-
-        let custom_tools_input = match &self.model_params_custom_tools {
-            Some(input) => input.clone(),
-            None => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder("英文逗号分隔"));
-                self.model_params_custom_tools = Some(input.clone());
-                input
-            }
-        };
-        custom_tools_input.update(cx, |state, cx| {
-            state.set_value(&custom_tools_val, window, cx)
-        });
-
-        self.model_params_open = true;
-        cx.notify();
+        crate::composer::open_model_params(self, window, cx);
     }
 
     pub fn patch_max_output_tokens(&mut self, max_output_tokens: Option<u32>) {
