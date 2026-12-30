@@ -302,29 +302,18 @@ pub(crate) fn render(
         }),
     );
 
-    let mut right = div()
+    let right = div()
         .flex()
         .items_center()
         .gap_1p5()
         .flex_shrink_0()
+        .when(cfg!(target_os = "windows"), |el| el.pr_1p5())
+        .when(!cfg!(target_os = "windows"), |el| el.pr_2())
         .children(overview_btn)
         .children(github_btn)
         .children(team_btn)
         .child(terminal_btn)
         .child(theme_btn);
-    // Windows 自绘标题栏与系统非客户区按钮会在 UIA 里叠出两组
-    // 「最小化/还原/关闭」，系统那组边界停在 (0, 0) 且 Invoke 报
-    // element_not_visible。关掉 gpui-component 那组不可 Invoke 的按钮，
-    // 改画带 Click 动作、非零边界的标题栏按钮；物理点击仍走 caption hit-test。
-    #[cfg(target_os = "windows")]
-    {
-        right = right.child(caption_buttons(window.is_maximized(), t));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = window;
-        right = right.pr_2();
-    }
 
     let bar = TitleBar::new()
         .h(px(42.))
@@ -333,13 +322,61 @@ pub(crate) fn render(
         .border_b_0()
         .child(left)
         .child(right);
+    // Keep custom caption buttons as a sibling outside TitleBar's Drag hitbox:
+    // gpui iterates window_control_hitboxes forward (parent first), so nesting
+    // Min/Max/Close inside `bar` makes WM_NCHITTEST always return HTCAPTION.
     #[cfg(target_os = "windows")]
-    let bar = bar.window_controls(false);
-    bar
+    {
+        compose_windows_bar(bar, window.is_maximized(), t).into_any_element()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        bar.into_any_element()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn compose_windows_bar(
+    bar: TitleBar,
+    maximized: bool,
+    t: &Palette,
+) -> impl gpui_kit::IntoElement {
+    div()
+        .w_full()
+        .h(px(42.))
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .flex_shrink_0()
+        .child(div().flex_1().min_w_0().child(bar.window_controls(false)))
+        .child(caption_buttons(maximized, t))
+}
+
+#[cfg(target_os = "windows")]
+fn win32_hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(windows::Win32::Foundation::HWND(
+            handle.hwnd.get() as *mut core::ffi::c_void,
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn restore_or_maximize_cmd(
+    maximized: bool,
+) -> windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_NORMAL};
+    if maximized { SW_NORMAL } else { SW_MAXIMIZE }
 }
 
 #[cfg(target_os = "windows")]
 fn caption_buttons(maximized: bool, t: &Palette) -> impl gpui_kit::IntoElement {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_MINIMIZE, ShowWindowAsync, WM_CLOSE};
+
     let (max_id, max_label, max_icon) = if maximized {
         ("win-restore", "还原", IconName::WindowRestore)
     } else {
@@ -358,7 +395,14 @@ fn caption_buttons(maximized: bool, t: &Palette) -> impl gpui_kit::IntoElement {
             gpui_kit::WindowControlArea::Min,
             false,
             t,
-            |_, window, _| window.minimize_window(),
+            |_, window, _| {
+                if let Some(hwnd) = win32_hwnd(window) {
+                    // Return value indicates previous visibility, not failure.
+                    let _ = unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) };
+                } else {
+                    window.minimize_window();
+                }
+            },
         ))
         .child(caption_button(
             max_id,
@@ -367,7 +411,15 @@ fn caption_buttons(maximized: bool, t: &Palette) -> impl gpui_kit::IntoElement {
             gpui_kit::WindowControlArea::Max,
             false,
             t,
-            |_, window, _| window.zoom_window(),
+            |_, window, _| {
+                // gpui_platform_windows::zoom() only sends SW_MAXIMIZE and never restores.
+                if let Some(hwnd) = win32_hwnd(window) {
+                    let cmd = restore_or_maximize_cmd(window.is_maximized());
+                    let _ = unsafe { ShowWindowAsync(hwnd, cmd) };
+                } else {
+                    window.zoom_window();
+                }
+            },
         ))
         .child(caption_button(
             "win-close",
@@ -376,7 +428,18 @@ fn caption_buttons(maximized: bool, t: &Palette) -> impl gpui_kit::IntoElement {
             gpui_kit::WindowControlArea::Close,
             true,
             t,
-            |_, window, _| window.remove_window(),
+            |_, window, _| {
+                // Post WM_CLOSE so on_window_should_close runs and persists window state.
+                if let Some(hwnd) = win32_hwnd(window) {
+                    if let Err(err) = unsafe {
+                        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM::default(), LPARAM::default())
+                    } {
+                        eprintln!("caption close failed: {err}");
+                    }
+                } else {
+                    window.remove_window();
+                }
+            },
         ))
 }
 
@@ -410,7 +473,11 @@ fn caption_button(
             window.prevent_default();
         })
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-        .on_click(listener)
+        .on_click(move |event, window, cx| {
+            // Prevent handle_nc_mouse_up_msg from running the native action a second time.
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
         .child(Icon::new(icon).with_size(Size::XSmall))
 }
 
@@ -574,13 +641,27 @@ mod tests {
         #[cfg(target_os = "windows")]
         {
             let _ = window;
-            caption_buttons(false, t).into_any_element()
+            let bar = TitleBar::new()
+                .h(px(42.))
+                .overflow_hidden()
+                .bg(gpui_kit::transparent_black())
+                .border_b_0()
+                .child(div().flex_1().min_w_0());
+            compose_windows_bar(bar, false, t).into_any_element()
         }
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (window, t);
             div().into_any_element()
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn restore_or_maximize_cmd_toggles_state() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, SW_NORMAL};
+        assert_eq!(restore_or_maximize_cmd(false), SW_MAXIMIZE);
+        assert_eq!(restore_or_maximize_cmd(true), SW_NORMAL);
     }
 
     #[gpui_kit::test]
@@ -609,6 +690,8 @@ mod tests {
 
             #[cfg(target_os = "windows")]
             {
+                let bar_bounds = window.find("title-bar").bounds();
+                assert!(bar_bounds.size.width > px(0.), "title-bar zero width");
                 for label in ["最小化", "最大化", "关闭"] {
                     let node = nodes.values().find(|node| {
                         node["aria"]["role"] == "Button" && node["aria"]["label"] == label
@@ -626,7 +709,9 @@ mod tests {
                     assert!(button.bounds().size.width > px(0.), "{label} zero width");
                     assert!(button.bounds().size.height > px(0.), "{label} zero height");
                     assert!(
-                        button.bounds().origin.x > px(0.) || button.bounds().size.width > px(0.)
+                        bar_bounds.right() <= button.bounds().left(),
+                        "{label} overlaps TitleBar drag region: bar={bar_bounds:?} btn={:?}",
+                        button.bounds()
                     );
                 }
             }

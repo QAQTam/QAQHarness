@@ -6101,8 +6101,10 @@ dependencies = [
  "qaqh-gpui-session",
  "qaqh-gpui-wire",
  "qaqh-protocol",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "windows 0.62.2",
 ]
 
 [[package]]
