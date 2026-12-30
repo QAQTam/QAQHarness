@@ -271,7 +271,7 @@ pub(crate) fn run_git_network_cancellable(
                 let _ = child.wait();
                 let _ = stdout_thread.join();
                 let _ = stderr_thread.join();
-                return Err(GitxError::Cancelled(command_label));
+                return Err(GitxError::Cancelled(command_label.clone()));
             }
             match child.try_wait()? {
                 Some(s) => break s,
@@ -285,7 +285,7 @@ pub(crate) fn run_git_network_cancellable(
                         let _ = stdout_thread.join();
                         let _ = stderr_thread.join();
                         return Err(GitxError::Timeout {
-                            command: command_label,
+                            command: command_label.clone(),
                             timeout_secs: total_timeout.as_secs(),
                         });
                     }
@@ -295,7 +295,7 @@ pub(crate) fn run_git_network_cancellable(
                         let _ = stdout_thread.join();
                         let _ = stderr_thread.join();
                         return Err(GitxError::Timeout {
-                            command: command_label,
+                            command: command_label.clone(),
                             timeout_secs: idle_timeout.as_secs(),
                         });
                     }
