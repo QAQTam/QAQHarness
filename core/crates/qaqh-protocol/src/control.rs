@@ -275,11 +275,13 @@ impl WorkspaceRequest {
     /// 是否携带副作用。
     pub fn is_mutating(&self) -> bool {
         match self {
-            Self::List => false,
+            Self::List | Self::ListClones => false,
             Self::Create { .. }
             | Self::Rename { .. }
             | Self::Delete { .. }
-            | Self::MoveSession { .. } => true,
+            | Self::MoveSession { .. }
+            | Self::Clone { .. }
+            | Self::CancelClone { .. } => true,
         }
     }
 }

@@ -40,6 +40,7 @@ fn daemon_event_visible(
                 .session(session_id)
                 .is_some_and(|runtime| runtime.can_access(&identity.device)),
             DaemonEvent::WorkspacesChanged
+            | DaemonEvent::WorkspaceCloneUpdated(_)
             | DaemonEvent::ConfigChanged
             | DaemonEvent::ProvidersChanged
             | DaemonEvent::McpStatusChanged => false,

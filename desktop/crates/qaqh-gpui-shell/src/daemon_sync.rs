@@ -112,6 +112,9 @@ impl DaemonStore {
                     .requests
                     .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::List));
             }
+            DaemonEvent::WorkspaceCloneUpdated(_) => {
+                cx.notify();
+            }
             DaemonEvent::ConfigChanged => self.refresh_config(),
             DaemonEvent::ProvidersChanged => self.refresh_providers(),
             DaemonEvent::McpStatusChanged => {

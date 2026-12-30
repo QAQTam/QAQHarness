@@ -120,6 +120,26 @@ pub(super) async fn handle(
             .map_err(|error| internal(format!("workspace move-session task: {error}")))??;
             Ok(WorkspaceResponse::Ack)
         }
+        WorkspaceRequest::Clone { .. } => {
+            context.identity.require_owner("Workspace::Clone")?;
+            Err(RpcError {
+                code: qaqh_protocol::ErrorCode::Unavailable,
+                message: "workspace clone backend not wired yet (ADR-0104 Stage 3)".into(),
+                retryable: false,
+            })
+        }
+        WorkspaceRequest::CancelClone { .. } => {
+            context.identity.require_owner("Workspace::CancelClone")?;
+            Err(RpcError {
+                code: qaqh_protocol::ErrorCode::Unavailable,
+                message: "workspace clone backend not wired yet (ADR-0104 Stage 3)".into(),
+                retryable: false,
+            })
+        }
+        WorkspaceRequest::ListClones => {
+            context.identity.require_owner("Workspace::ListClones")?;
+            Ok(WorkspaceResponse::Clones(Vec::new()))
+        }
     }?;
     if mutating {
         backend.publish_daemon_event(DaemonEvent::WorkspacesChanged);

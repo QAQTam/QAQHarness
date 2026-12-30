@@ -768,6 +768,14 @@ impl DaemonStore {
                 Ok(qaqh_protocol::WorkspaceResponse::Ack) => {
                     cx.notify();
                 }
+                Ok(
+                    qaqh_protocol::WorkspaceResponse::AuthGrantRequired(_)
+                    | qaqh_protocol::WorkspaceResponse::CloneStarted { .. }
+                    | qaqh_protocol::WorkspaceResponse::Clones(_)
+                    | qaqh_protocol::WorkspaceResponse::CloneCancelAck { .. },
+                ) => {
+                    cx.notify();
+                }
                 Err(error) => {
                     self.last_operation = Some(format!("工作区操作失败：{error}"));
                     cx.notify();
