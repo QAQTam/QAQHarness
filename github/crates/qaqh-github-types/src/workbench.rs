@@ -1,6 +1,69 @@
 use serde::{Deserialize, Serialize};
 
-use crate::PullState;
+use crate::{PullState, RepoSlug};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RepoListAffiliation {
+    #[default]
+    All,
+    Owner,
+    Collaborator,
+    OrganizationMember,
+}
+
+impl RepoListAffiliation {
+    pub fn as_query_str(self) -> &'static str {
+        match self {
+            Self::All => "owner,collaborator,organization_member",
+            Self::Owner => "owner",
+            Self::Collaborator => "collaborator",
+            Self::OrganizationMember => "organization_member",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Owner => "我的",
+            Self::Collaborator => "协作",
+            Self::OrganizationMember => "组织",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoListFilter {
+    pub affiliation: RepoListAffiliation,
+    pub page: u32,
+    pub per_page: u8,
+}
+
+impl Default for RepoListFilter {
+    fn default() -> Self {
+        Self {
+            affiliation: RepoListAffiliation::All,
+            page: 1,
+            per_page: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoListItem {
+    pub slug: RepoSlug,
+    pub description: String,
+    pub private: bool,
+    pub fork: bool,
+    pub archived: bool,
+    pub default_branch: Option<String>,
+    pub html_url: String,
+    pub clone_url: String,
+    pub ssh_url: String,
+    pub language: Option<String>,
+    pub stargazers_count: u64,
+    pub pushed_at: Option<String>,
+    pub updated_at: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IssueState {

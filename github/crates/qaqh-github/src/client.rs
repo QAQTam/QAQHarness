@@ -189,6 +189,20 @@ impl GitHubClient {
         Ok(fresh)
     }
 
+    /// Returns a REST API client backed by a refreshed OAuth token when expiring/expired.
+    pub async fn api_client_refreshed(&self) -> Result<GitHubApiClient, GitHubError> {
+        let token = self.oauth_token_refreshed().await?;
+        let mut guard = self.pools.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = &guard.api
+            && cached.token() == &token
+        {
+            return Ok(cached.clone());
+        }
+        let fresh = GitHubApiClient::with_base_url(token, self.config.api_base_url.clone())?;
+        guard.api = Some(fresh.clone());
+        Ok(fresh)
+    }
+
     pub fn live_client(&self) -> Result<WebHttpClient, GitHubError> {
         let session = self
             .store

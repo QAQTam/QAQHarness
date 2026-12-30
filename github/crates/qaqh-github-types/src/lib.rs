@@ -15,6 +15,6 @@ pub use slug::{RepoSlug, SlugError, validate_full_commit_sha, validate_git_branc
 pub use url_ref::{GitHubKind, GitHubRef, GitHubTarget, parse_github_url};
 pub use workbench::{
     IssueComment, IssueDetail, IssueFilter, IssueLabel, IssueState, IssueSummary, PullDetail,
-    PullFile, PullFilter, PullListItem, PullReview, ReleaseAsset, ReleaseDetail, ReviewState,
-    parse_review_state,
+    PullFile, PullFilter, PullListItem, PullReview, ReleaseAsset, ReleaseDetail,
+    RepoListAffiliation, RepoListFilter, RepoListItem, ReviewState, parse_review_state,
 };
