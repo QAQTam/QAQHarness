@@ -66,6 +66,12 @@ pub fn validate_clone_url(raw: &str) -> Result<GitRemoteView> {
 /// 解析 `git clone --progress` 的单行 stderr 进度（如 `Receiving objects:  42% (420/1000)`）。
 pub fn parse_git_progress_line(raw: &str) -> Option<CloneProgress> {
     let trimmed = raw.trim();
+    if trimmed.starts_with("Cloning into ") {
+        return Some(CloneProgress {
+            percent: None,
+            stage: "Cloning into".to_owned(),
+        });
+    }
     let (stage_raw, rest) = trimmed.split_once(':')?;
     let stage = stage_raw.trim();
     if stage.is_empty() || stage.len() > 48 {
@@ -73,8 +79,7 @@ pub fn parse_git_progress_line(raw: &str) -> Option<CloneProgress> {
     }
     let known = matches!(
         stage,
-        "Cloning into"
-            | "Enumerating objects"
+        "Enumerating objects"
             | "Counting objects"
             | "Compressing objects"
             | "Receiving objects"
