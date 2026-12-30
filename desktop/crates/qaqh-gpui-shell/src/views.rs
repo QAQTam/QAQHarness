@@ -434,6 +434,7 @@ pub(crate) fn settings_page(
             "已归档会话",
             (archived_count > 0).then(|| SharedString::from(archived_count.to_string())),
         ),
+        (SettingsEditor::Monitor, IconName::Gauge, "运行监控", None),
         (SettingsEditor::About, IconName::Info, "关于", None),
     ]
     .into_iter()
@@ -494,6 +495,7 @@ pub(crate) fn settings_page(
         SettingsEditor::Session => "当前会话",
         SettingsEditor::Workspaces => "工作区",
         SettingsEditor::Archived => "已归档会话",
+        SettingsEditor::Monitor => "运行监控",
         SettingsEditor::About => "关于",
     };
 

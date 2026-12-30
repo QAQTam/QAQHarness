@@ -1342,6 +1342,9 @@ pub fn render(
         qaqh_gpui_session::store::SettingsEditor::Session => session(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Workspaces => workspaces(daemon, cx, t),
         qaqh_gpui_session::store::SettingsEditor::Archived => archived(daemon, cx, t),
+        qaqh_gpui_session::store::SettingsEditor::Monitor => {
+            crate::resource_monitor_ui::render(daemon, cx, t)
+        }
         qaqh_gpui_session::store::SettingsEditor::About => about(daemon, cx, t),
     }
 }

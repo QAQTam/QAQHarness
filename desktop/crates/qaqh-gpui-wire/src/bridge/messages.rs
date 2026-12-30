@@ -11,8 +11,8 @@ use qaqh_protocol::{
     ContentHash, ContentRef, DaemonEvent, FsRequest, FsResponse, GitxRequest, GitxResponse,
     MarketplaceRequest, MarketplaceResponse, McpRequest, McpResponse, SessionEventFrame, SessionId,
     SessionRequest, SessionResponse, SessionSnapshot, SessionSummary, ShellRequest, ShellResponse,
-    ShellView, ToolCatalogRequest, ToolCatalogResponse, TranscriptPage, TurnId, WorkspaceEntry,
-    WorkspaceRequest, WorkspaceResponse,
+    ShellView, SystemRequest, SystemResponse, ToolCatalogRequest, ToolCatalogResponse,
+    TranscriptPage, TurnId, WorkspaceEntry, WorkspaceRequest, WorkspaceResponse,
 };
 
 use super::{ConnectionState, PreparedAttachment, ShellUiStatus, StreamProgress};
@@ -47,6 +47,7 @@ pub enum BridgeMsg {
         result: Result<CommandResponse, String>,
     },
     Config(Result<ConfigResponse, String>),
+    System(Result<SystemResponse, String>),
     Account(Result<AccountResponse, String>),
     /// MCP 管理面回执（全局快照 / 增删 / 单服启停 / 探活）。
     Mcp(Result<McpResponse, String>),
@@ -124,6 +125,7 @@ pub enum BridgeRequest {
         request: CommandRequest,
     },
     Config(ConfigRequest),
+    System(SystemRequest),
     Account(AccountRequest),
     /// MCP 管理面直通（RingingV3 第 13 域；密钥永不上线缆，只传键名与 Secret 引用）。
     Mcp(McpRequest),

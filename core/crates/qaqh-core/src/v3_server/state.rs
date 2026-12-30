@@ -12,6 +12,7 @@ use super::bus::{DEFAULT_RING_CAPACITY, DEFAULT_SUBSCRIBER_QUEUE};
 use super::identity::{DeviceKey, IdentityTable};
 use super::lock;
 use super::receipts::ReceiptTable;
+use super::resource_probe::{DEFAULT_RESOURCE_RING_CAPACITY, ResourceProbe};
 use super::session_runtime::SessionRuntime;
 use super::shell_table::ShellTable;
 
@@ -66,6 +67,7 @@ pub(crate) struct ServerState {
     pub(crate) shells: ShellTable,
     pub(crate) receipts: ReceiptTable,
     pub(crate) blobs: BlobStore,
+    pub(crate) resources: ResourceProbe,
     pub(crate) started_at: Instant,
     pub(crate) peers: AtomicU64,
     pub(crate) shutdown: watch::Sender<bool>,
@@ -89,6 +91,7 @@ impl ServerState {
             shells: ShellTable::new(),
             receipts: ReceiptTable::new(),
             blobs: BlobStore::new(),
+            resources: ResourceProbe::new(DEFAULT_RESOURCE_RING_CAPACITY),
             started_at: Instant::now(),
             peers: AtomicU64::new(0),
             shutdown,

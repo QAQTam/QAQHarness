@@ -1994,6 +1994,7 @@ pub enum SettingsEditor {
     Accounts,
     Workspaces,
     Archived,
+    Monitor,
     About,
 }
 

@@ -147,7 +147,10 @@ impl SystemRequest {
     /// 是否携带副作用。
     pub fn is_mutating(&self) -> bool {
         match self {
-            Self::Health | Self::Activity | Self::Version => false,
+            Self::Health
+            | Self::Activity
+            | Self::Version
+            | Self::ResourceSnapshot { .. } => false,
             Self::Stop { .. } | Self::StopIfIdle => true,
         }
     }
@@ -326,6 +329,11 @@ pub enum SystemRequest {
     Activity,
     /// 版本与协议指纹。
     Version,
+    /// 读取进程与运行域资源观察快照（仅 Owner；按需采样并附带环形缓冲序列）。
+    ResourceSnapshot {
+        /// 仅返回 `seq > since_seq` 的增量历史样本（`None` = 返回当前全部缓冲）。
+        since_seq: Option<u64>,
+    },
     /// 停止守护进程。
     Stop {
         /// `true` = 先等活跃回合收口；`false` = 立即。
@@ -359,6 +367,8 @@ pub enum SystemResponse {
         /// 协议修订号。
         protocol_rev: u32,
     },
+    /// 进程与运行域资源观察快照。
+    ResourceSnapshot(crate::resource::ResourceSnapshotView),
     /// 停机受理（若被拒，`reason` 说明谁在挡）。
     StopAck {
         /// 是否受理。

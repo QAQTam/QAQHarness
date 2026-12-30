@@ -408,33 +408,6 @@ impl RootDirectory {
                     })
             })
     }
-
-    pub(crate) fn memory_components(&self) -> Vec<crate::memwatch::ComponentMemory> {
-        let mut merged: Vec<crate::memwatch::ComponentMemory> = Vec::new();
-        for (_, tree) in self.all_trees() {
-            let components = tree
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .memory_components();
-            if merged.is_empty() {
-                merged = components;
-                continue;
-            }
-            for (slot, component) in merged.iter_mut().zip(components) {
-                slot.item_count += component.item_count;
-                slot.payload_bytes = match (slot.payload_bytes, component.payload_bytes) {
-                    (Some(a), Some(b)) => Some(a.saturating_add(b)),
-                    (a, b) => a.or(b),
-                };
-                slot.heap_estimate_bytes =
-                    match (slot.heap_estimate_bytes, component.heap_estimate_bytes) {
-                        (Some(a), Some(b)) => Some(a.saturating_add(b)),
-                        (a, b) => a.or(b),
-                    };
-            }
-        }
-        merged
-    }
 }
 
 fn build_terminal_router(

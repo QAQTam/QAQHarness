@@ -226,7 +226,6 @@ impl ShellTable {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         lock(&self.inner).len()
     }

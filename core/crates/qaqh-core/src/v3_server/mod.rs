@@ -7,6 +7,7 @@ pub(crate) mod error;
 pub(crate) mod facade;
 pub(crate) mod identity;
 mod receipts;
+pub(crate) mod resource_probe;
 pub(crate) mod session_runtime;
 pub(crate) mod shell_table;
 pub(crate) mod state;

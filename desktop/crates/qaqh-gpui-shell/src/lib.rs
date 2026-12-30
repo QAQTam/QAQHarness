@@ -21,6 +21,7 @@ pub mod model_probe_ui;
 pub mod pages;
 pub mod pet_panel;
 pub mod plugins_ui;
+pub mod resource_monitor_ui;
 pub mod sandbox_ui;
 pub mod settings_ui;
 pub mod shell_panel;

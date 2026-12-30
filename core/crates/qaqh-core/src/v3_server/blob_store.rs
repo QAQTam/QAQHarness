@@ -55,4 +55,9 @@ impl BlobStore {
     pub(crate) fn get(&self, hash: &ContentHash) -> Option<Arc<Vec<u8>>> {
         lock(&self.inner).entries.get(hash).cloned()
     }
+
+    pub(crate) fn stats(&self) -> (usize, usize) {
+        let inner = lock(&self.inner);
+        (inner.entries.len(), inner.total_bytes)
+    }
 }

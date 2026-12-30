@@ -22,7 +22,6 @@ pub mod host_tools;
 pub(crate) mod interaction_broker;
 pub(crate) mod interaction_ctrl;
 pub(crate) mod loop_provider;
-pub mod memwatch;
 pub(crate) mod model_layers;
 pub mod official_web;
 #[cfg(test)]

@@ -10,63 +10,6 @@ fn non_empty_answer(text: String) -> Option<String> {
 
 impl AgentRegistry {
 
-    pub fn memory_components(&self) -> Vec<crate::memwatch::ComponentMemory> {
-        let mut worker_heap = self
-            .instances
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(String, AgentInstance)>());
-        let mut session_id_bytes = 0usize;
-        let mut session_workers = 0_u64;
-        let mut subagent_workers = 0_u64;
-        for (session_id, _instance) in &self.instances {
-            session_id_bytes = session_id_bytes.saturating_add(session_id.capacity());
-            worker_heap = worker_heap.saturating_add(std::mem::size_of::<AgentInstance>());
-
-            if self.teams.by_head_session(session_id).is_some() {
-                subagent_workers += 1;
-            } else {
-                session_workers += 1;
-            }
-        }
-
-        vec![
-            crate::memwatch::ComponentMemory {
-                name: "agent_registry.workers".into(),
-                item_count: self.instances.len() as u64,
-                payload_bytes: Some(session_id_bytes as u64),
-                heap_estimate_bytes: Some(worker_heap as u64),
-                ..Default::default()
-            },
-            crate::memwatch::ComponentMemory {
-                name: "agent_registry.lifecycle_maps".into(),
-                item_count: self
-                    .residency
-                    .len()
-                    .saturating_add(self.quota_ledgers.len())
-                    .saturating_add(self.outbound_attempts.len())
-                    .saturating_add(self.outbound_attempts.len())
-                    as u64,
-                payload_bytes: None,
-                heap_estimate_bytes: None,
-                ..Default::default()
-            },
-            crate::memwatch::ComponentMemory {
-                name: "agent_registry.session_workers".into(),
-                item_count: session_workers,
-                payload_bytes: None,
-                heap_estimate_bytes: None,
-                ..Default::default()
-            },
-            crate::memwatch::ComponentMemory {
-                name: "agent_registry.subagent_workers".into(),
-                item_count: subagent_workers,
-                payload_bytes: None,
-                heap_estimate_bytes: None,
-                ..Default::default()
-            },
-        ]
-    }
-
     pub(crate) fn forget_team_at_head(&mut self, head_session_id: &str) {
         if let Some(member) = self.teams.by_head_session(head_session_id) {
             let member_id = member.member_id.clone();

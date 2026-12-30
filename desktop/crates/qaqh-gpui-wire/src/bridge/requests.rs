@@ -72,6 +72,9 @@ pub(super) async fn handle_request(
         BridgeRequest::Config(request) => {
             call(client, ControlRequest::Config(request.clone())).await
         }
+        BridgeRequest::System(request) => {
+            call(client, ControlRequest::System(request.clone())).await
+        }
         BridgeRequest::Account(request) => {
             call(client, ControlRequest::Account(request.clone())).await
         }
@@ -356,6 +359,7 @@ fn deliver(
             match request {
                 BridgeRequest::Session(_) => BridgeMsg::Session(Err(error)),
                 BridgeRequest::Config(_) => BridgeMsg::Config(Err(error)),
+                BridgeRequest::System(_) => BridgeMsg::System(Err(error)),
                 BridgeRequest::Account(_) => BridgeMsg::Account(Err(error)),
                 BridgeRequest::Mcp(_) => BridgeMsg::Mcp(Err(error)),
                 BridgeRequest::Marketplace(_) => BridgeMsg::Marketplace(Err(error)),
@@ -398,6 +402,9 @@ fn deliver(
         }
         (BridgeRequest::Config(_), Ok(ControlResponse::Config(response))) => {
             BridgeMsg::Config(Ok(response))
+        }
+        (BridgeRequest::System(_), Ok(ControlResponse::System(response))) => {
+            BridgeMsg::System(Ok(response))
         }
         (BridgeRequest::Account(_), Ok(ControlResponse::Account(response))) => {
             BridgeMsg::Account(Ok(response))

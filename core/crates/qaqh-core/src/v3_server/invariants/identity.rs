@@ -62,7 +62,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
     assert_eq!(error.code(), Some(ErrorCode::PermissionDenied));
 
     let admin = admin_surface(&session_id);
-    assert_eq!(admin.len(), 22);
+    assert_eq!(admin.len(), 23);
     for (index, request) in admin.into_iter().enumerate() {
         let error = device
             .call(request)
@@ -176,6 +176,7 @@ pub(crate) async fn guard<F: BackendFactory>(factory: F) {
 
 fn admin_surface(session_id: &SessionId) -> Vec<ControlRequest> {
     vec![
+        ControlRequest::System(SystemRequest::ResourceSnapshot { since_seq: None }),
         ControlRequest::System(SystemRequest::Stop { graceful: true }),
         ControlRequest::System(SystemRequest::StopIfIdle),
         ControlRequest::Pairing(PairingRequest::ListDevices),

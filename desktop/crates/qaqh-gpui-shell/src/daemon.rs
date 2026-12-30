@@ -217,6 +217,8 @@ pub struct DaemonStore {
     pub hooks: crate::hooks_state::HooksWorkbench,
     /// 沙箱环境分步自检状态(渲染在 sandbox_ui)。
     pub sandbox: crate::sandbox_ui::SandboxPreflightState,
+    /// 运行资源监控面板状态(渲染在 resource_monitor_ui，仅前台打开时 1Hz 拉取)。
+    pub monitor: crate::resource_monitor_ui::ResourceMonitorState,
     /// 桌面宠物（qaqh-pet）本地子进程启停状态(渲染在 pet_panel)。
     pub pet: crate::pet_panel::PetController,
     /// 窗口内开屏覆层状态(渲染在 splash_ui,就绪退场后卸载)。
@@ -361,6 +363,7 @@ impl DaemonStore {
             mcp: crate::mcp_state::McpWorkbench::default(),
             hooks: crate::hooks_state::HooksWorkbench::default(),
             sandbox: crate::sandbox_ui::SandboxPreflightState::default(),
+            monitor: crate::resource_monitor_ui::ResourceMonitorState::default(),
             pet: crate::pet_panel::PetController::default(),
             splash: crate::splash_ui::SplashState::default(),
             requests,
@@ -602,13 +605,19 @@ impl DaemonStore {
                 let tx = self.requests.clone();
                 self.sandbox.open(&tx);
             }
+            if editor == SettingsEditor::Monitor {
+                let tx = self.requests.clone();
+                self.monitor.open(&tx);
+            }
         }
         cx.notify();
     }
 
-    /// 沙箱自检卡片是否正在前台展示；仅此时允许终端后的状态轮询续约。
     pub(crate) fn sandbox_preflight_visible(&self) -> bool {
         self.settings_open && self.settings_editor == SettingsEditor::Config
+    }
+    pub(crate) fn resource_monitor_visible(&self) -> bool {
+        self.settings_open && self.settings_editor == SettingsEditor::Monitor
     }
 
     pub fn handle(&mut self, message: BridgeMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -754,6 +763,12 @@ impl DaemonStore {
             BridgeMsg::Marketplace(result) => self.on_marketplace(result, cx),
             BridgeMsg::Config(result) => {
                 self.handle_config_response(result, window, cx);
+            }
+            BridgeMsg::System(result) => {
+                let tx = self.requests.clone();
+                if self.monitor.handle_response(result, tx, cx) {
+                    cx.notify();
+                }
             }
             BridgeMsg::Account(result) => {
                 self.handle_account_response(result, cx);

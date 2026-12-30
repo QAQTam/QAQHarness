@@ -1,6 +1,8 @@
 use std::sync::atomic::Ordering;
 
-use qaqh_protocol::{RpcError, SystemRequest, SystemResponse};
+use qaqh_protocol::{
+    ResourceGauge, ResourceGaugeKind, RpcError, SystemRequest, SystemResponse,
+};
 
 use super::RealBackend;
 use crate::v3_server::facade::CallContext;
@@ -42,6 +44,64 @@ pub(crate) async fn handle(
             build_id: backend.state.config.build_id.clone(),
             protocol_rev: qaqh_protocol::PROTOCOL_REV,
         }),
+        SystemRequest::ResourceSnapshot { since_seq } => {
+            context.identity.require_owner("System::ResourceSnapshot")?;
+            let (_, activities) = backend.service.activity_snapshot();
+            let active_sessions = activities
+                .iter()
+                .filter(|session| !matches!(session.state, qaqh_protocol::ActivityState::Idle))
+                .count() as u64;
+            let loaded = backend.state.sessions();
+            let running_tool_calls: u64 = loaded
+                .iter()
+                .map(|session| u64::from(session.running_tool_calls()))
+                .sum();
+            let (blob_entries, blob_bytes) = backend.state.blobs.stats();
+            let counts = backend.service.resource_counts();
+            let mut gauges = vec![
+                ResourceGauge {
+                    kind: ResourceGaugeKind::Peers,
+                    value: backend.state.peers.load(Ordering::Relaxed),
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::ActiveSessions,
+                    value: active_sessions,
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::LoadedSessions,
+                    value: loaded.len() as u64,
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::RunningToolCalls,
+                    value: running_tool_calls,
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::ShellHandles,
+                    value: backend.state.shells.len() as u64,
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::BlobEntries,
+                    value: blob_entries as u64,
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::BlobBytes,
+                    value: blob_bytes as u64,
+                },
+                ResourceGauge {
+                    kind: ResourceGaugeKind::ImageCacheEntries,
+                    value: counts.image_cache_entries,
+                },
+            ];
+            if let Some(mcp_connections) = counts.mcp_connections {
+                gauges.push(ResourceGauge {
+                    kind: ResourceGaugeKind::McpConnections,
+                    value: mcp_connections,
+                });
+            }
+            Ok(SystemResponse::ResourceSnapshot(
+                backend.state.resources.snapshot(since_seq, gauges),
+            ))
+        }
         SystemRequest::Stop { graceful } => {
             context.identity.require_owner("System::Stop")?;
             Ok(SystemResponse::StopAck {

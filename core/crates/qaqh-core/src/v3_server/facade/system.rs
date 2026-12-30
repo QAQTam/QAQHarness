@@ -1,7 +1,9 @@
 
 use std::sync::Arc;
 
-use qaqh_protocol::{RpcError, SystemRequest, SystemResponse};
+use qaqh_protocol::{
+    ResourceGauge, ResourceGaugeKind, RpcError, SystemRequest, SystemResponse,
+};
 
 use super::super::state::ServerState;
 use super::CallContext;
@@ -42,6 +44,52 @@ impl SkeletonSystem {
                 build_id: self.state.config.build_id.clone(),
                 protocol_rev: qaqh_protocol::PROTOCOL_REV,
             }),
+            SystemRequest::ResourceSnapshot { since_seq } => {
+                context.identity.require_owner("System::ResourceSnapshot")?;
+                let sessions = self.state.sessions();
+                let running_tool_calls: u64 = sessions
+                    .iter()
+                    .map(|session| u64::from(session.running_tool_calls()))
+                    .sum();
+                let active_sessions: u64 = sessions
+                    .iter()
+                    .filter(|session| session.activity() != qaqh_protocol::ActivityState::Idle)
+                    .count() as u64;
+                let (blob_entries, blob_bytes) = self.state.blobs.stats();
+                let gauges = vec![
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::Peers,
+                        value: self.state.peers.load(std::sync::atomic::Ordering::Relaxed),
+                    },
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::ActiveSessions,
+                        value: active_sessions,
+                    },
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::LoadedSessions,
+                        value: sessions.len() as u64,
+                    },
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::RunningToolCalls,
+                        value: running_tool_calls,
+                    },
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::ShellHandles,
+                        value: self.state.shells.len() as u64,
+                    },
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::BlobEntries,
+                        value: blob_entries as u64,
+                    },
+                    ResourceGauge {
+                        kind: ResourceGaugeKind::BlobBytes,
+                        value: blob_bytes as u64,
+                    },
+                ];
+                Ok(SystemResponse::ResourceSnapshot(
+                    self.state.resources.snapshot(since_seq, gauges),
+                ))
+            }
             SystemRequest::Stop { graceful } => {
 
                 context.identity.require_owner("System::Stop")?;
@@ -117,5 +165,42 @@ mod smoke {
             .expect_err("已配对设备无权停机");
         assert_eq!(error.code, qaqh_protocol::ErrorCode::PermissionDenied);
         assert!(!rig.state.shutdown_requested());
+    }
+
+    #[tokio::test]
+    async fn resource_snapshot_is_owner_only_read_only_and_reports_exact_blob_gauges() {
+        let rig = test_support::rig();
+        let owner = test_support::owner_context(&rig);
+        let device = test_support::device_context(&rig);
+        let backend: &SkeletonBackend = &rig.backend;
+
+        let req = SystemRequest::ResourceSnapshot { since_seq: None };
+        assert!(!req.is_mutating());
+
+        let err = backend
+            .handle_system(&device, req.clone())
+            .await
+            .expect_err("paired device must not read internal resource snapshot");
+        assert_eq!(err.code, qaqh_protocol::ErrorCode::PermissionDenied);
+
+        let payload = vec![0xAB; 128];
+        let _ = rig.state.blobs.put(payload);
+
+        let reply = backend
+            .handle_system(&owner, req)
+            .await
+            .expect("owner must read resource snapshot");
+        match reply {
+            SystemResponse::ResourceSnapshot(snap) => {
+                assert_eq!(snap.latest_seq, 1);
+                assert!(snap.gauges.iter().any(|g| {
+                    g.kind == ResourceGaugeKind::BlobEntries && g.value == 1
+                }));
+                assert!(snap.gauges.iter().any(|g| {
+                    g.kind == ResourceGaugeKind::BlobBytes && g.value == 128
+                }));
+            }
+            other => panic!("unexpected ResourceSnapshot reply: {other:?}"),
+        }
     }
 }

@@ -230,7 +230,6 @@ impl QaqhService {
         }
 
         self.release_session_process_state(session_id);
-        crate::memwatch::global().mark_session_unloaded(session_id);
         release_freed_heap_memory();
         Ok(())
     }
@@ -249,7 +248,6 @@ impl QaqhService {
 
         for session_id in &unloaded {
             self.release_session_process_state(session_id);
-            crate::memwatch::global().mark_session_unloaded(session_id);
         }
         if !unloaded.is_empty() {
             release_freed_heap_memory();
@@ -263,57 +261,6 @@ impl QaqhService {
 
     pub async fn sweep_handoff_forks(&self) -> Vec<String> {
         self.roots().sweep_handoff_forks().await
-    }
-
-    fn refresh_memory_components(&self) {
-        let monitor = crate::memwatch::global();
-        let mut component_count = 0usize;
-
-        for component in self.roots().memory_components() {
-            component_count += 1;
-            monitor.update_component(component);
-        }
-        #[cfg(feature = "mcp")]
-        {
-            let mcp_connections = qaqh_mcp::manager_slot().connections();
-            let mcp_name_bytes = mcp_connections
-                .iter()
-                .map(|connection| connection.name().len() as u64)
-                .sum();
-            monitor.update_component(crate::memwatch::ComponentMemory {
-                name: "mcp.connections".into(),
-                item_count: mcp_connections.len() as u64,
-                payload_bytes: Some(mcp_name_bytes),
-                heap_estimate_bytes: None,
-                ..Default::default()
-            });
-            component_count += 1;
-        }
-        let images = qaqh_tool_fs::read_image::memory_stats();
-        monitor.update_component(crate::memwatch::ComponentMemory {
-            name: "workspace.image_registry".into(),
-            item_count: images.entry_count as u64,
-            payload_bytes: None,
-            heap_estimate_bytes: Some(images.heap_estimate_bytes),
-            ..Default::default()
-        });
-        component_count += 1;
-        if !monitor.is_enabled() || component_count == 0 {
-            monitor.mark_components_stale();
-        }
-    }
-
-    pub fn diagnostics_memory_enabled(&self) -> bool {
-        crate::memwatch::global().is_enabled()
-    }
-
-    pub fn diagnostics_memory_snapshot(
-        &self,
-        after_sequence: Option<u64>,
-    ) -> Result<crate::memwatch::MemorySnapshot, String> {
-        self.refresh_memory_components();
-        let monitor = crate::memwatch::global();
-        Ok(monitor.snapshot_since(after_sequence))
     }
 
     pub async fn archive_session(
@@ -920,6 +867,7 @@ pub(crate) fn normalize_workspace_path(path: std::path::PathBuf) -> std::path::P
 
 pub mod accounts;
 pub mod providers;
+pub mod resources;
 
 pub(crate) mod common;
 pub(crate) mod config_ops;
