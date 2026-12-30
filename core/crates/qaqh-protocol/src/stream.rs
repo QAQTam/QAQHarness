@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session::{BlockView, SessionSummary};
 use crate::team::{GoalView, SubagentSummary, TodoListSnapshot};
+use crate::workspace::WorkspaceCloneView;
 
 pub use crate::tool_view::{
     ExploreEntryView, ExploreLangCountView, McpServerView, McpToolView, ToolArtifactView,
@@ -126,6 +127,8 @@ pub enum DaemonEvent {
     },
     /// 工作区分组列表变化（前端据此重新拉取 `Workspace::List`）。
     WorkspacesChanged,
+    /// 异步仓库克隆任务状态更新（阶段切换必达，进度 ≤ 2 Hz 节流）。
+    WorkspaceCloneUpdated(WorkspaceCloneView),
     /// 全局配置文档变化（前端据此重新拉取 `Config::LoadFull`）。
     ConfigChanged,
     /// 服务商/模型目录变化（前端据此重新拉取 `Config::ListProviders`）。

@@ -4447,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github"
-version = "27.16.0"
+version = "27.17.0"
 dependencies = [
  "qaqh-github-api",
  "qaqh-github-auth",
@@ -4459,7 +4459,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-api"
-version = "27.16.0"
+version = "27.17.0"
 dependencies = [
  "qaqh-github-auth",
  "qaqh-github-types",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-auth"
-version = "27.16.0"
+version = "27.17.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4491,7 +4491,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-live"
-version = "27.16.0"
+version = "27.17.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-tools"
-version = "27.16.0"
+version = "27.17.0"
 dependencies = [
  "chrono",
  "qaqh-github",
@@ -4525,7 +4525,7 @@ dependencies = [
 
 [[package]]
 name = "qaqh-github-types"
-version = "27.16.0"
+version = "27.17.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

@@ -101,6 +101,10 @@ fn engine_error(operation: &'static str, error: GitxError) -> ToolExecutionError
             "git_timeout",
             format!("{operation}: git `{command}` timed out after {timeout_secs}s"),
         ),
+        GitxError::Cancelled(command) => (
+            "git_cancelled",
+            format!("{operation}: git `{command}` cancelled"),
+        ),
         GitxError::GrantStore(reason) => (
             "grant_store_error",
             format!("{operation}: grant store error: {reason}"),

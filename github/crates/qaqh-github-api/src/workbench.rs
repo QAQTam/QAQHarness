@@ -1,7 +1,7 @@
 use qaqh_github_types::{
     IssueComment, IssueDetail, IssueFilter, IssueLabel, IssueState, IssueSummary, PullDetail,
     PullFile, PullFilter, PullListItem, PullReview, PullState, ReleaseAsset, ReleaseDetail,
-    RepoSlug, parse_review_state,
+    RepoListFilter, RepoListItem, RepoSlug, parse_review_state,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -219,6 +219,76 @@ fn require_positive_number(number: u64, kind: &str) -> Result<(), ApiError> {
 
 impl GitHubApiClient {
     /// Lists repository issues (excluding pull requests returned by GitHub's `/issues` endpoint).
+    pub async fn list_viewer_repos(
+        &self,
+        filter: &RepoListFilter,
+    ) -> Result<Vec<RepoListItem>, ApiError> {
+        if filter.page == 0 {
+            return Err(ApiError::InvalidInput("page must be >= 1".into()));
+        }
+        #[derive(Deserialize)]
+        struct RepoListWire {
+            full_name: String,
+            #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
+            private: bool,
+            #[serde(default)]
+            fork: bool,
+            #[serde(default)]
+            archived: bool,
+            #[serde(default)]
+            default_branch: Option<String>,
+            html_url: String,
+            clone_url: String,
+            #[serde(default)]
+            ssh_url: String,
+            #[serde(default)]
+            language: Option<String>,
+            #[serde(default)]
+            stargazers_count: u64,
+            #[serde(default)]
+            pushed_at: Option<String>,
+            #[serde(default)]
+            updated_at: Option<String>,
+        }
+        let per_page = filter.per_page.clamp(1, 100);
+        let path = format!(
+            "/user/repos?affiliation={}&sort=updated&direction=desc&per_page={per_page}&page={}",
+            filter.affiliation.as_query_str(),
+            filter.page,
+        );
+        let (items, _): (Vec<RepoListWire>, _) = self.get_json(&path).await?;
+        let mut out = Vec::with_capacity(items.len());
+        for wire in items {
+            let slug = RepoSlug::parse(&wire.full_name).map_err(|err| {
+                ApiError::Decode(format!("invalid repo full_name {:?}: {err}", wire.full_name))
+            })?;
+            if wire.html_url.trim().is_empty() || wire.clone_url.trim().is_empty() {
+                return Err(ApiError::Decode(format!(
+                    "repo {} missing html_url or clone_url",
+                    slug.name_with_owner()
+                )));
+            }
+            out.push(RepoListItem {
+                slug,
+                description: wire.description.unwrap_or_default(),
+                private: wire.private,
+                fork: wire.fork,
+                archived: wire.archived,
+                default_branch: wire.default_branch,
+                html_url: wire.html_url,
+                clone_url: wire.clone_url,
+                ssh_url: wire.ssh_url,
+                language: wire.language,
+                stargazers_count: wire.stargazers_count,
+                pushed_at: wire.pushed_at,
+                updated_at: wire.updated_at,
+            });
+        }
+        Ok(out)
+    }
+
     pub async fn list_issues(
         &self,
         slug: &RepoSlug,
@@ -609,5 +679,44 @@ mod tests {
         assert!(releases[0].is_prerelease);
         assert_eq!(releases[0].assets[0].name, "qaqharness-canary-win.msi");
         assert_eq!(releases[0].assets[0].download_count, 9);
+    }
+
+    #[tokio::test]
+    async fn list_viewer_repos_parses_metadata_and_fails_closed_on_corrupt_slug() {
+        let base = serve_sequence(vec![
+            r#"[
+                {"full_name":"QAQTam/QAQHarness","description":"harness","private":true,"fork":false,"archived":false,"default_branch":"main","html_url":"https://github.com/QAQTam/QAQHarness","clone_url":"https://github.com/QAQTam/QAQHarness.git","ssh_url":"git@github.com:QAQTam/QAQHarness.git","language":"Rust","stargazers_count":42,"pushed_at":"2026-12-30T00:00:00Z","updated_at":"2026-12-30T01:00:00Z"},
+                {"full_name":"org/tool","description":null,"private":false,"fork":true,"archived":true,"default_branch":"dev","html_url":"https://github.com/org/tool","clone_url":"https://github.com/org/tool.git","ssh_url":"","language":null,"stargazers_count":0,"pushed_at":null,"updated_at":null}
+            ]"#,
+            r#"[{"full_name":"not-a-valid-slug","html_url":"https://github.com/x","clone_url":"https://github.com/x.git"}]"#,
+        ])
+        .await;
+        let client = GitHubApiClient::with_base_url(test_token(), base).expect("client");
+
+        assert!(matches!(
+            client
+                .list_viewer_repos(&RepoListFilter {
+                    page: 0,
+                    ..RepoListFilter::default()
+                })
+                .await,
+            Err(ApiError::InvalidInput(_))
+        ));
+
+        let repos = client
+            .list_viewer_repos(&RepoListFilter::default())
+            .await
+            .expect("repos");
+        assert_eq!(repos.len(), 2);
+        assert_eq!(repos[0].slug.name_with_owner(), "QAQTam/QAQHarness");
+        assert!(repos[0].private);
+        assert_eq!(repos[0].language.as_deref(), Some("Rust"));
+        assert_eq!(repos[0].stargazers_count, 42);
+        assert!(repos[1].fork && repos[1].archived);
+
+        assert!(matches!(
+            client.list_viewer_repos(&RepoListFilter::default()).await,
+            Err(ApiError::Decode(_))
+        ));
     }
 }

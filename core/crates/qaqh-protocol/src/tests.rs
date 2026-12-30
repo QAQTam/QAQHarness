@@ -74,7 +74,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 30, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 31, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -629,6 +629,61 @@ fn every_session_dto_round_trips() {
         session_ids: vec![session_id()],
         missing_dir: false,
     }));
+    round_trip(WorkspaceRequest::Clone {
+        url: "https://github.com/QAQTam/QAQHarness.git".into(),
+        target_dir: "/work/QAQHarness".into(),
+        branch: Some("main".into()),
+        depth: Some(1),
+        grant: GitAuthGrantMode::UseExisting,
+    });
+    round_trip(WorkspaceRequest::CancelClone {
+        clone_id: "clone-1".into(),
+    });
+    round_trip(WorkspaceRequest::ListClones);
+    round_trip(WorkspaceResponse::AuthGrantRequired(GitAuthGrantChallenge {
+        provider: "GitHub".into(),
+        host: "github.com".into(),
+        repo_slug: Some("QAQTam/QAQHarness".into()),
+        login: Some("QAQTam".into()),
+        action_label: "克隆仓库".into(),
+        scopes: vec!["repo".into()],
+        is_ssh_remote: false,
+        denied_remembered: false,
+    }));
+    round_trip(WorkspaceResponse::CloneStarted {
+        clone_id: "clone-1".into(),
+        target_dir: "/work/QAQHarness".into(),
+    });
+    let clone_view = WorkspaceCloneView {
+        clone_id: "clone-1".into(),
+        url: "https://github.com/QAQTam/QAQHarness.git".into(),
+        target_dir: "/work/QAQHarness".into(),
+        state: WorkspaceCloneState::Receiving {
+            percent: Some(42),
+            stage: "Receiving objects".into(),
+        },
+        updated_at_ms: 1_700_000_000_000,
+    };
+    round_trip(WorkspaceResponse::Clones(vec![clone_view.clone()]));
+    round_trip(WorkspaceResponse::CloneCancelAck { cancelled: true });
+    round_trip(DaemonEvent::WorkspaceCloneUpdated(clone_view));
+    round_trip(WorkspaceCloneState::Starting);
+    round_trip(WorkspaceCloneState::Registering);
+    round_trip(WorkspaceCloneState::Succeeded {
+        workspace: WorkspaceEntry {
+            id: WorkspaceId::new("WS-2").expect("valid"),
+            path: "/work/QAQHarness".into(),
+            title: "QAQHarness".into(),
+            order: 2,
+            session_ids: vec![],
+            missing_dir: false,
+        },
+    });
+    round_trip(WorkspaceCloneState::Failed {
+        message: "network error".into(),
+        retryable: true,
+    });
+    round_trip(WorkspaceCloneState::Cancelled);
 }
 
 #[test]

@@ -112,6 +112,9 @@ impl DaemonStore {
                     .requests
                     .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::List));
             }
+            DaemonEvent::WorkspaceCloneUpdated(view) => {
+                crate::github_workbench::on_clone_updated(self, view, cx);
+            }
             DaemonEvent::ConfigChanged => self.refresh_config(),
             DaemonEvent::ProvidersChanged => self.refresh_providers(),
             DaemonEvent::McpStatusChanged => {

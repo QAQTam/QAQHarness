@@ -146,8 +146,74 @@ pub async fn rerun_failed_jobs(slug: RepoSlug, run_id: u64) -> Result<(), String
 pub async fn cancel_workflow_run(slug: RepoSlug, run_id: u64) -> Result<(), String> {
     let client = shared_client();
     run_on_tokio(async move {
-        let api = client.api_client().map_err(|err| err.to_string())?;
+        let api = client.api_client_refreshed().await.map_err(|err| err.to_string())?;
         api.cancel_workflow_run(&slug, run_id)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn list_viewer_repos(
+    filter: qaqh_github::types::RepoListFilter,
+) -> Result<Vec<qaqh_github::types::RepoListItem>, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client_refreshed().await.map_err(|err| err.to_string())?;
+        api.list_viewer_repos(&filter)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn fetch_remote_repo_runs(
+    slug: RepoSlug,
+    branch: Option<String>,
+) -> Result<Vec<qaqh_github::types::WorkflowRunSummary>, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client_refreshed().await.map_err(|err| err.to_string())?;
+        api.list_workflow_runs(&slug, branch.as_deref(), None, 20)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn fetch_remote_repo_pulls(
+    slug: RepoSlug,
+) -> Result<Vec<qaqh_github::types::PullListItem>, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client_refreshed().await.map_err(|err| err.to_string())?;
+        api.list_pulls(&slug, qaqh_github::types::PullFilter::Open, 30)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn fetch_remote_repo_issues(
+    slug: RepoSlug,
+) -> Result<Vec<qaqh_github::types::IssueSummary>, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client_refreshed().await.map_err(|err| err.to_string())?;
+        api.list_issues(&slug, qaqh_github::types::IssueFilter::Open, 30)
+            .await
+            .map_err(|err| err.to_string())
+    })
+    .await?
+}
+
+pub async fn fetch_remote_repo_releases(
+    slug: RepoSlug,
+) -> Result<Vec<qaqh_github::types::ReleaseDetail>, String> {
+    let client = shared_client();
+    run_on_tokio(async move {
+        let api = client.api_client_refreshed().await.map_err(|err| err.to_string())?;
+        api.list_releases(&slug, 20)
             .await
             .map_err(|err| err.to_string())
     })

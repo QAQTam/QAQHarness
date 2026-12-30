@@ -193,6 +193,8 @@ pub struct BehaviorContent {
     pub output_tail_max: usize,
     /// 实验性特性：`apply_patch` 开始流式输出时自动右侧展开目标文件并锁定行号预演改动。
     pub exp_live_patch_preview: bool,
+    /// GitHub 工作台上次选择的克隆父目录（首次克隆时弹出系统目录选择器并记住）。
+    pub last_clone_parent_dir: Option<String>,
 }
 
 impl Default for BehaviorContent {
@@ -201,6 +203,7 @@ impl Default for BehaviorContent {
             stream_follow: true,
             output_tail_max: 16 * 1024,
             exp_live_patch_preview: false,
+            last_clone_parent_dir: None,
         }
     }
 }
