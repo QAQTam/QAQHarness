@@ -11,7 +11,7 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, KeyDownEvent,
-    MouseButton, SharedString, Window, div, px, relative,
+    MouseButton, SharedString, TestSupportExt as _, Window, div, px, relative,
 };
 use qaqh_gpui_kit::kit::{
     RADIUS_CONTROL, RADIUS_POPOVER, shadow_card, shadow_popover, soft, stage_surface,
@@ -1152,7 +1152,13 @@ fn ctx_menu_element(
         }
     };
 
+    // 卡片必须挡住鼠标并停掉冒泡。菜单项 hitbox 是 Normal，点「删除」会继续落到
+    // 全屏遮罩；遮罩的 on_click 会在同一次点击里把 ctx_menu 清掉，二段确认永远立不住。
     let card = div()
+        .id("ctx-menu-card")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .absolute()
         .left(menu.position.x)
         .top(menu.position.y)
@@ -1213,6 +1219,7 @@ fn ctx_item(
     let name = label.clone();
     div()
         .id(id)
+        .test_support()
         .role(gpui_kit::Role::Button)
         .aria_label(name)
         .px_2p5()

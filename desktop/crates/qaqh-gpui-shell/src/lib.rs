@@ -26,6 +26,8 @@ pub mod sandbox_ui;
 pub mod settings_ui;
 pub mod shell_panel;
 pub mod sidebar;
+#[cfg(test)]
+mod sidebar_ctx_menu_tests;
 pub mod splash_ui;
 mod startup_composer;
 mod store_cache;
