@@ -1,5 +1,7 @@
 # QAQH Harmony Native Client
 
+> **Deprecated / 已废止（2026-12-31 标注）**：本 crate 引用已删除的 RingingV2 符号，已被 workspace `exclude` 从未接入 App，将在 [ADR-0106](../../../docs/adr/0106-mobile-autonomous-rust-core-and-bindings.md) 实施 Phase 1 中**物理删除**。新鸿蒙 NAPI 薄绑定将位于 `mobile/crates/qaqh-mobile-napi`（上游 `napi` `=3.18.0`），禁止再按本 README 构建或修补。
+
 This module exposes the Rust Ringing V2 remote client to ArkTS. The Rust client
 owns the TLS connection, lease, command envelope, and session stream.
 

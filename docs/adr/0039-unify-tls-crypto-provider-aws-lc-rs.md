@@ -4,6 +4,8 @@
 决策日期 2026-11-22 · 决策人 仓库所有者(明确指示:"那全换B吧,移除ring,盘点涉及面。
 此次改动不受LTS分支限制") · 实施: 本批同落
 
+> **局部修订（2026-12-31）**：本 ADR 在 host/桌面/服务端/Android 的“唯一 provider = `aws-lc-rs`、编译图 `ring = 0`”铁律继续有效；仅将 ohos `ring` 豁免从 `qaqh-client` 扩展到 `qaqh-llm`（`reqwest` 由 `"rustls"` 改 `"rustls-no-provider"` + target 分治 `rustls`），并局部调整第 6 条关于 `mutil-ai(qaqh-gate)`（今 `qaqh-llm`）reqwest `rustls` 固定落 aws-lc 的表述对 ohos 的适用。详见 [ADR-0106](0106-mobile-autonomous-rust-core-and-bindings.md) §G。
+
 ## 背景
 
 1. **双栈并存(实证)**:解析图中 `rustls 0.23.46` 同时启用 `ring` 与 `aws_lc_rs`
