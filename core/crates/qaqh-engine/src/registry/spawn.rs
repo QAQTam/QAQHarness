@@ -114,7 +114,6 @@ impl AgentRegistry {
             member_id: session_id.to_string(),
             name: "lead".to_string(),
             role: qaqh_session::db::team::MEMBER_ROLE_LEAD.to_string(),
-            interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
             head_session_id: session_id.to_string(),
             reply_to_member_id: None,
             created_at_ms: unix_ms(),
@@ -138,9 +137,6 @@ impl AgentRegistry {
                         team_id: &owned.team_id,
                         name: &owned.name,
                         role: &owned.role,
-                        interaction_policy: crate::team::router::policy_to_str(
-                            owned.interaction_policy,
-                        ),
                         head_session_id: &owned.head_session_id,
                         reply_to_member_id: owned.reply_to_member_id.as_deref(),
                         created_at_ms: owned.created_at_ms,
@@ -167,6 +163,14 @@ impl AgentRegistry {
         Ok(())
     }
     pub fn get_or_spawn(&mut self, session_id: &str) -> QaqhResult<()> {
+        self.get_or_spawn_with_approvals(session_id, None)
+    }
+
+    pub(crate) fn get_or_spawn_with_approvals(
+        &mut self,
+        session_id: &str,
+        seed_approvals: Option<crate::tool_job::SessionApprovalStore>,
+    ) -> QaqhResult<()> {
         let owned = session_id.to_string();
         if !self
             .owners
@@ -182,8 +186,17 @@ impl AgentRegistry {
         if self.instances.contains_key(session_id) {
             return Ok(());
         }
-        self.spawn_session_inprocess(session_id)?;
+        self.spawn_session_inprocess_with_approvals(session_id, seed_approvals)?;
         Ok(())
+    }
+
+    pub(crate) fn snapshot_session_approvals(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::tool_job::SessionApprovalStore> {
+        self.instances
+            .get(session_id)
+            .map(|instance| instance.loop_.snapshot_session_approvals())
     }
 
     pub fn spawn_new(&mut self, session_id: &str) -> QaqhResult<()> {
@@ -273,8 +286,27 @@ impl AgentRegistry {
                 format!("ensure child business session row for {session_id}: {error}")
             })?;
 
+        let lead_head = self
+            .teams
+            .lead_of_team(&team_id)
+            .map(|lead| lead.head_session_id.clone())
+            .unwrap_or_else(|| caller_session_id.to_string());
         let (tool_mode, custom_tools) = if options.tools.is_empty() {
-            (qaqh_tool_core::tool_mode::STANDARD.to_string(), Vec::new())
+            let lead_id = lead_head.clone();
+            let lead_row = self
+                .owners
+                .db()
+                .read_blocking(move |conn| qaqh_session::db::sessions::session_row(conn, &lead_id))
+                .map_err(QaqhError::message)?;
+            let inherited_mode = lead_row
+                .as_ref()
+                .and_then(|row| row.tool_mode.clone())
+                .filter(|mode| !mode.is_empty())
+                .unwrap_or_else(|| qaqh_tool_core::tool_mode::STANDARD.to_string());
+            let inherited_tools = lead_row
+                .map(|row| row.custom_tools)
+                .unwrap_or_default();
+            (inherited_mode, inherited_tools)
         } else {
             (
                 qaqh_tool_core::tool_mode::CUSTOM.to_string(),
@@ -326,17 +358,18 @@ impl AgentRegistry {
             member_id: session_id.to_string(),
             name: requested_name.to_string(),
             role: qaqh_session::db::team::MEMBER_ROLE_TEAMMATE.to_string(),
-            interaction_policy: options.interaction_policy,
             head_session_id: session_id.to_string(),
             reply_to_member_id: Some(caller.member_id),
             created_at_ms: unix_ms(),
         };
-        let lead_head = self
-            .teams
-            .lead_of_team(&team_id)
-            .map(|lead| lead.head_session_id.clone())
-            .unwrap_or_else(|| caller_session_id.to_string());
-        self.spawn_subagent_internal(session_id, &lead_head, Some(member), options.ephemeral)?;
+        let lead_approvals = self.snapshot_session_approvals(&lead_head);
+        self.spawn_subagent_internal(
+            session_id,
+            &lead_head,
+            Some(member),
+            options.ephemeral,
+            lead_approvals,
+        )?;
         Ok(SpawnedSubagentInfo {
             child_session_id: session_id.to_string(),
             team_id,
@@ -351,6 +384,7 @@ impl AgentRegistry {
         root_session: &str,
         member: Option<MemberIdentity>,
         ephemeral: bool,
+        seed_approvals: Option<crate::tool_job::SessionApprovalStore>,
     ) -> QaqhResult<()> {
         if self.instances.contains_key(session_id) {
             return Err(format!("agent already running for {session_id}").into());
@@ -373,7 +407,7 @@ impl AgentRegistry {
                 return Err(error);
             }
         }
-        let spawn_result = self.spawn_session_inprocess(session_id);
+        let spawn_result = self.spawn_session_inprocess_with_approvals(session_id, seed_approvals);
         if let Err(error) = spawn_result {
             if let Some(identity) = member.as_ref() {
                 let closure_id = identity.member_id.clone();
@@ -426,9 +460,6 @@ impl AgentRegistry {
                         team_id: &owned.team_id,
                         name: &owned.name,
                         role: &owned.role,
-                        interaction_policy: crate::team::router::policy_to_str(
-                            owned.interaction_policy,
-                        ),
                         head_session_id: &owned.head_session_id,
                         reply_to_member_id: owned.reply_to_member_id.as_deref(),
                         created_at_ms: owned.created_at_ms,
@@ -444,6 +475,14 @@ impl AgentRegistry {
     }
 
     pub(super) fn spawn_session_inprocess(&mut self, session_id: &str) -> QaqhResult<()> {
+        self.spawn_session_inprocess_with_approvals(session_id, None)
+    }
+
+    pub(super) fn spawn_session_inprocess_with_approvals(
+        &mut self,
+        session_id: &str,
+        seed_approvals: Option<crate::tool_job::SessionApprovalStore>,
+    ) -> QaqhResult<()> {
         if self.instances.contains_key(session_id) {
             return Err(format!("agent already running for {session_id}").into());
         }
@@ -481,9 +520,7 @@ impl AgentRegistry {
         self.ensure_member_projection(session_id)?;
         let member = self.teams.by_head_session(session_id).cloned();
         let is_child = member.as_ref().is_some_and(|m| !m.is_lead());
-        input.sandbox = crate::session_agent::assembly::sandbox_for_policy(
-            member.as_ref().map(|m| m.interaction_policy),
-        );
+        input.seeded_session_approvals = seed_approvals;
 
         input.trusted_store = Some(Arc::clone(&self.trusted_folders));
 

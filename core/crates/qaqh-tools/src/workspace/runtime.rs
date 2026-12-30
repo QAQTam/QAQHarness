@@ -81,8 +81,6 @@ pub struct ToolCtx {
     pub permission_level: u8,
 
     pub workspace_root: Option<String>,
-
-    pub sandbox: Option<crate::workspace::tool_api::SandboxMode>,
 }
 
 impl ToolCtx {
@@ -92,7 +90,6 @@ impl ToolCtx {
             session_id: session_id.into(),
             permission_level: 3,
             workspace_root: None,
-            sandbox: None,
         }
     }
 }

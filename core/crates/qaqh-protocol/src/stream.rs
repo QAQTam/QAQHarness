@@ -808,8 +808,6 @@ pub enum SessionEvent {
         previous_session_id: SessionId,
         /// 新的链头会话 id。
         new_session_id: SessionId,
-        /// 该成员的交互策略（继承不变）。
-        interaction_policy: crate::InteractionPolicy,
     },
     /// 会话持久目标变更（清空时为 `None`）。
     GoalUpdated {

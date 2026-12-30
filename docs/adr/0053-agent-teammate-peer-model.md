@@ -112,3 +112,13 @@
   4. **`Cancelled` / `Interrupted` 保持静默**。
   5. **提示词同律**：更新 `TEAMMATE_IDENTITY_PROMPT`、`spawn_teammate` 回执与 `[Team policy]`，消除“final answer 自动回传”的旧口径。
 - **被否选项**：仅改提示词要求队员说“我已经完成我的任务”（`route_turn_terminal` 仍二次触发 lead）、写入临时 log 文件（引入第二权威与清理债务）、失败时继续携带 `turn_answer_text`（泄露中途文本）。
+
+## 2026-12-30 修订：移除队友独立权限策略，派生与交接改为快照克隆授权
+
+状态：`已采纳（已实施）`。`PROTOCOL_REV` 31 → 32，SQLite `SCHEMA_VERSION` 28 → 29。
+
+- **决策**：
+  1. **物理删除 `InteractionPolicy` / `AutonomousSandbox` / `SandboxMode`**：移除 `team_members.interaction_policy`、`TeammateView.interaction_policy`、`SessionEvent::MemberSessionAdvanced.interaction_policy`、`spawn_teammate` 的 `interaction_policy` 参数、`SandboxMode::AutonomousSandbox` 与 `GrantKind::SandboxAuto` 静默升级分支、以及桌面端「审批直连 / 自主沙箱」标签；零兼容层。
+  2. **派生即 fork lead 权限范围**：`spawn_teammate` 创建新队友时，快照克隆同队 `lead` 当前链头的内存 `SessionApprovalStore`（`exec_grants` / `write_grants` / `allowed_mcp_servers`）；未显式传 `tools` 时一并继承 `lead` 的 `tool_mode` / `custom_tools`。超出授权范围的操作仍经队友自身 `SessionOwner` 发起审批。
+  3. **handoff 延续会话授权**：`fork_handoff_successor` 在启动后继 `SessionLoop` 前，通过 root actor 消息快照原（已封箱）会话的 `SessionApprovalStore` 并原子注入后继 `WorkspaceToolPort`，避免 lead 或 teammate 在 handoff 后丢失本对话已授予的临时授权。
+- **被否选项**：保留 `AutonomousSandbox` 仅隐藏参数（违背零兼容原则并留下 `ReadOnly` 绕过面）；实时共享 `Arc<Mutex<SessionApprovalStore>>`（跨成员授权互相隐式扩权）；仅在 spawn 时 fork 而 handoff 丢弃（与链头透明换代语义冲突）。

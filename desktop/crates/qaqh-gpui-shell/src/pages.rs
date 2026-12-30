@@ -888,10 +888,6 @@ fn team_page_body(
                     qaqh_protocol::TeamAgentResidency::Loaded => "常驻",
                     qaqh_protocol::TeamAgentResidency::Unloaded => "已休眠",
                 };
-                let policy_label = match member.interaction_policy {
-                    qaqh_protocol::InteractionPolicy::Interactive => "审批直连",
-                    qaqh_protocol::InteractionPolicy::AutonomousSandbox => "自主沙箱",
-                };
                 let tip = format!(
                     "member {} \nhead {}",
                     member.member_id,
@@ -949,7 +945,6 @@ fn team_page_body(
                             .items_center()
                             .gap_2()
                             .flex_shrink_0()
-                            .child(div().text_xs().text_color(t.faint).child(policy_label))
                             .child(div().text_xs().text_color(t.faint).child(residency_label))
                             .child(pill(status_label, status_color, t)),
                     );

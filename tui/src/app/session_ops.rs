@@ -754,7 +754,6 @@ mod tests {
             member_id: member_id.to_owned(),
             name: name.to_owned(),
             role: role.to_owned(),
-            interaction_policy: crate::protocol::InteractionPolicy::Interactive,
             backend: crate::protocol::MemberBackend::NativeSession,
             head_session_id: SessionId::new(member_id).expect("head session id"),
             reply_to_member_id: reply_to.map(str::to_owned),

@@ -1,28 +1,6 @@
 use std::collections::HashMap;
 
-use qaqh_protocol::InteractionPolicy;
 use qaqh_session::db::team::TeamMemberRow;
-
-pub(crate) fn policy_to_str(policy: InteractionPolicy) -> &'static str {
-    match policy {
-        InteractionPolicy::Interactive => qaqh_session::db::team::INTERACTION_POLICY_INTERACTIVE,
-        InteractionPolicy::AutonomousSandbox => {
-            qaqh_session::db::team::INTERACTION_POLICY_AUTONOMOUS_SANDBOX
-        }
-    }
-}
-
-pub(crate) fn policy_from_str(raw: &str) -> Option<InteractionPolicy> {
-    match raw {
-        qaqh_session::db::team::INTERACTION_POLICY_INTERACTIVE => {
-            Some(InteractionPolicy::Interactive)
-        }
-        qaqh_session::db::team::INTERACTION_POLICY_AUTONOMOUS_SANDBOX => {
-            Some(InteractionPolicy::AutonomousSandbox)
-        }
-        _ => None,
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MemberIdentity {
@@ -30,7 +8,6 @@ pub(crate) struct MemberIdentity {
     pub member_id: String,
     pub name: String,
     pub role: String,
-    pub interaction_policy: InteractionPolicy,
     pub head_session_id: String,
     pub reply_to_member_id: Option<String>,
     pub created_at_ms: i64,
@@ -44,14 +21,11 @@ impl MemberIdentity {
 
 impl From<TeamMemberRow> for MemberIdentity {
     fn from(row: TeamMemberRow) -> Self {
-        let interaction_policy = policy_from_str(&row.interaction_policy)
-            .expect("team_members.interaction_policy is a closed vocabulary");
         Self {
             team_id: row.team_id,
             member_id: row.member_id,
             name: row.name,
             role: row.role,
-            interaction_policy,
             head_session_id: row.head_session_id,
             reply_to_member_id: row.reply_to_member_id,
             created_at_ms: row.created_at_ms,
@@ -148,7 +122,6 @@ mod tests {
             member_id: member_id.to_string(),
             name: name.to_string(),
             role: role.to_string(),
-            interaction_policy: InteractionPolicy::Interactive,
             head_session_id: head.to_string(),
             reply_to_member_id: None,
             created_at_ms: 1,

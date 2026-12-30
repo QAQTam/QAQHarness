@@ -16,7 +16,7 @@ pub mod v2;
 pub use tool_api::{
     ActiveAuthInteraction, Concurrency, DescriptorError, FatalToolError, Namespace,
     NativeTextRepresentation, OfficialHit, OfficialPage, OfficialWebBackend, OfficialWebTools,
-    OutputBudget, PathArg, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    OutputBudget, PathArg, SandboxSpec, ToolCallContext, ToolCallSource,
     ToolCapabilities, ToolDescriptor, ToolError, ToolErrorCode, ToolErrorCodeError, ToolErrorKind,
     ToolExecutionError, ToolExposure, ToolInteractionHost, ToolName, ToolSource, ToolStatus,
 };

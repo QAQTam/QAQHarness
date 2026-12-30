@@ -74,7 +74,7 @@ fn content_hash() -> ContentHash {
 
 #[test]
 fn protocol_constants_are_machine_generated_and_stable() {
-    assert_eq!(PROTOCOL_REV, 31, "protocol_rev.txt 是唯一人工版本位");
+    assert_eq!(PROTOCOL_REV, 32, "protocol_rev.txt 是唯一人工版本位");
     assert_ne!(
         PROTOCOL_FINGERPRINT, [0u8; 32],
         "指纹必须由 build.rs 从类型定义算出，不许是零值占位"
@@ -570,7 +570,6 @@ fn every_session_dto_round_trips() {
                 member_id: "m-1".into(),
                 name: "worker".into(),
                 role: "teammate".into(),
-                interaction_policy: InteractionPolicy::Interactive,
                 backend: MemberBackend::NativeSession,
                 head_session_id: session_id(),
                 reply_to_member_id: Some("m-lead".into()),
@@ -763,7 +762,6 @@ fn system_and_command_domains_round_trip() {
         name: "worker".into(),
         previous_session_id: session_id(),
         new_session_id: SessionId::new("SES-01M8CJZ6RV4A70EV0V0ABFXV2W").expect("valid"),
-        interaction_policy: InteractionPolicy::AutonomousSandbox,
     });
     round_trip(CommandResponse::Accepted {
         input_id: InputId::new("IN-1").expect("valid"),

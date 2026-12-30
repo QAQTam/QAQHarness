@@ -764,7 +764,7 @@ mod tests {
 
     use super::*;
     use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
-    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec};
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxSpec};
 
     fn ctx(root: &std::path::Path) -> Arc<ToolCallContext> {
         Arc::new(ToolCallContext {
@@ -772,7 +772,6 @@ mod tests {
             session_id: "s1".to_owned(),
             workspace_root: root.to_path_buf(),
             permission_level: qaqh_tool_core::permission::PermissionLevel::WorkspaceWrite,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::workspace_write(root.to_path_buf()),
             exec_default_shell: None,
             exec_max_output_chars: None,

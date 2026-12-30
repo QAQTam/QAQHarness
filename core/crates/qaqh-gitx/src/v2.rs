@@ -308,7 +308,7 @@ mod tests {
 
     use super::*;
     use qaqh_tool_core::permission::PermissionLevel;
-    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxSpec, ToolCallSource};
     use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
     use std::path::PathBuf;
     use std::process::Command;
@@ -364,7 +364,6 @@ mod tests {
             session_id: "ses-main".to_owned(),
             workspace_root: root.to_path_buf(),
             permission_level: PermissionLevel::WorkspaceWrite,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,

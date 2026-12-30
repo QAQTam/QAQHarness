@@ -132,7 +132,6 @@ fn stub_context() -> Arc<ToolCallContext> {
         session_id: "session-allowlist".to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/qaqh-mcp-allowlist"),
         permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
-        sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,
         exec_max_output_chars: None,

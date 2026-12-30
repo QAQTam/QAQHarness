@@ -299,10 +299,7 @@ impl WorkspaceToolPort {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let pre_bind_level = Some(policy.permission_level as u8).filter(|level| *level > 0);
-        let sandbox = matches!(
-            policy.sandbox,
-            qaqh_tools::workspace::tool_api::SandboxMode::AutonomousSandbox
-        );
+        let sandbox = false;
         let invocation = qaqh_tools::workspace::ToolInvocation {
             session_id: self.session_id.clone(),
             call_id: request.call_id.clone(),

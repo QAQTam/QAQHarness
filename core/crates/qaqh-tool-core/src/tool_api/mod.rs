@@ -13,7 +13,7 @@ pub use args::{CommandArgs, OffsetLimit, PathArg, PatternArg};
 pub use capabilities::{Concurrency, ToolCapabilities};
 pub use context::{
     ResourceOomFact,
-    CancellationToken, ExecCommandRequest, ExecCommandResult, ExecSessionHost, SandboxMode,
+    CancellationToken, ExecCommandRequest, ExecCommandResult, ExecSessionHost,
     SandboxSpec, ToolCallContext, ToolCallSource, WriteStdinRequest,
 };
 pub use descriptor::{

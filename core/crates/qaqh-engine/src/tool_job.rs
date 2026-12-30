@@ -54,7 +54,6 @@ pub enum ToolFailure {
 pub struct ToolPolicySnapshot {
     pub workspace_root: PathBuf,
     pub permission_level: qaqh_tools::workspace::PermissionLevel,
-    pub sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     pub trusted_dirs: HashSet<PathBuf>,
 
     pub sandbox_spec: qaqh_tools::workspace::tool_api::SandboxSpec,
@@ -71,7 +70,6 @@ impl ToolPolicySnapshot {
         Self {
             workspace_root,
             permission_level: qaqh_tools::workspace::PermissionLevel::WorkspaceWrite,
-            sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
             trusted_dirs: HashSet::new(),
             sandbox_spec,
         }
@@ -231,14 +229,6 @@ impl WorkspaceToolPort {
             .clone()
     }
 
-    pub fn sandbox_mode(&self) -> qaqh_tools::workspace::tool_api::SandboxMode {
-        self.policy
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .sandbox
-            .clone()
-    }
-
     pub fn sandbox_spec(&self) -> qaqh_tools::workspace::tool_api::SandboxSpec {
         self.policy
             .read()
@@ -288,6 +278,20 @@ impl WorkspaceToolPort {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         session_grants::challenge_is_session_approved(&store, challenge)
+    }
+
+    pub(crate) fn snapshot_session_approvals(&self) -> session_grants::SessionApprovalStore {
+        self.session_approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn restore_session_approvals(&self, store: session_grants::SessionApprovalStore) {
+        *self
+            .session_approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = store;
     }
 }
 
@@ -387,7 +391,6 @@ impl WorkspaceToolPort {
             session_id: self.session_id.clone(),
             workspace_root: policy.workspace_root.clone(),
             permission_level: policy.permission_level,
-            sandbox: policy.sandbox,
 
             sandbox_spec: policy.sandbox_spec.clone(),
             exec_default_shell,

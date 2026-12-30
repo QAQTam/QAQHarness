@@ -506,7 +506,6 @@ pub(crate) fn test_tool_context_in(
         session_id: String::new(),
         workspace_root: root.clone(),
         permission_level: qaqh_config_schema::policy::PermissionLevel::from_u8(0),
-        sandbox: crate::tool_api::SandboxMode::Main,
         sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(root),
         exec_default_shell: None,
         exec_max_output_chars: None,
@@ -524,7 +523,7 @@ mod tests {
     use super::*;
     use qaqh_config_schema::policy::PermissionLevel as TestPermissionLevel;
     use crate::tool_api::{
-        CancellationToken as TestCancellationToken, SandboxMode as TestSandboxMode,
+        CancellationToken as TestCancellationToken,
         ToolCallSource as TestToolCallSource,
     };
     use std::sync::{Mutex, OnceLock};
@@ -579,7 +578,6 @@ mod tests {
             session_id: "test-session".to_string(),
             workspace_root: root.to_path_buf(),
             permission_level: TestPermissionLevel::ReadOnly,
-            sandbox: TestSandboxMode::Main,
             sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(root.to_path_buf()),
             exec_default_shell: None,
             exec_max_output_chars: None,

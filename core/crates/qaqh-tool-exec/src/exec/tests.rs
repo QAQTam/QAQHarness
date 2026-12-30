@@ -79,7 +79,6 @@ fn shell_test_context(exec_default_shell: Option<&str>) -> crate::tool_api::Tool
         session_id: "exec-shell-config-seed".to_string(),
         workspace_root: workspace_root.clone(),
         permission_level: qaqh_config_schema::policy::PermissionLevel::SkipPermissions,
-        sandbox: crate::tool_api::SandboxMode::Main,
         // Non-sandbox host pipeline test: enabled Windows specs are covered by mxc_tests.
         sandbox_spec: crate::tool_api::SandboxSpec::disabled(),
         exec_default_shell: exec_default_shell.map(str::to_string),
@@ -1329,7 +1328,6 @@ fn make_ctx(name: &str, args: serde_json::Value) -> TestCall {
                 &workspace,
             )),
             permission_level: qaqh_config_schema::policy::PermissionLevel::ReadOnly,
-            sandbox: crate::tool_api::SandboxMode::Main,
             sandbox_spec: crate::tool_api::SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,

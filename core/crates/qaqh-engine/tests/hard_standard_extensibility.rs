@@ -308,7 +308,6 @@ async fn hs06_external_async_tool_plugs_in_zero_touch_to_turn_engine() {
         session_id: session_id.to_string(),
         workspace_root: workspace.path().to_path_buf(),
         permission_level: qaqh_config_schema::policy::PermissionLevel::from_u8(config.permission_level),
-        sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tools::workspace::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,
         exec_max_output_chars: None,

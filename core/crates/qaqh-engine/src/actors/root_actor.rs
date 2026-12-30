@@ -43,7 +43,15 @@ fn map_activity_state(state: qaqh_protocol::ActivityState) -> qaqh_protocol::Act
 }
 
 pub enum RootMsg {
-    EnsureLoaded { session_id: String, reply: tokio::sync::oneshot::Sender<Result<(), String>> },
+    EnsureLoaded {
+        session_id: String,
+        seed_approvals: Option<crate::tool_job::SessionApprovalStore>,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
+    SnapshotSessionApprovals {
+        session_id: String,
+        reply: tokio::sync::oneshot::Sender<Option<crate::tool_job::SessionApprovalStore>>,
+    },
     Dispatch { session_id: String, command: InternalSessionCommand, reply: tokio::sync::oneshot::Sender<QaqhResult<()>> },
     SpawnSubagent { opts: SubagentSpawnRequest, reply: tokio::sync::oneshot::Sender<QaqhResult<SpawnedSubagentInfo>> },
     OnTurnTerminal(crate::session_loop::TurnTerminalNotice),
@@ -63,7 +71,6 @@ pub struct SubagentSpawnRequest {
     pub ephemeral: bool,
 
     pub fork: bool,
-    pub interaction_policy: qaqh_protocol::InteractionPolicy,
 }
 
 #[derive(Clone)]
@@ -142,13 +149,31 @@ impl RootHandle {
             .map_err(|_| "root actor dropped the reply".to_string())
     }
 
-    pub(crate) async fn ensure_loaded(&self, session_id: &str) -> Result<(), String> {
+    pub(crate) async fn ensure_loaded_with_approvals(
+        &self,
+        session_id: &str,
+        seed_approvals: Option<crate::tool_job::SessionApprovalStore>,
+    ) -> Result<(), String> {
         self.request(|reply| RootMsg::EnsureLoaded {
             session_id: session_id.to_string(),
+            seed_approvals,
             reply,
         })
         .await
         .and_then(|outcome| outcome)
+    }
+
+    pub(crate) async fn snapshot_session_approvals(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::tool_job::SessionApprovalStore> {
+        self.request(|reply| RootMsg::SnapshotSessionApprovals {
+            session_id: session_id.to_string(),
+            reply,
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(crate) async fn dispatch(
@@ -262,9 +287,14 @@ pub(crate) async fn run(
 
 fn process_root_msg(registry: &mut AgentRegistry, msg: RootMsg) {
     match msg {
-        RootMsg::EnsureLoaded { session_id, reply } => {
-            let outcome = registry.get_or_spawn(&session_id).map_err(|error| error.to_string());
+        RootMsg::EnsureLoaded { session_id, seed_approvals, reply } => {
+            let outcome = registry
+                .get_or_spawn_with_approvals(&session_id, seed_approvals)
+                .map_err(|error| error.to_string());
             let _ = reply.send(outcome);
+        }
+        RootMsg::SnapshotSessionApprovals { session_id, reply } => {
+            let _ = reply.send(registry.snapshot_session_approvals(&session_id));
         }
         RootMsg::Dispatch { session_id, command, reply } => {
             let _ = reply.send(match registry.dispatch(&session_id, &command) {
@@ -311,7 +341,6 @@ fn spawn_subagent_from_request(
             workspace: opts.workspace.as_deref(),
             ephemeral: opts.ephemeral,
             fork: opts.fork,
-            interaction_policy: opts.interaction_policy,
         },
     )?;
     log::info!(

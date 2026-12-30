@@ -11,15 +11,6 @@ use crate::permission::PermissionLevel;
 pub use qaqh_config_schema::policy::SandboxSpec;
 use crate::{ExecSessionId, ToolCallOutcome};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SandboxMode {
-
-    #[default]
-    Main,
-
-    AutonomousSandbox,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCallSource {
 
@@ -179,8 +170,6 @@ pub struct ToolCallContext {
 
     pub permission_level: PermissionLevel,
 
-    pub sandbox: SandboxMode,
-
     pub sandbox_spec: SandboxSpec,
 
     pub exec_default_shell: Option<String>,
@@ -227,7 +216,6 @@ mod tests {
             session_id: "d9a1a320".to_owned(),
             workspace_root: PathBuf::from("/tmp/ws"),
             permission_level: PermissionLevel::ReadOnly,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::workspace_write(PathBuf::from("/tmp/ws")),
             exec_default_shell: None,
             exec_max_output_chars: None,
@@ -252,7 +240,6 @@ mod tests {
             session_id: "d9a1a320".to_owned(),
             workspace_root: PathBuf::from("/tmp/ws"),
             permission_level: PermissionLevel::ReadOnly,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,

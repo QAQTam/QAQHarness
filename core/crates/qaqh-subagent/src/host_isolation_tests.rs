@@ -9,7 +9,7 @@ use std::time::Duration;
 use qaqh_config_schema::policy::PermissionLevel;
 use qaqh_protocol::GoalStatus;
 use qaqh_tool_core::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
 
 use crate::goal::{CreateGoalArgs, CreateGoalTool, GoalHost, GoalView};
@@ -27,7 +27,6 @@ fn ctx(session: &str) -> ToolCallContext {
         session_id: session.to_string(),
         workspace_root: PathBuf::from("/tmp/qaqh-host-isolation"),
         permission_level: PermissionLevel::WorkspaceWrite,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::disabled(),
         exec_default_shell: None,
         exec_max_output_chars: None,
@@ -269,7 +268,6 @@ async fn two_host_sets_route_concurrently_without_cross_contamination() {
                             agent_name: None,
                             context: None,
                             mode: None,
-                            interaction_policy: None,
                         },
                     )
                     .await

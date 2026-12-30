@@ -1,4 +1,4 @@
-use qaqh_protocol::{ContentRef, InteractionPolicy, MemberBackend, SessionId};
+use qaqh_protocol::{ContentRef, MemberBackend, SessionId};
 use qaqh_session::RingingHub;
 use qaqh_protocol::{
     RpcError, TaskState, TaskView, TeamAgentResidency, TeamAgentStatus, TeamInboxSummary,
@@ -117,7 +117,6 @@ pub(super) async fn team(
             member_id: member.member_id.clone(),
             name: member.name.clone(),
             role: member.role.clone(),
-            interaction_policy: policy_from_db(&member.interaction_policy)?,
             backend: MemberBackend::NativeSession,
             head_session_id: SessionId::new(member.head_session_id.clone())
                 .map_err(|error| internal(error.to_string()))?,
@@ -186,18 +185,6 @@ pub(super) async fn team(
             tasks: task_views,
         },
     })
-}
-
-fn policy_from_db(raw: &str) -> Result<InteractionPolicy, RpcError> {
-    match raw {
-        qaqh_session::db::team::INTERACTION_POLICY_INTERACTIVE => {
-            Ok(InteractionPolicy::Interactive)
-        }
-        qaqh_session::db::team::INTERACTION_POLICY_AUTONOMOUS_SANDBOX => {
-            Ok(InteractionPolicy::AutonomousSandbox)
-        }
-        other => Err(internal(format!("unknown interaction policy {other:?}"))),
-    }
 }
 
 fn task_state(state: &str) -> Result<TaskState, RpcError> {

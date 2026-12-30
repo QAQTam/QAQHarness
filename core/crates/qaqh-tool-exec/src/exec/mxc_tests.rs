@@ -16,7 +16,7 @@ use super::mxc_support::{
     CODE_SANDBOX_POLICY_REJECTED, CODE_SANDBOX_TTY_UNSUPPORTED, CODE_SANDBOX_UNAVAILABLE,
 };
 use crate::tool_api::{
-    CancellationToken, SandboxMode, ToolCallContext, ToolCallSource, ToolExecutionError,
+    CancellationToken, ToolCallContext, ToolCallSource, ToolExecutionError,
 };
 
 const TEST_CALL: &str = "mxc-test";
@@ -127,7 +127,6 @@ fn handler_ctx(ws: &Path, sandbox_spec: SandboxSpec) -> ToolCallContext {
         session_id: "mxc-session-test".to_string(),
         workspace_root: ws.to_path_buf(),
         permission_level: qaqh_config_schema::policy::PermissionLevel::ReadOnly,
-        sandbox: SandboxMode::Main,
         sandbox_spec,
         exec_default_shell: None,
         exec_max_output_chars: None,

@@ -74,7 +74,6 @@ mod tests {
             team_id: team.to_string(),
             name: name.to_string(),
             role: role.to_string(),
-            interaction_policy: "interactive".to_string(),
             head_session_id: head.to_string(),
             reply_to_member_id: None,
             created_at_ms: 0,

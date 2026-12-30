@@ -137,13 +137,11 @@ fn sandbox_exec_auto(
 pub fn sandbox_classified_auto(
     invocation: &ToolInvocation,
     context: &ToolCallContext,
-    sandboxed: bool,
     workspace_root: &Path,
 ) -> bool {
     // ① 先算自管理/受保护路径命中（cwd + 命令原文路径片段，含 $()/引号/重定向内部）。
     let self_admin_hit = exec_hits_self_administration_paths(invocation, workspace_root);
-    let eligible = !sandboxed
-        && invocation.tool_name == "exec_command"
+    let eligible = invocation.tool_name == "exec_command"
         && context.permission_level == PermissionLevel::WorkspaceWrite
         && !requests_escalated_execution(&invocation.args);
     let command = invocation
@@ -504,7 +502,6 @@ mod tests {
             session_id: "ses-default-shell".into(),
             workspace_root: ws.clone(),
             permission_level: PermissionLevel::WorkspaceWrite,
-            sandbox: qaqh_tool_core::tool_api::SandboxMode::default(),
             sandbox_spec: spec.clone(),
             exec_default_shell: default_shell.map(str::to_string),
             exec_max_output_chars: None,
@@ -525,7 +522,7 @@ mod tests {
         };
         // lib 单测进程没有 preflight 证明，所以两边都不放行，这里重点验证
         // exec_shell_kind 与 classify_exec_args 在 Posix/PowerShell 上的实际分流一致。
-        let _ = sandbox_classified_auto(&inv, &mk_ctx(Some("bash")), false, &ws);
+        let _ = sandbox_classified_auto(&inv, &mk_ctx(Some("bash")), &ws);
         assert_eq!(
             crate::permission::command_class::classify_exec_args(&inv.args, Some("bash")),
             ExecCommandClass::ReadOnly

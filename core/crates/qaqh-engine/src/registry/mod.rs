@@ -233,7 +233,6 @@ pub(crate) struct SubagentSpawnOptions<'a> {
     pub(crate) ephemeral: bool,
 
     pub(crate) fork: bool,
-    pub(crate) interaction_policy: qaqh_protocol::InteractionPolicy,
 }
 
 impl AgentRegistry {
@@ -389,5 +388,7 @@ pub(crate) fn unix_ms() -> i64 {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+mod approval_fork_tests;
 #[cfg(test)]
 mod tests;

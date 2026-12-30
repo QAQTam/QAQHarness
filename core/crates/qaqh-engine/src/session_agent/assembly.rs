@@ -256,7 +256,6 @@ fn apply_openrouter_responses_facts(
 pub fn tool_policy(
     workspace_root: impl Into<PathBuf>,
     permission_level: u8,
-    sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     trusted_dirs: HashSet<PathBuf>,
     os_sandbox_enabled: bool,
     allow_network: bool,
@@ -281,7 +280,6 @@ pub fn tool_policy(
     ToolPolicySnapshot {
         workspace_root,
         permission_level,
-        sandbox,
         trusted_dirs,
         sandbox_spec,
     }
@@ -289,19 +287,6 @@ pub fn tool_policy(
 
 pub fn tool_defs(manager: &qaqh_tools::workspace::ToolManager) -> Vec<qaqh_tool_core::ToolDef> {
     manager.filtered_defs()
-}
-
-pub fn sandbox_for_policy(
-    policy: Option<qaqh_protocol::InteractionPolicy>,
-) -> qaqh_tools::workspace::tool_api::SandboxMode {
-    match policy {
-        None | Some(qaqh_protocol::InteractionPolicy::Interactive) => {
-            qaqh_tools::workspace::tool_api::SandboxMode::Main
-        }
-        Some(qaqh_protocol::InteractionPolicy::AutonomousSandbox) => {
-            qaqh_tools::workspace::tool_api::SandboxMode::AutonomousSandbox
-        }
-    }
 }
 
 pub fn workspace_root(cwd: Option<String>, fallback: &Path) -> PathBuf {
@@ -322,7 +307,6 @@ pub struct SpawnInput<'a> {
 
     pub global_allowed_tools: Option<Vec<String>>,
     pub permission_level: u8,
-    pub sandbox: qaqh_tools::workspace::tool_api::SandboxMode,
     pub workspace_root: PathBuf,
     pub exec_sessions: Arc<crate::ExecSessionManager>,
 
@@ -333,6 +317,8 @@ pub struct SpawnInput<'a> {
     pub extra_v2_tools: Vec<qaqh_tool_core::v2::ErasedAsyncTool>,
 
     pub trusted_store: Option<std::sync::Arc<qaqh_tools::workspace::TrustedFolderStore>>,
+
+    pub seeded_session_approvals: Option<crate::tool_job::SessionApprovalStore>,
 }
 
 impl<'a> SpawnInput<'a> {
@@ -357,13 +343,13 @@ impl<'a> SpawnInput<'a> {
                 .tool_allowlist_enabled
                 .then(|| config.tool_allowlist.clone()),
             permission_level: config.permission_level,
-            sandbox: qaqh_tools::workspace::tool_api::SandboxMode::Main,
             workspace_root,
             exec_sessions,
             todo_host,
             workspace_resolver: None,
             extra_v2_tools: Vec::new(),
             trusted_store: None,
+            seeded_session_approvals: None,
         })
     }
 }
@@ -402,13 +388,13 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         allowed_tools,
         global_allowed_tools,
         permission_level,
-        sandbox,
         workspace_root,
         exec_sessions,
         todo_host,
         workspace_resolver,
         extra_v2_tools,
         trusted_store,
+        seeded_session_approvals,
     } = input;
 
     let surface = crate::tool_registration::build_session_tool_surface(
@@ -434,7 +420,6 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
     let policy = tool_policy(
         workspace_root.clone(),
         permission_level,
-        sandbox,
         persisted_trusted_dirs,
         config.sandbox.enabled,
         config.sandbox.allow_network,
@@ -452,11 +437,9 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
     crate::tool_surface::filter_defs_for_sandbox(&mut defs, policy.sandbox_spec.enabled);
     let mut provider = provider_spec(config, defs)?.with_ptc_instructions(ptc_instructions);
 
-    if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
-        let (title, source) = owner.title_state();
-        if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
-            crate::session_title::ensure_declared(&mut provider.tools);
-        }
+    let (title, source) = owner.title_state();
+    if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
+        crate::session_title::ensure_declared(&mut provider.tools);
     }
 
     let port = Arc::new(WorkspaceToolPort::new(
@@ -467,6 +450,9 @@ pub fn assemble(input: SpawnInput<'_>) -> Result<Arc<SessionLoop>, String> {
         exec_sessions,
     ));
     port.set_trusted_store(trusted_store);
+    if let Some(store) = seeded_session_approvals {
+        port.restore_session_approvals(store);
+    }
 
     port.install_native_registry(surface.registry);
 

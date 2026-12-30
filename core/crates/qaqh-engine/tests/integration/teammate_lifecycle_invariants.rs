@@ -217,7 +217,6 @@ impl Harness {
                 selection: None,
                 workspace: None,
                 fork: false,
-                interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
             })
             .await
             .expect("spawn teammate")
@@ -563,7 +562,6 @@ async fn teammate_handoff_does_not_false_complete_and_keeps_policy_until_real_fi
         .expect("coder2 member row survives handoff");
     assert_eq!(member.head_session_id, successor);
     assert_eq!(member.team_id, coder.team_id);
-    assert_eq!(member.interaction_policy, "interactive");
     assert_eq!(member.reply_to_member_id.as_deref(), Some(lead.as_str()));
 
     tokio::time::sleep(Duration::from_millis(150)).await;

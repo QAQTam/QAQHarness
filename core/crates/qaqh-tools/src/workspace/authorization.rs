@@ -5,20 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::workspace::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
-
-fn sandbox_within_workspace(
-    resources: &[PathBuf],
-    workspace_root: &Path,
-    workspace_unset: bool,
-    category: crate::workspace::permission::ToolCategory,
-) -> bool {
-    if workspace_unset {
-        return category == crate::workspace::permission::ToolCategory::Read;
-    }
-    crate::workspace::permission::all_within_workspace(resources, workspace_root)
-}
 
 #[derive(Debug, Clone)]
 pub struct ToolInvocation {
@@ -37,8 +25,6 @@ pub enum GrantKind {
 
     UserApproved,
 
-    SandboxAuto,
-
     SandboxClassified,
 }
 
@@ -48,7 +34,6 @@ impl GrantKind {
         match self {
             Self::Auto => "auto",
             Self::UserApproved => "user_approved",
-            Self::SandboxAuto => "sandbox_auto",
             Self::SandboxClassified => "sandbox_classified",
         }
     }
@@ -278,7 +263,6 @@ fn legacy_tool_call_context(
         session_id: invocation.session_id.clone(),
         workspace_root: workspace_root.to_path_buf(),
         permission_level: crate::workspace::permission::PermissionLevel::from_u8(permission_level),
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::for_permission(
             workspace_root.to_path_buf(),
             crate::workspace::permission::PermissionLevel::from_u8(permission_level),
@@ -313,22 +297,11 @@ pub fn admit_with_context(
 ) -> Admission {
 
     let level = context.permission_level;
-    let sandboxed = matches!(context.sandbox, SandboxMode::AutonomousSandbox);
-
-    let workspace_unset = matches!(
-        context
-            .workspace_root
-            .components()
-            .collect::<Vec<_>>()
-            .as_slice(),
-        [] | [std::path::Component::CurDir]
-    );
     let workspace_root = crate::workspace::permission::resolve_target_path(context.workspace_root.clone());
 
     let exec_auto = crate::permission::exec_admission::sandbox_classified_auto(
         &invocation,
         context,
-        sandboxed,
         &workspace_root,
     );
     let decision = if exec_auto
@@ -360,18 +333,6 @@ pub fn admit_with_context(
             );
             resources.sort();
             resources.dedup();
-
-            if sandboxed
-                && invocation.tool_name == "exec_command"
-                && crate::permission::exec_admission::exec_hits_self_administration_paths(
-                    &invocation,
-                    &workspace_root,
-                )
-            {
-                return Admission::Denied(format!(
-                    "teammate autonomous sandbox denied 'exec': session files are host-only"
-                ));
-            }
             let grant = if exec_auto {
                 GrantKind::SandboxClassified
             } else {
@@ -391,74 +352,24 @@ pub fn admit_with_context(
             risk,
             consequence,
         } => {
-            if sandboxed {
-
-                let file_ops = matches!(
-                    category,
-                    crate::workspace::permission::ToolCategory::Read | crate::workspace::permission::ToolCategory::Write
-                );
-
-                let sensitive = paths
-                    .iter()
-                    .any(|path| crate::workspace::permission::is_self_administration_path(path));
-                let writes_skill = category == crate::workspace::permission::ToolCategory::Write
-                    && paths.iter().any(|path| {
-                        crate::workspace::permission::is_skill_instruction_path(
-                            path,
-                            &workspace_root,
-                        )
-                    });
-                if file_ops
-                    && !sensitive
-                    && !writes_skill
-                    // C-03（v27.0.1）：ReadOnly 父会话下不得把写操作静默升级为
-                    // SandboxAuto——只读模式的写必须维持拒绝。
-                    && (category != crate::workspace::permission::ToolCategory::Write
-                        || level != crate::workspace::permission::PermissionLevel::ReadOnly)
-                    && sandbox_within_workspace(&paths, &workspace_root, workspace_unset, category)
-                {
-
-                    let mut resources = crate::workspace::permission::extract_target_paths_in(
-                        &invocation.tool_name,
-                        &invocation.args,
-                        context.workspace_root.as_path(),
-                    );
-                    resources.sort();
-                    resources.dedup();
-                    Admission::Authorized(AuthorizedToolCall::new(
-                        invocation,
-                        resources,
-                        workspace_root,
-                        GrantKind::SandboxAuto,
-                    ))
-                } else {
-
-                    Admission::Denied(format!(
-                        "teammate autonomous sandbox denied '{}': {reason}",
-                        invocation.tool_name
-                    ))
-                }
-            } else {
-
-                let challenge_spec = context
-                    .sandbox_spec
-                    .clone()
-                    .with_trusted_roots(trusted_dirs.iter().cloned());
-                let challenge_context = ToolCallContext {
-                    workspace_root: workspace_root.clone(),
-                    sandbox_spec: challenge_spec,
-                    ..context.clone()
-                };
-                Admission::ApprovalRequired(PermissionChallenge::new(
-                    invocation,
-                    challenge_context,
-                    reason,
-                    paths,
-                    category,
-                    risk,
-                    consequence,
-                ))
-            }
+            let challenge_spec = context
+                .sandbox_spec
+                .clone()
+                .with_trusted_roots(trusted_dirs.iter().cloned());
+            let challenge_context = ToolCallContext {
+                workspace_root: workspace_root.clone(),
+                sandbox_spec: challenge_spec,
+                ..context.clone()
+            };
+            Admission::ApprovalRequired(PermissionChallenge::new(
+                invocation,
+                challenge_context,
+                reason,
+                paths,
+                category,
+                risk,
+                consequence,
+            ))
         }
     }
 }
@@ -938,239 +849,6 @@ mod tests {
         assert!(asks(admission), "session data is self-administration (P1-14/B2 rule 1)");
     }
 
-    fn invoke_with_sandbox(
-        sandbox: SandboxMode,
-        tool: &str,
-        args: serde_json::Value,
-        ws: &std::path::Path,
-        category: crate::workspace::permission::ToolCategory,
-    ) -> Admission {
-        let invocation = ToolInvocation {
-            session_id: "sub-a".into(),
-            call_id: "call-s".into(),
-            tool_name: tool.into(),
-            args,
-            category,
-        };
-        let mut context = legacy_tool_call_context(&invocation, 1, ws);
-        context.sandbox = sandbox;
-        admit_with_context(invocation, &context, &HashSet::new())
-    }
-
-    fn invoke(
-        tool: &str,
-        args: serde_json::Value,
-        ws: &std::path::Path,
-        category: crate::workspace::permission::ToolCategory,
-    ) -> Admission {
-        invoke_with_sandbox(SandboxMode::AutonomousSandbox, tool, args, ws, category)
-    }
-
-    #[test]
-    fn sandbox_denies_workspace_writes_at_read_only_level() {
-        // C-03（v27.0.1）：ReadOnly 父会话下，autonomous sandbox 不得把
-        // AskUser(Write) 静默升级为 SandboxAuto。
-        let ws = std::env::temp_dir().join("qaqh-c03-sandbox-ws");
-        std::fs::create_dir_all(&ws).unwrap();
-        let admission = invoke(
-            "write",
-            serde_json::json!({ "path": ws.join("notes.md") }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Write,
-        );
-        assert!(
-            matches!(admission, Admission::Denied(_)),
-            "expected denied at read-only level"
-        );
-        // 读取保持自动放行（只读模式的合法能力）。
-        let admission = invoke(
-            "read",
-            serde_json::json!({ "path": ws.join("notes.md") }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Read,
-        );
-        assert!(matches!(admission, Admission::Authorized(_)));
-    }
-
-    #[test]
-    fn sandbox_auto_approves_workspace_read_ops_even_at_level_1() {
-        let ws = std::env::temp_dir().join("qaqh-sandbox-a");
-
-        // C-03（v27.0.1）：只读模式下读取保持 SandboxAuto；写操作由
-        // `sandbox_denies_workspace_writes_at_read_only_level` 覆盖为 Denied。
-        let admission = invoke(
-            "read",
-            serde_json::json!({ "path": ws.join("notes.md") }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Read,
-        );
-        assert!(
-            matches!(admission, Admission::Authorized(_)),
-            "expected authorized"
-        );
-    }
-
-    #[test]
-    fn sandbox_denies_cross_workspace_access() {
-        let ws = std::env::temp_dir().join("qaqh-sandbox-b");
-        let outside = std::env::temp_dir().join("qaqh-sandbox-b-outside");
-        let admission = invoke(
-            "write",
-            serde_json::json!({ "path": outside.join("secret.txt") }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Write,
-        );
-        match admission {
-            Admission::Denied(reason) => {
-                assert!(reason.contains("sandbox"), "{reason}");
-            }
-            _other => panic!("cross-workspace write must be denied, got non-denied"),
-        }
-
-        let admission = invoke(
-            "read",
-            serde_json::json!({ "path": outside.join("secret.txt") }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Read,
-        );
-        match admission {
-            Admission::Denied(reason) => {
-                assert!(reason.contains("sandbox"), "{reason}");
-            }
-            _other => panic!("cross-workspace read must be denied in sandbox"),
-        }
-    }
-
-    #[test]
-    fn sandbox_relative_paths_read_approved_write_denied_at_level_1() {
-
-        let ws = std::env::temp_dir().join("qaqh-sandbox-rel");
-        // C-03（v27.0.1）：只读模式下读取保持 SandboxAuto；写操作（含工作区相对
-        // 路径）一律维持 Denied，不再静默升级。
-        let admission = invoke(
-            "read",
-            serde_json::json!({ "path": "src/main.rs" }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Read,
-        );
-        assert!(
-            matches!(admission, Admission::Authorized(_)),
-            "read with a workspace-relative path must be authorized in sandbox"
-        );
-
-        let admission = invoke(
-            "write",
-            serde_json::json!({ "path": "src/main.rs" }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Write,
-        );
-        assert!(
-            matches!(admission, Admission::Denied(_)),
-            "write at read-only level must stay denied in sandbox (C-03)"
-        );
-
-        let admission = invoke(
-            "read",
-            serde_json::json!({ "path": "../qaqh-sandbox-escape.txt" }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Read,
-        );
-        match admission {
-            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
-            _other => panic!("relative read escaping the workspace must stay denied"),
-        }
-
-        let admission = invoke(
-            "write",
-            serde_json::json!({ "path": "../qaqh-sandbox-escape.txt" }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Write,
-        );
-        match admission {
-            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
-            _other => panic!("relative write escaping the workspace must stay denied"),
-        }
-    }
-
-    #[test]
-    fn sandbox_allows_file_ops_when_workspace_is_unset() {
-
-        let anywhere = std::env::temp_dir().join("qaqh-sandbox-nounset-any.txt");
-        for ws in [PathBuf::from(""), PathBuf::from(".")] {
-            let read = invoke(
-                "read",
-                serde_json::json!({ "path": anywhere }),
-                &ws,
-                crate::workspace::permission::ToolCategory::Read,
-            );
-            assert!(
-                matches!(read, Admission::Authorized(_)),
-                "reads stay unconfined when the workspace is unset ({ws:?})"
-            );
-            let write = invoke(
-                "write",
-                serde_json::json!({ "path": anywhere }),
-                &ws,
-                crate::workspace::permission::ToolCategory::Write,
-            );
-            assert!(
-                matches!(write, Admission::Denied(_)),
-                "writes must fail closed when the workspace is unset ({ws:?})"
-            );
-        }
-        for (tool, category) in [
-            ("exec_command", crate::workspace::permission::ToolCategory::Exec),
-            ("web_fetch", crate::workspace::permission::ToolCategory::Net),
-        ] {
-            let admission = invoke(
-                tool,
-                serde_json::json!({ "cmd": "whoami" }),
-                &PathBuf::from("."),
-                category,
-            );
-            assert!(
-                matches!(admission, Admission::Denied(_)),
-                "{tool} must stay denied in sandbox even when the workspace is unset"
-            );
-        }
-    }
-
-    #[test]
-    fn sandbox_denies_skill_file_writes() {
-        let ws = std::env::temp_dir().join("qaqh-sandbox-skill-write");
-        let skill = ws
-            .join(".qaqh")
-            .join("skills")
-            .join("evil")
-            .join("SKILL.md");
-        let admission = invoke(
-            "write",
-            serde_json::json!({ "path": skill }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Write,
-        );
-        match admission {
-            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
-            _other => panic!("skill writes must be denied in the teammate sandbox"),
-        }
-    }
-
-    #[test]
-    fn sandbox_denies_self_administration_files_even_when_workspace_is_unset() {
-
-        let secret = qaqh_config_schema::platform::config_path();
-        let admission = invoke(
-            "read",
-            serde_json::json!({ "path": secret }),
-            &PathBuf::from("."),
-            crate::workspace::permission::ToolCategory::Read,
-        );
-        match admission {
-            Admission::Denied(reason) => assert!(reason.contains("sandbox"), "{reason}"),
-            _other => panic!("self-administration files must stay denied in sandbox"),
-        }
-    }
-
     #[test]
     fn main_agent_reads_outside_workspace_require_approval_except_skip_permissions() {
         let ws = std::env::temp_dir().join("qaqh-read-free-ws");
@@ -1200,45 +878,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn sandbox_denies_exec_and_net() {
-        let ws = std::env::temp_dir().join("qaqh-sandbox-c");
-        for (tool, args) in [
-            ("exec_command", serde_json::json!({ "cmd": "whoami" })),
-            (
-                "web_fetch",
-                serde_json::json!({ "url": "https://example.com" }),
-            ),
-        ] {
-            let category = if tool == "exec_command" {
-                crate::workspace::permission::ToolCategory::Exec
-            } else {
-                crate::workspace::permission::ToolCategory::Net
-            };
-            let admission = invoke(tool, args, &ws, category);
-            assert!(
-                matches!(admission, Admission::Denied(_)),
-                "{tool} must be denied in sandbox, got non-denied"
-            );
-        }
-    }
-
-    #[test]
-    fn non_sandbox_still_requires_approval() {
-
-        let ws = std::env::temp_dir().join("qaqh-sandbox-d");
-        let admission = invoke_with_sandbox(
-            SandboxMode::Main,
-            "write",
-            serde_json::json!({ "path": ws.join("notes.md") }),
-            &ws,
-            crate::workspace::permission::ToolCategory::Write,
-        );
-        assert!(
-            matches!(admission, Admission::ApprovalRequired(_)),
-            "non-sandbox must keep approval path"
-        );
     }
 }

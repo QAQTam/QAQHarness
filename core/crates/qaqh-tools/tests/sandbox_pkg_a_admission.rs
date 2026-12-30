@@ -13,7 +13,7 @@ use std::time::Duration;
 use qaqh_tools::permission::{classify_exec_command, ExecCommandClass, ExecShellKind};
 use qaqh_tools::workspace::authorization::GrantKind;
 use qaqh_tools::workspace::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
 use qaqh_tools::workspace::{
     admit_with_context, Admission, PermissionLevel, ToolCategory, ToolInvocation,
@@ -26,7 +26,6 @@ fn context(ws: &std::path::Path, level: PermissionLevel) -> ToolCallContext {
         session_id: "session-pkg-a-admission".into(),
         workspace_root: ws.to_path_buf(),
         permission_level: level,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::for_permission(ws.to_path_buf(), level, true),
         exec_default_shell: None,
         exec_max_output_chars: None,
@@ -316,18 +315,6 @@ fn admission_order_and_unclassified_proof_end_to_end() {
                 json!({ "cmd": "rg foo > out.txt", "shell": "bash" }),
             ),
             "with-proof spec whose backend resolves to bare execution must ask",
-        );
-        let mut autonomous_context = context(ws, PermissionLevel::WorkspaceWrite);
-        autonomous_context.sandbox = SandboxMode::AutonomousSandbox;
-        assert!(
-            matches!(
-                admit_args(
-                    autonomous_context,
-                    json!({ "cmd": "rg $(echo x)", "shell": "bash" }),
-                ),
-                Admission::Denied(_)
-            ),
-            "with-proof autonomous sandbox mode must keep denying exec"
         );
         assert_asks(
             admit_exec(ws, PermissionLevel::ReadOnly, "rg foo src", Some("bash")),

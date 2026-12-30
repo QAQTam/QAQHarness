@@ -10,7 +10,7 @@ use qaqh_tools::workspace::permission::{PermissionLevel, ToolCategory};
 use qaqh_engine::tool_registration::build_tool_manager;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
 
 fn ctx_for(ws: PathBuf) -> ToolCallContext {
@@ -20,7 +20,6 @@ fn ctx_for(ws: PathBuf) -> ToolCallContext {
         session_id: "sess_safety".into(),
         workspace_root: ws.clone(),
         permission_level: level,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::for_permission(ws, level, false),
         exec_default_shell: None,
         exec_max_output_chars: None,

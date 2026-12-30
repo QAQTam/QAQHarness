@@ -238,11 +238,27 @@ impl RootDirectory {
     }
 
     pub(crate) async fn ensure_loaded(self: &Arc<Self>, session_id: &str) -> Result<(), String> {
+        self.ensure_loaded_with_approvals(session_id, None).await
+    }
+
+    pub(crate) async fn ensure_loaded_with_approvals(
+        self: &Arc<Self>,
+        session_id: &str,
+        seed_approvals: Option<crate::tool_job::SessionApprovalStore>,
+    ) -> Result<(), String> {
         let root = self.root_of(session_id)?;
         self.ensure_tree(&root)
             .map_err(|error| error.to_string())?
-            .ensure_loaded(session_id)
+            .ensure_loaded_with_approvals(session_id, seed_approvals)
             .await
+    }
+
+    pub(crate) async fn snapshot_session_approvals(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Option<crate::tool_job::SessionApprovalStore> {
+        let (handle, _) = self.existing_tree_of(session_id)?;
+        handle.snapshot_session_approvals(session_id).await
     }
 
     pub(crate) async fn spawn_subagent(
@@ -253,7 +269,6 @@ impl RootDirectory {
         selection: Option<&qaqh_config_schema::provider::ModelSelection>,
         workspace: Option<&str>,
         fork: bool,
-        interaction_policy: qaqh_protocol::InteractionPolicy,
     ) -> QaqhResult<crate::registry::SpawnedSubagentInfo> {
         let root = self.root_of(parent_session_id)?;
         self.ensure_tree(&root)?
@@ -267,7 +282,6 @@ impl RootDirectory {
                     .map(str::to_string),
                 ephemeral: false,
                 fork,
-                interaction_policy,
             })
             .await
     }

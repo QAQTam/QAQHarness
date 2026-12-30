@@ -8,7 +8,7 @@ use qaqh_tools::workspace::execution::AuditCausalSeed;
 use qaqh_engine::tool_registration::build_tool_manager;
 use qaqh_tools::workspace::todo::MemoryTodoHost;
 use qaqh_tools::workspace::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
 use qaqh_tools::workspace::{
     Admission, PermissionLevel, ToolCategory, ToolInvocation, ToolManager, ToolRisk,
@@ -357,7 +357,6 @@ fn execute_call(options: CallOptions) -> i32 {
         session_id: session_id.clone(),
         workspace_root,
         permission_level,
-        sandbox: SandboxMode::Main,
         sandbox_spec,
         exec_default_shell: None,
         exec_max_output_chars: None,

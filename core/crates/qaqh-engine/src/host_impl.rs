@@ -59,7 +59,6 @@ impl SubagentHost for QaqhService {
                 selection,
                 workspace,
                 fork,
-                interaction_policy,
             } = request;
 
             let spawned = self
@@ -71,7 +70,6 @@ impl SubagentHost for QaqhService {
                     selection,
                     workspace,
                     fork,
-                    interaction_policy,
                 )
                 .await
                 .map_err(|error| error.to_string())?;

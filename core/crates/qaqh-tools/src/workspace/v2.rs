@@ -411,7 +411,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec};
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxSpec};
     use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
 
     fn ctx() -> Arc<ToolCallContext> {
@@ -420,7 +420,6 @@ mod tests {
             session_id: "s1".to_owned(),
             workspace_root: std::env::temp_dir(),
             permission_level: qaqh_tool_core::permission::PermissionLevel::WorkspaceWrite,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::workspace_write(std::env::temp_dir()),
             exec_default_shell: None,
             exec_max_output_chars: None,

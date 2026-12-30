@@ -376,14 +376,13 @@ impl ExecAskResult {
 
 #[cfg(test)]
 pub(super) fn exec_ask_user(args: &Value) -> ExecAskResult {
-    use crate::workspace::tool_api::{SandboxMode, ToolCallSource};
+    use crate::workspace::tool_api::{ToolCallSource};
 
     let ctx = crate::workspace::tool_api::ToolCallContext {
         call_id: "ask-compat".to_string(),
         session_id: String::new(),
         workspace_root: std::path::PathBuf::from("."),
         permission_level: crate::workspace::permission::PermissionLevel::from_u8(0),
-        sandbox: SandboxMode::Main,
         sandbox_spec: crate::workspace::tool_api::SandboxSpec::workspace_write(std::path::PathBuf::from(".")),
         exec_default_shell: None,
         exec_max_output_chars: None,

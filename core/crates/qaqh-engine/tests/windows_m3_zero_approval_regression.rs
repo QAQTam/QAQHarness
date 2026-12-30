@@ -32,7 +32,7 @@ use qaqh_tool_exec::exec_session::{
     ExecSessionManager, ExecSessionPublisher, ExecSessionStart, ExecSessionView, iso_pty_session,
 };
 use qaqh_tools::workspace::tool_api::{
-    CancellationToken, SandboxMode, ToolCallContext, ToolCallSource,
+    CancellationToken, ToolCallContext, ToolCallSource,
 };
 use qaqh_tools::workspace::{
     Admission, PermissionLevel, ToolCategory, ToolInvocation, admit_with_context,
@@ -72,7 +72,6 @@ fn make_ctx(ws: &Path, session_id: &str) -> ToolCallContext {
         session_id: session_id.into(),
         workspace_root: ws.to_path_buf(),
         permission_level: PermissionLevel::WorkspaceWrite,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::for_permission(
             ws.to_path_buf(),
             PermissionLevel::WorkspaceWrite,

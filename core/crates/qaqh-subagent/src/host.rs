@@ -72,7 +72,6 @@ pub struct ListedAgent {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    pub interaction_policy: String,
     pub head_session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_member_id: Option<String>,
@@ -94,7 +93,6 @@ pub struct SpawnSubagentRequest<'a> {
     pub workspace: Option<&'a str>,
 
     pub fork: bool,
-    pub interaction_policy: qaqh_protocol::InteractionPolicy,
 }
 
 #[derive(Debug, Clone)]

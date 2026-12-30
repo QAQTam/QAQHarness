@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::workspace::permission::PermissionLevel;
-use crate::workspace::tool_api::{CancellationToken, SandboxMode, ToolCallContext, ToolCallSource};
+use crate::workspace::tool_api::{CancellationToken, ToolCallContext, ToolCallSource};
 
 #[derive(Debug)]
 pub struct ToolExecResult {
@@ -75,7 +75,7 @@ pub async fn execute_with_context(
                 error.code(),
                 Some(&error.to_string()),
                 Some(ctx.permission_level),
-                matches!(ctx.sandbox, Some(SandboxMode::AutonomousSandbox)),
+                false,
                 started,
             );
             return failure(&resolved_name, error);
@@ -122,7 +122,6 @@ pub async fn execute_with_context(
                 session_id: ctx.session_id.clone(),
                 workspace_root: context_workspace.clone(),
                 permission_level,
-                sandbox: ctx.sandbox.unwrap_or(SandboxMode::Main),
                 sandbox_spec: crate::workspace::tool_api::SandboxSpec::for_permission(
                     context_workspace,
                     permission_level,
@@ -162,7 +161,7 @@ pub async fn execute_with_context(
                 error.code(),
                 Some(challenge.reason()),
                 Some(ctx.permission_level),
-                matches!(ctx.sandbox, Some(SandboxMode::AutonomousSandbox)),
+                false,
                 started,
             );
             failure(&resolved_name, error)
@@ -177,7 +176,7 @@ pub async fn execute_with_context(
                 error.code(),
                 Some(&reason),
                 Some(ctx.permission_level),
-                matches!(ctx.sandbox, Some(SandboxMode::AutonomousSandbox)),
+                false,
                 started,
             );
             failure(&resolved_name, error)
@@ -275,7 +274,7 @@ pub async fn dispatch_authorized_v2_with_causal(
     let started = Instant::now();
     let (invocation, mut authorized_resources, authorized_workspace, grant) = call.into_parts();
     let pre_bind_level = Some(context.permission_level as u8).filter(|level| *level > 0);
-    let is_autonomous_sandbox = matches!(context.sandbox, SandboxMode::AutonomousSandbox);
+    let is_autonomous_sandbox = false;
     let name = invocation.tool_name.clone();
 
     let registry = {
@@ -746,7 +745,6 @@ mod tests {
             session_id: session_id.to_owned(),
             workspace_root,
             permission_level: PermissionLevel::SkipPermissions,
-            sandbox: SandboxMode::Main,
             sandbox_spec: crate::workspace::tool_api::SandboxSpec::for_permission(
                 std::path::PathBuf::from("."),
                 PermissionLevel::SkipPermissions,

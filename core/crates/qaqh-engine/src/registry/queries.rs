@@ -55,10 +55,6 @@ impl AgentRegistry {
                 member_id: member.member_id.clone(),
                 name: member.name.clone(),
                 role: Some(member.role.clone()),
-                interaction_policy: crate::team::router::policy_to_str(
-                    member.interaction_policy,
-                )
-                .to_string(),
                 head_session_id: member.head_session_id.clone(),
                 reply_to_member_id: member.reply_to_member_id.clone(),
                 status,

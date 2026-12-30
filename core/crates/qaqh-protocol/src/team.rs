@@ -102,17 +102,6 @@ pub struct TodoListSnapshot {
     pub counts: TodoCountsView,
 }
 
-/// 成员交互策略（`ADR-0053`：显式取代旧父权硬拒）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InteractionPolicy {
-    /// 默认：受限动作经 `InteractionBroker` 向前端上送审批 / Ask。
-    #[default]
-    Interactive,
-    /// 显式声明的无人值守自主沙箱（受限工具直接拒绝，不上送审批）。
-    AutonomousSandbox,
-}
-
 /// 成员执行后端（`ADR-0069`：原生 SessionLoop 与 ACP Agent 两条一等通道）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,8 +150,6 @@ pub struct TeammateView {
     pub name: String,
     /// 角色（`lead` / `teammate` 或自定义）。
     pub role: String,
-    /// 交互策略。
-    pub interaction_policy: InteractionPolicy,
     /// 执行后端。
     pub backend: MemberBackend,
     /// 当前链头会话 id（handoff 后指向后继）。

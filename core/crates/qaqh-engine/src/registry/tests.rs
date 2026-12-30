@@ -112,7 +112,6 @@ fn team_member(
         member_id: member_id.to_string(),
         name: name.to_string(),
         role: if reply_to.is_none() { "lead" } else { "teammate" }.to_string(),
-        interaction_policy: qaqh_protocol::InteractionPolicy::Interactive,
         head_session_id: head_session_id.to_string(),
         reply_to_member_id: reply_to.map(str::to_string),
         created_at_ms: unix_ms(),

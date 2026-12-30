@@ -13,7 +13,7 @@ use qaqh_tool_fs::FileRuntime;
 use qaqh_tool_fs::file_mutate::{WriteArgs, WriteTool};
 use qaqh_tool_fs::file_query::{ReadArgs, ReadTool};
 use qaqh_tool_fs::tool_api::{
-    CancellationToken, SandboxMode, ToolCallContext, ToolCallSource,
+    CancellationToken, ToolCallContext, ToolCallSource,
 };
 
 fn configure_helper_exe() {
@@ -28,7 +28,6 @@ fn sandbox_ctx(workspace: &Path, session_id: &str) -> ToolCallContext {
         session_id: session_id.to_owned(),
         workspace_root: workspace.to_path_buf(),
         permission_level: PermissionLevel::WorkspaceWrite,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec {
             enabled: true,
             backend: SandboxBackend::WindowsProcessContainer,

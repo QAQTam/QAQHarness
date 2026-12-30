@@ -460,7 +460,6 @@
             member_id: member_id.into(),
             name: name.into(),
             role: role.into(),
-            interaction_policy: crate::protocol::InteractionPolicy::Interactive,
             backend: crate::protocol::MemberBackend::NativeSession,
             head_session_id: crate::protocol::SessionId::new(head).expect("head id"),
             reply_to_member_id: reply_to.map(str::to_owned),

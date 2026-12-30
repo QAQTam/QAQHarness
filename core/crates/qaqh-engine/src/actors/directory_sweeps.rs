@@ -172,7 +172,6 @@ impl RootDirectory {
                 name: member.name,
                 previous_session_id: sealed_session_id,
                 new_session_id: successor_session_id,
-                interaction_policy: member.interaction_policy,
             };
             self.owners
                 .get_or_create(&snapshot.sealed)
@@ -180,7 +179,11 @@ impl RootDirectory {
             self.owners.get_or_create(&successor_id).publish(event);
         }
 
-        if let Err(error) = self.ensure_loaded(&successor_id).await {
+        let seed_approvals = self.snapshot_session_approvals(&snapshot.sealed).await;
+        if let Err(error) = self
+            .ensure_loaded_with_approvals(&successor_id, seed_approvals)
+            .await
+        {
             if let Some(ref member) = member {
                 self.revert_member_head(member, &successor_id, &snapshot.sealed);
             }

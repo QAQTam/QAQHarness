@@ -349,7 +349,7 @@ fn schema_descriptions_are_clean_and_telegraphic() {
 #[tokio::test]
 async fn tool_load_catalog_is_compact_and_does_not_promote_surface() {
     use std::sync::Arc;
-    use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+    use qaqh_tool_core::tool_api::{CancellationToken, SandboxSpec, ToolCallSource};
     use qaqh_tool_core::v2::{ErasedAsyncTool, ToolArtifact};
     use qaqh_tool_core::ToolCallContext;
     use qaqh_tools::workspace::todo::MemoryTodoHost;
@@ -365,7 +365,6 @@ async fn tool_load_catalog_is_compact_and_does_not_promote_surface() {
         session_id: "s1".to_owned(),
         workspace_root: std::env::temp_dir(),
         permission_level: qaqh_tool_core::permission::PermissionLevel::WorkspaceWrite,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::workspace_write(std::env::temp_dir()),
         exec_default_shell: None,
         exec_max_output_chars: None,

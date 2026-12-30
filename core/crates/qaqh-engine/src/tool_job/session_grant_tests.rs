@@ -16,7 +16,7 @@ use qaqh_config_schema::policy::NetworkPolicy;
 use qaqh_protocol::{PermissionGrantScope, PermissionRequestView};
 use qaqh_tools::workspace::permission::ToolCategory;
 use qaqh_tools::workspace::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
 use qaqh_tools::workspace::{
     Admission, PermissionChallenge, PermissionLevel, PermissionRisk, ToolInvocation,
@@ -50,7 +50,6 @@ fn context(workspace_root: &Path) -> ToolCallContext {
         session_id: SESSION_ID.to_string(),
         workspace_root: workspace_root.to_path_buf(),
         permission_level: PermissionLevel::WorkspaceWrite,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::for_permission(
             workspace_root.to_path_buf(),
             PermissionLevel::WorkspaceWrite,

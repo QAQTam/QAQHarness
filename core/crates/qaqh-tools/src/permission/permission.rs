@@ -405,29 +405,6 @@ pub fn needs_permission(
         return PermissionDecision::AutoApprove;
     }
 
-    // C-03（v27.0.1）：ReadOnly 会话派生 `autonomous_sandbox` teammate 会在
-    // authorization 侧获得无感工作区写（AskUser(Write) → SandboxAuto 静默升级），
-    // 等效绕过只读模式；派生前必须经用户确认。
-    if tool_name == "spawn_teammate"
-        && level == PermissionLevel::ReadOnly
-        && args
-            .get("interaction_policy")
-            .and_then(serde_json::Value::as_str)
-            == Some("autonomous_sandbox")
-    {
-        return PermissionDecision::AskUser {
-            reason: "read-only mode: spawning an autonomous-sandbox teammate would grant \
-                     unattended workspace-write capabilities; confirmation required."
-                .to_string(),
-            paths: Vec::new(),
-            category: ToolCategory::Exec,
-            risk: PermissionRisk::High,
-            consequence: "The teammate runs unattended and its workspace writes are \
-                          auto-approved by the sandbox, bypassing read-only mode."
-                .to_string(),
-        };
-    }
-
     if matches!(
         tool_name,
         "spawn_teammate"
@@ -886,35 +863,6 @@ mod tests {
                 "normal workspace write {target} must stay auto-approved"
             );
         }
-    }
-
-    #[test]
-    fn autonomous_sandbox_teammate_spawn_is_gated_in_read_only_mode() {
-        // C-03（v27.0.1）：ReadOnly 会话派生 `autonomous_sandbox` teammate 会在
-        // authorization 侧获得无感工作区写（SandboxAuto 升级），必须先经用户确认；
-        // interactive 派生保持放行。
-        let interactive = needs_permission(
-            PermissionLevel::ReadOnly,
-            "spawn_teammate",
-            &serde_json::json!({"task_description": "x"}),
-            Path::new("."),
-            &HashSet::new(),
-            ToolCategory::Exec,
-        );
-        assert!(matches!(interactive, PermissionDecision::AutoApprove));
-
-        let autonomous = needs_permission(
-            PermissionLevel::ReadOnly,
-            "spawn_teammate",
-            &serde_json::json!({"task_description": "x", "interaction_policy": "autonomous_sandbox"}),
-            Path::new("."),
-            &HashSet::new(),
-            ToolCategory::Exec,
-        );
-        assert!(
-            matches!(autonomous, PermissionDecision::AskUser { .. }),
-            "read-only session must not silently spawn an autonomous-sandbox teammate"
-        );
     }
 
     #[test]

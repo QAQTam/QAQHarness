@@ -1926,7 +1926,7 @@ mod tests {
         use crate::exec_session::resource_guard::guard_test_support::ConfigGuard;
         use crate::exec_session::resource_guard::ResourceGuardConfig;
         use qaqh_tool_core::permission::PermissionLevel;
-        use qaqh_tool_core::tool_api::{CancellationToken, SandboxMode, SandboxSpec, ToolCallSource};
+        use qaqh_tool_core::tool_api::{CancellationToken, SandboxSpec, ToolCallSource};
         use qaqh_tool_core::v2::{ErrorDetail, ErrorStage};
 
         if !super::super::resource_guard::guard_test_support::systemd_user_scope_available() {
@@ -1954,7 +1954,6 @@ mod tests {
             session_id: "SES-GUARD".into(),
             workspace_root: std::env::temp_dir(),
             permission_level: PermissionLevel::WorkspaceWrite,
-            sandbox: SandboxMode::Main,
             sandbox_spec: SandboxSpec::disabled(),
             exec_default_shell: None,
             exec_max_output_chars: None,

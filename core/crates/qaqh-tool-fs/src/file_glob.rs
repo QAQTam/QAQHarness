@@ -234,7 +234,6 @@ mod tests {
             session_id: "glob-test-session".to_string(),
             workspace_root: root.to_path_buf(),
             permission_level: qaqh_config_schema::policy::PermissionLevel::ReadOnly,
-            sandbox: crate::tool_api::SandboxMode::Main,
             sandbox_spec: crate::tool_api::SandboxSpec::workspace_write(root.to_path_buf()),
             exec_default_shell: None,
             exec_max_output_chars: None,

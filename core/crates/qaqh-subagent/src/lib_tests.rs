@@ -133,7 +133,6 @@ fn spawn_subagent_schema_exposes_only_the_llm_facing_params() {
         "agent_name",
         "context",
         "mode",
-        "interaction_policy",
     ];
     assert_eq!(properties.len(), expected.len());
     for key in expected {
@@ -225,7 +224,6 @@ async fn missing_task_keeps_the_legacy_error_code() {
         session_id: "parent-seed".to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/workspace"),
         permission_level: qaqh_config_schema::policy::PermissionLevel::SkipPermissions,
-        sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::workspace_write(
             std::path::PathBuf::from("/tmp/workspace"),
         ),
@@ -246,7 +244,6 @@ async fn missing_task_keeps_the_legacy_error_code() {
                 agent_name: None,
                 context: None,
                 mode: None,
-                interaction_policy: None,
             },
         )
         .await
@@ -270,7 +267,6 @@ fn listed_agent(name: &str, member: &str, answer: Option<&str>) -> ListedAgent {
         member_id: member.to_string(),
         name: name.to_string(),
         role: None,
-        interaction_policy: "interactive".to_string(),
         head_session_id: member.to_string(),
         reply_to_member_id: Some("m-lead".to_string()),
         status: ListedAgentStatus::Completed,
@@ -410,7 +406,6 @@ impl DeliverySpyHost {
             member_id: member_id.to_string(),
             name: name.to_string(),
             role: None,
-            interaction_policy: "interactive".to_string(),
             head_session_id: member_id.to_string(),
             reply_to_member_id: Some("root-1".to_string()),
             status: ListedAgentStatus::Running,
@@ -490,7 +485,6 @@ fn collab_ctx(session: &str) -> ToolCallContext {
         session_id: session.to_string(),
         workspace_root: std::path::PathBuf::from("/tmp/qaqh-subagent-tests"),
         permission_level: qaqh_config_schema::policy::PermissionLevel::WorkspaceWrite,
-        sandbox: qaqh_tool_core::tool_api::SandboxMode::Main,
         sandbox_spec: qaqh_tool_core::tool_api::SandboxSpec::disabled(),
         exec_default_shell: None,
         exec_max_output_chars: None,
@@ -557,7 +551,6 @@ async fn default_spawn_name_skips_taken_siblings() {
         agent_name: None,
         context: None,
         mode: None,
-        interaction_policy: None,
     };
     let first = tool
         .execute(&collab_ctx("root-1"), args())
@@ -586,7 +579,6 @@ async fn explicit_spawn_name_passes_through_untouched() {
                 agent_name: Some("worker".to_string()),
                 context: None,
                 mode: None,
-                interaction_policy: Some(SpawnInteractionPolicy::AutonomousSandbox),
             },
         )
         .await

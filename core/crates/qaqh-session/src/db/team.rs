@@ -530,8 +530,6 @@ pub fn task_cancel(
 
 pub const MEMBER_ROLE_LEAD: &str = "lead";
 pub const MEMBER_ROLE_TEAMMATE: &str = "teammate";
-pub const INTERACTION_POLICY_INTERACTIVE: &str = "interactive";
-pub const INTERACTION_POLICY_AUTONOMOUS_SANDBOX: &str = "autonomous_sandbox";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamRow {
@@ -554,7 +552,6 @@ pub struct TeamMemberRow {
     pub team_id: String,
     pub name: String,
     pub role: String,
-    pub interaction_policy: String,
     pub head_session_id: String,
     pub reply_to_member_id: Option<String>,
     pub created_at_ms: i64,
@@ -567,7 +564,6 @@ pub struct NewTeamMember<'a> {
     pub team_id: &'a str,
     pub name: &'a str,
     pub role: &'a str,
-    pub interaction_policy: &'a str,
     pub head_session_id: &'a str,
     pub reply_to_member_id: Option<&'a str>,
     pub created_at_ms: i64,
@@ -618,7 +614,7 @@ pub fn team_delete(conn: &Connection, team_id: &str) -> rusqlite::Result<usize> 
     conn.execute("DELETE FROM teams WHERE team_id = ?1", [team_id])
 }
 
-const MEMBER_COLUMNS: &str = "member_id, team_id, name, role, interaction_policy,
+const MEMBER_COLUMNS: &str = "member_id, team_id, name, role,
     head_session_id, reply_to_member_id, created_at_ms, updated_at_ms";
 
 fn map_member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeamMemberRow> {
@@ -627,26 +623,24 @@ fn map_member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeamMemberRow> {
         team_id: row.get(1)?,
         name: row.get(2)?,
         role: row.get(3)?,
-        interaction_policy: row.get(4)?,
-        head_session_id: row.get(5)?,
-        reply_to_member_id: row.get(6)?,
-        created_at_ms: row.get(7)?,
-        updated_at_ms: row.get(8)?,
+        head_session_id: row.get(4)?,
+        reply_to_member_id: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
     })
 }
 
 pub fn member_insert(conn: &Connection, member: &NewTeamMember<'_>) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO team_members
-            (member_id, team_id, name, role, interaction_policy, head_session_id,
+            (member_id, team_id, name, role, head_session_id,
              reply_to_member_id, created_at_ms, updated_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
         params![
             member.member_id,
             member.team_id,
             member.name,
             member.role,
-            member.interaction_policy,
             member.head_session_id,
             member.reply_to_member_id,
             member.created_at_ms,
@@ -765,7 +759,6 @@ mod tests {
                 team_id: "team-1",
                 name: "lead",
                 role: MEMBER_ROLE_LEAD,
-                interaction_policy: INTERACTION_POLICY_INTERACTIVE,
                 head_session_id: "ses-lead",
                 reply_to_member_id: None,
                 created_at_ms: 0,
@@ -779,7 +772,6 @@ mod tests {
                 team_id: "team-1",
                 name: "worker",
                 role: MEMBER_ROLE_TEAMMATE,
-                interaction_policy: INTERACTION_POLICY_AUTONOMOUS_SANDBOX,
                 head_session_id: "ses-b",
                 reply_to_member_id: Some("m-lead"),
                 created_at_ms: 0,

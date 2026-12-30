@@ -417,6 +417,12 @@ impl SessionLoop {
         self.weak_self.get().and_then(std::sync::Weak::upgrade)
     }
 
+    pub(crate) fn snapshot_session_approvals(
+        &self,
+    ) -> crate::tool_job::SessionApprovalStore {
+        self.port.snapshot_session_approvals()
+    }
+
     pub fn reload_runtime(
         &self,
         tool_mode: &str,
@@ -425,7 +431,6 @@ impl SessionLoop {
         allowed_tools: Vec<String>,
         global_allowed_tools: Option<Vec<String>>,
     ) {
-        let sandbox = policy.sandbox;
         *self
             .cwd
             .write()
@@ -452,11 +457,9 @@ impl SessionLoop {
 
             crate::handoff::ensure_declared(&mut spec.tools);
 
-            if sandbox == qaqh_tools::workspace::tool_api::SandboxMode::Main {
-                let (title, source) = self.owner.title_state();
-                if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
-                    crate::session_title::ensure_declared(&mut spec.tools);
-                }
+            let (title, source) = self.owner.title_state();
+            if crate::session_title::should_declare(title.as_deref(), source.as_deref()) {
+                crate::session_title::ensure_declared(&mut spec.tools);
             }
         }
         *self

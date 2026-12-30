@@ -9,7 +9,7 @@ use std::time::Duration;
 use qaqh_gitx::tools::GitxHost;
 use qaqh_config_schema::policy::PermissionLevel;
 use qaqh_tool_core::tool_api::{
-    CancellationToken, SandboxMode, SandboxSpec, ToolCallContext, ToolCallSource,
+    CancellationToken, SandboxSpec, ToolCallContext, ToolCallSource,
 };
 
 struct RecordingHost {
@@ -54,7 +54,6 @@ fn model_ctx(session_id: &str) -> Arc<ToolCallContext> {
         session_id: session_id.to_string(),
         workspace_root: PathBuf::from("/tmp/qaqh-gitx-iso"),
         permission_level: PermissionLevel::WorkspaceWrite,
-        sandbox: SandboxMode::Main,
         sandbox_spec: SandboxSpec::disabled(),
         exec_default_shell: None,
         exec_max_output_chars: None,

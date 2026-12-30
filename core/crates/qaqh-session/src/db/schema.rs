@@ -3,9 +3,9 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use super::DbError;
 
-pub const SCHEMA_VERSION: u32 = 28;
+pub const SCHEMA_VERSION: u32 = 29;
 
-pub const MIN_SUPPORTED_SCHEMA: u32 = 28;
+pub const MIN_SUPPORTED_SCHEMA: u32 = 29;
 
 const DDL: &str = r#"
 CREATE TABLE sessions (
@@ -200,7 +200,6 @@ CREATE TABLE team_members (
     team_id            TEXT NOT NULL REFERENCES teams(team_id) ON DELETE CASCADE,
     name               TEXT NOT NULL,
     role               TEXT NOT NULL,
-    interaction_policy TEXT NOT NULL,
     head_session_id    TEXT NOT NULL,
     reply_to_member_id TEXT,
     created_at_ms      INTEGER NOT NULL,
