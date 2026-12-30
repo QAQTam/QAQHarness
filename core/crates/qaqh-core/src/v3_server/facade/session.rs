@@ -250,6 +250,8 @@ impl SkeletonSession {
             WorkspaceRequest::Create { .. }
                 | WorkspaceRequest::Rename { .. }
                 | WorkspaceRequest::Delete { .. }
+                | WorkspaceRequest::Clone { .. }
+                | WorkspaceRequest::CancelClone { .. }
         ) {
             context.identity.require_owner("Workspace::Mutate")?;
         }

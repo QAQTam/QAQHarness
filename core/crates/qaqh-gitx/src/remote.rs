@@ -7,9 +7,264 @@ use std::time::Duration;
 use qaqh_protocol::{GitRemoteTransport, GitRemoteView};
 
 use crate::error::{GitxError, Result};
-use crate::git::{canonical_worktree_root, current_branch, rev_parse_commit, run_git, run_git_network, sanitize_git_text};
+use crate::git::{
+    canonical_worktree_root, current_branch, rev_parse_commit, run_git, run_git_network,
+    run_git_network_cancellable, sanitize_git_text,
+};
 
 pub const DEFAULT_NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_CLONE_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+pub const DEFAULT_CLONE_TOTAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneProgress {
+    pub percent: Option<u8>,
+    pub stage: String,
+}
+
+/// 严格校验克隆 URL：阻断选项注入与危险协议（仅放行 `https://`、`ssh://` 与 SCP 风格 SSH）。
+pub fn validate_clone_url(raw: &str) -> Result<GitRemoteView> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid clone URL: {}", sanitize_git_text(trimmed)),
+        )));
+    }
+    let (sanitized, host, repo_slug, transport) = parse_remote_url(trimmed);
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = match transport {
+        GitRemoteTransport::Https => lower.starts_with("https://") && host.is_some(),
+        GitRemoteTransport::Ssh => {
+            (lower.starts_with("ssh://") || !lower.contains("://")) && host.is_some()
+        }
+        GitRemoteTransport::Other => false,
+    };
+    if !allowed {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "unsupported clone URL scheme (only https/ssh allowed): {}",
+                sanitize_git_text(trimmed)
+            ),
+        )));
+    }
+    Ok(GitRemoteView {
+        name: "origin".to_owned(),
+        fetch_url: sanitized.clone(),
+        push_url: sanitized,
+        host,
+        repo_slug,
+        transport,
+    })
+}
+
+/// 解析 `git clone --progress` 的单行 stderr 进度（如 `Receiving objects:  42% (420/1000)`）。
+pub fn parse_git_progress_line(raw: &str) -> Option<CloneProgress> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("Cloning into ") {
+        return Some(CloneProgress {
+            percent: None,
+            stage: "Cloning into".to_owned(),
+        });
+    }
+    let (stage_raw, rest) = trimmed.split_once(':')?;
+    let stage = stage_raw.trim();
+    if stage.is_empty() || stage.len() > 48 {
+        return None;
+    }
+    let known = matches!(
+        stage,
+        "Enumerating objects"
+            | "Counting objects"
+            | "Compressing objects"
+            | "Receiving objects"
+            | "Resolving deltas"
+            | "Updating files"
+            | "Checking out files"
+    );
+    if !known {
+        return None;
+    }
+    let percent = rest.split('%').next().and_then(|before| {
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        digits.parse::<u8>().ok().filter(|p| *p <= 100)
+    });
+    Some(CloneProgress {
+        percent,
+        stage: stage.to_owned(),
+    })
+}
+
+/// 可取消、带进度回调的原子仓库克隆（先落同父目录 `.qaqh-clone-<tag>.tmp`，成功后原子 rename）。
+#[allow(clippy::too_many_arguments)]
+pub fn clone_repo(
+    url: &str,
+    target_dir: &Path,
+    branch: Option<&str>,
+    depth: Option<u32>,
+    temp_tag: &str,
+    credential_helper: Option<(&str, &Path)>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &(dyn Fn(CloneProgress) + Send + Sync),
+) -> Result<()> {
+    let _ = validate_clone_url(url)?;
+    clone_repo_inner(
+        url,
+        target_dir,
+        branch,
+        depth,
+        temp_tag,
+        credential_helper,
+        cancel,
+        on_progress,
+        DEFAULT_CLONE_IDLE_TIMEOUT,
+        DEFAULT_CLONE_TOTAL_TIMEOUT,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clone_repo_inner(
+    url: &str,
+    target_dir: &Path,
+    branch: Option<&str>,
+    depth: Option<u32>,
+    temp_tag: &str,
+    credential_helper: Option<(&str, &Path)>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &(dyn Fn(CloneProgress) + Send + Sync),
+    idle_timeout: Duration,
+    total_timeout: Duration,
+) -> Result<()> {
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+
+    if target_dir.as_os_str().is_empty() {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "clone target_dir must not be empty",
+        )));
+    }
+    let parent = target_dir.parent().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| {
+        GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("clone target_dir has no parent directory: {}", target_dir.display()),
+        ))
+    })?;
+    if !parent.is_dir() {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("clone parent directory does not exist: {}", parent.display()),
+        )));
+    }
+    if target_dir.exists() {
+        return Err(GitxError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("clone target_dir already exists: {}", target_dir.display()),
+        )));
+    }
+    let branch_owned = match branch {
+        Some(b) => Some(validate_arg_token(b, "branch name")?),
+        None => None,
+    };
+    let depth_str = match depth {
+        Some(0) => {
+            return Err(GitxError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "clone depth must be >= 1",
+            )));
+        }
+        Some(d) => Some(d.to_string()),
+        None => None,
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitxError::Cancelled(format!(
+            "clone {}",
+            sanitize_git_text(url)
+        )));
+    }
+
+    let safe_tag: String = temp_tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    let tag = if safe_tag.is_empty() {
+        "tmp"
+    } else {
+        safe_tag.as_str()
+    };
+    let tmp_dir = parent.join(format!(".qaqh-clone-{tag}.tmp"));
+    if tmp_dir.exists() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    let mut args: Vec<&OsStr> = vec![OsStr::new("clone"), OsStr::new("--progress")];
+    if let Some(ref b) = branch_owned {
+        args.push(OsStr::new("--branch"));
+        args.push(OsStr::new(b));
+        args.push(OsStr::new("--single-branch"));
+    }
+    if let Some(ref d) = depth_str {
+        args.push(OsStr::new("--depth"));
+        args.push(OsStr::new(d));
+    }
+    args.push(OsStr::new("--"));
+    args.push(OsStr::new(url));
+    args.push(tmp_dir.as_os_str());
+
+    let line_buf = Mutex::new(String::new());
+    let progress_cb = |chunk: &str| {
+        let mut buf = line_buf.lock().unwrap_or_else(|p| p.into_inner());
+        buf.push_str(chunk);
+        while let Some(pos) = buf.find(['\r', '\n']) {
+            let line = buf.drain(..=pos).collect::<String>();
+            if let Some(prog) = parse_git_progress_line(&line) {
+                on_progress(prog);
+            }
+        }
+        if buf.len() > 4096 {
+            buf.clear();
+        }
+    };
+
+    let result = run_git_network_cancellable(
+        parent,
+        &args,
+        idle_timeout,
+        total_timeout,
+        credential_helper,
+        Some(cancel),
+        Some(&progress_cb),
+    );
+    if let Err(err) = result {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(err);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(GitxError::Cancelled(format!(
+            "clone {}",
+            sanitize_git_text(url)
+        )));
+    }
+    if let Err(err) = std::fs::rename(&tmp_dir, target_dir) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(GitxError::Io(err));
+    }
+    Ok(())
+}
 
 fn validate_arg_token(value: &str, label: &str) -> Result<String> {
     let trimmed = value.trim();
@@ -430,5 +685,172 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pulled.branch, "main");
+    }
+
+    #[test]
+    fn validate_clone_url_blocks_option_injection_and_bad_schemes() {
+        for bad in [
+            "",
+            "   ",
+            "--upload-pack=calc",
+            "--depth=1",
+            "file:///tmp/repo",
+            "http://github.com/o/r.git",
+            "git://github.com/o/r.git",
+            "ext::sh -c calc",
+            "https://github.com/o/r.git\n--exec",
+        ] {
+            assert!(
+                validate_clone_url(bad).is_err(),
+                "clone URL must be rejected: {bad:?}"
+            );
+        }
+        let ok_https = validate_clone_url("https://token@github.com/QAQTam/QAQHarness.git").unwrap();
+        assert_eq!(ok_https.fetch_url, "https://github.com/QAQTam/QAQHarness.git");
+        assert_eq!(ok_https.host.as_deref(), Some("github.com"));
+        assert_eq!(ok_https.repo_slug.as_deref(), Some("QAQTam/QAQHarness"));
+        assert_eq!(ok_https.transport, GitRemoteTransport::Https);
+
+        let ok_ssh = validate_clone_url("git@github.com:QAQTam/QAQHarness.git").unwrap();
+        assert_eq!(ok_ssh.transport, GitRemoteTransport::Ssh);
+    }
+
+    #[test]
+    fn parse_git_progress_line_extracts_stage_and_percent() {
+        let p = parse_git_progress_line("Receiving objects:  42% (420/1000), 1.20 MiB | 2.0 MiB/s").unwrap();
+        assert_eq!(p.stage, "Receiving objects");
+        assert_eq!(p.percent, Some(42));
+        let p2 = parse_git_progress_line("Cloning into '.qaqh-clone-x.tmp'...").unwrap();
+        assert_eq!(p2.stage, "Cloning into");
+        assert_eq!(p2.percent, None);
+        assert!(parse_git_progress_line("random noise line").is_none());
+    }
+
+    #[test]
+    fn clone_repo_local_bare_round_trip_and_fail_closed_guards() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let bare = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--bare", "-b", "main"])
+                .arg(bare.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let seed = tempfile::tempdir().unwrap();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "user.email", "t@example.com"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(seed.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(seed.path().join("README.md"), "hello clone\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(seed.path())
+                .args(["add", "README.md"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(seed.path())
+                .args(["commit", "-m", "init"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(seed.path())
+                .args(["remote", "add", "origin"])
+                .arg(bare.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(seed.path())
+                .args(["push", "origin", "main"])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("cloned-repo");
+        let cancel = AtomicBool::new(false);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_cb = Arc::clone(&seen);
+        let url = bare.path().to_string_lossy().into_owned();
+        clone_repo_inner(
+            &url,
+            &target,
+            Some("main"),
+            Some(1),
+            "test-1",
+            None,
+            &cancel,
+            &move |p| {
+                seen_cb.lock().unwrap().push(p);
+            },
+            Duration::from_secs(30),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join("README.md")).unwrap().trim(),
+            "hello clone"
+        );
+        assert!(!parent.path().join(".qaqh-clone-test-1.tmp").exists());
+
+        // 已存在目录必须 fail-closed 拒绝覆盖
+        let err = clone_repo_inner(
+            &url,
+            &target,
+            None,
+            None,
+            "test-2",
+            None,
+            &cancel,
+            &|_| {},
+            Duration::from_secs(30),
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
+        assert!(matches!(err, GitxError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists));
+
+        // 预取消标志必须立刻返回 Cancelled 且不落任何临时目录
+        let cancelled_target = parent.path().join("should-not-exist");
+        let pre_cancel = AtomicBool::new(true);
+        let err = clone_repo_inner(
+            &url,
+            &cancelled_target,
+            None,
+            None,
+            "test-cancel",
+            None,
+            &pre_cancel,
+            &|_| {},
+            Duration::from_secs(30),
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
+        assert!(matches!(err, GitxError::Cancelled(_)));
+        assert!(!cancelled_target.exists());
+        assert!(!parent.path().join(".qaqh-clone-test-cancel.tmp").exists());
     }
 }

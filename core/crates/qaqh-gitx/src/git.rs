@@ -161,6 +161,25 @@ pub(crate) fn run_git_network(
     timeout: Duration,
     credential_helper: Option<(&str, &Path)>,
 ) -> Result<String> {
+    run_git_network_cancellable(dir, args, timeout, timeout, credential_helper, None, None)
+}
+
+pub(crate) type StderrProgressFn<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// 可取消、支持 idle timeout 与 stderr 分块进度回调的网络型 git 调用。
+pub(crate) fn run_git_network_cancellable(
+    dir: &Path,
+    args: &[&OsStr],
+    idle_timeout: Duration,
+    total_timeout: Duration,
+    credential_helper: Option<(&str, &Path)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    on_stderr_chunk: Option<StderrProgressFn<'_>>,
+) -> Result<String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MAX_CAPTURE_BYTES: usize = 256 * 1024;
     let mut hooks_config = OsString::from("core.hooksPath=");
     hooks_config.push(neutral_hooks_path().as_os_str());
     let mut cmd = Command::new("git");
@@ -198,45 +217,97 @@ pub(crate) fn run_git_network(
         std::io::ErrorKind::NotFound => GitxError::GitUnavailable,
         _ => GitxError::Io(error),
     })?;
+    let start = Instant::now();
+    let last_activity_ms = Arc::new(AtomicU64::new(0));
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
+    let out_activity = Arc::clone(&last_activity_ms);
     let stdout_thread = std::thread::spawn(move || {
         let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
         if let Some(ref mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                out_activity.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                if buf.len() < MAX_CAPTURE_BYTES {
+                    let take = n.min(MAX_CAPTURE_BYTES - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
         }
         buf
     });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let err_activity = Arc::clone(&last_activity_ms);
+    let (stderr_bytes, stdout_bytes, status) = std::thread::scope(|scope| -> Result<_> {
+        let stderr_thread = scope.spawn(move || {
+            let mut tail = Vec::new();
+            let mut chunk = [0u8; 4096];
+            if let Some(ref mut pipe) = stderr_pipe {
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    err_activity.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    if let Some(cb) = on_stderr_chunk {
+                        let text = String::from_utf8_lossy(&chunk[..n]);
+                        cb(&text);
+                    }
+                    if tail.len() + n > MAX_CAPTURE_BYTES {
+                        let drop_n = (tail.len() + n - MAX_CAPTURE_BYTES).min(tail.len());
+                        tail.drain(..drop_n);
+                    }
+                    let take = n.min(MAX_CAPTURE_BYTES);
+                    tail.extend_from_slice(&chunk[n - take..n]);
+                }
+            }
+            tail
+        });
 
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait()? {
-            Some(s) => break s,
-            None if start.elapsed() >= timeout => {
+        let status = loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stdout_thread.join();
                 let _ = stderr_thread.join();
-                return Err(GitxError::Timeout {
-                    command: command_label,
-                    timeout_secs: timeout.as_secs(),
-                });
+                return Err(GitxError::Cancelled(command_label.clone()));
             }
-            None => {
-                // ALLOW-POLL: bounded wait on network git subprocess with kill-on-timeout without unsafe Win32 handles.
-                std::thread::sleep(Duration::from_millis(25));
+            match child.try_wait()? {
+                Some(s) => break s,
+                None => {
+                    let elapsed = start.elapsed();
+                    let last_ms = last_activity_ms.load(Ordering::Relaxed);
+                    let idle = Duration::from_millis(elapsed.as_millis() as u64 - last_ms.min(elapsed.as_millis() as u64));
+                    if elapsed >= total_timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = stdout_thread.join();
+                        let _ = stderr_thread.join();
+                        return Err(GitxError::Timeout {
+                            command: command_label.clone(),
+                            timeout_secs: total_timeout.as_secs(),
+                        });
+                    }
+                    if idle >= idle_timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = stdout_thread.join();
+                        let _ = stderr_thread.join();
+                        return Err(GitxError::Timeout {
+                            command: command_label.clone(),
+                            timeout_secs: idle_timeout.as_secs(),
+                        });
+                    }
+                    // ALLOW-POLL: bounded wait on network git subprocess with kill-on-timeout/cancel without unsafe Win32 handles.
+                    std::thread::sleep(Duration::from_millis(25));
+                }
             }
-        }
-    };
-    let stdout_bytes = stdout_thread.join().unwrap_or_default();
-    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+        };
+        let stdout_bytes = stdout_thread.join().unwrap_or_default();
+        let stderr_bytes = stderr_thread.join().unwrap_or_default();
+        Ok((stderr_bytes, stdout_bytes, status))
+    })?;
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes);
     if !status.success() {

@@ -410,8 +410,12 @@ impl App {
                     // `Created` 也带「已落地」语义：注册表条目随 `WorkspaceAck`
                     // 的 Ok 分支重拉，不必在这里二次解析。
                     WorkspaceResponse::Ack | WorkspaceResponse::Created(_) => Ok(()),
-                    WorkspaceResponse::List(_) => {
-                        Err("工作区命令收到了列表回执（形状不符）".to_string())
+                    WorkspaceResponse::List(_)
+                    | WorkspaceResponse::AuthGrantRequired(_)
+                    | WorkspaceResponse::CloneStarted { .. }
+                    | WorkspaceResponse::Clones(_)
+                    | WorkspaceResponse::CloneCancelAck { .. } => {
+                        Err("工作区命令收到了非预期回执（形状不符）".to_string())
                     }
                 }
             }

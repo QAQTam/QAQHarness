@@ -1,5 +1,7 @@
 //! GitHub 行内胶囊、悬停富卡片与工作区实时脉搏抽屉（消费顶层共享库 `qaqh-github`，统一凭据根 `~/.qaqh/github/credentials.enc`）。
 
+pub mod account;
+pub mod account_view;
 mod ansi_log;
 pub mod cache;
 pub mod card;
@@ -23,6 +25,12 @@ pub mod tracker;
 pub mod types;
 pub mod workbench_view;
 
+pub use account::{
+    CloneDraft, CloneRequestParams, GitHubAccountStore, PendingCloneChallenge,
+    consume_auto_open_for_clone, matching_workspace,
+};
+pub use account_view::{AccountPageHooks, render_account_page};
+pub use qaqh_github::types::{RepoListAffiliation, RepoListItem};
 pub use cache::{request_on_hover, snapshot};
 pub use card::render_github_pill;
 pub use parser::parse_url;

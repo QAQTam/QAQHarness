@@ -142,6 +142,8 @@ pub struct DaemonStore {
     pub team_page_snapshot: Option<(SessionId, TeamOverview)>,
     pub team_page_loading: bool,
     pub github_workbench_view: Option<Entity<qaqh_gpui_session::github::GitHubWorkbenchView>>,
+    pub github_account: Entity<qaqh_gpui_session::github::GitHubAccountStore>,
+    pub github_account_mode: bool,
     /// 主页与工作态共享的唯一独立 Composer 实体及其灯箱状态。
     pub startup_composer: Entity<qaqh_gpui_session::composer::Composer>,
     pub startup_lightbox: Option<(qaqh_protocol::ImageRefView, Option<String>)>,
@@ -315,6 +317,12 @@ impl DaemonStore {
             team_page_snapshot: None,
             team_page_loading: false,
             github_workbench_view: None,
+            github_account: {
+                let acc = cx.new(|_| qaqh_gpui_session::github::GitHubAccountStore::default());
+                cx.observe(&acc, |_, _, cx| cx.notify()).detach();
+                acc
+            },
+            github_account_mode: true,
             startup_composer,
             startup_lightbox: None,
             startup_tool_mode: None,
@@ -767,6 +775,21 @@ impl DaemonStore {
                 }
                 Ok(qaqh_protocol::WorkspaceResponse::Ack) => {
                     cx.notify();
+                }
+                Ok(qaqh_protocol::WorkspaceResponse::AuthGrantRequired(challenge)) => {
+                    crate::github_workbench::on_clone_auth_required(self, challenge, cx);
+                }
+                Ok(qaqh_protocol::WorkspaceResponse::CloneStarted {
+                    clone_id,
+                    target_dir,
+                }) => {
+                    crate::github_workbench::on_clone_started(self, clone_id, target_dir, cx);
+                }
+                Ok(qaqh_protocol::WorkspaceResponse::Clones(clones)) => {
+                    crate::github_workbench::on_clones_listed(self, clones, cx);
+                }
+                Ok(qaqh_protocol::WorkspaceResponse::CloneCancelAck { cancelled }) => {
+                    crate::github_workbench::on_clone_cancel_ack(self, cancelled, cx);
                 }
                 Err(error) => {
                     self.last_operation = Some(format!("工作区操作失败：{error}"));
