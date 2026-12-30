@@ -631,20 +631,12 @@ pub(crate) fn settings_page(
             }),
         );
 
-        let theme_picker = div()
+        let theme_cards_row = div()
+            .w_full()
             .flex()
-            .flex_col()
-            .items_end()
+            .flex_wrap()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_2()
-                    .children(theme_cards),
-            )
-            .child(reload_themes_btn);
+            .children(theme_cards);
 
         let bg_opacity_display =
             SharedString::from(format!("{:.0}%", appearance.background_opacity * 100.0));
@@ -1039,13 +1031,45 @@ pub(crate) fn settings_page(
                     "支持自定义主题目录：{}",
                     qaqh_gpui_kit::theme_pack::themes_dir().display()
                 );
+                let theme_pack_row = div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(t.border_subtle)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.text)
+                                            .child("主题包"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.dim)
+                                            .child(SharedString::from(themes_hint)),
+                                    ),
+                            )
+                            .child(div().flex_shrink_0().child(reload_themes_btn)),
+                    )
+                    .child(theme_cards_row);
                 let mut appearance_rows = vec![
-                    setting_row(
-                        "主题包",
-                        &themes_hint,
-                        theme_picker.into_any_element(),
-                        &t,
-                    ),
+                    theme_pack_row,
                     setting_row(
                         "主题模式",
                         "",
