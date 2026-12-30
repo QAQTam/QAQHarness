@@ -451,22 +451,29 @@ impl ResponseMetadata {
     }
 
     pub fn from_response(response: &reqwest::Response) -> Self {
-        let request_id = ["x-request-id", "request-id", "x-ms-request-id", "cf-ray"]
-            .into_iter()
-            .find_map(|name| {
-                response
-                    .headers()
-                    .get(name)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string)
-            });
-
         Self {
             status: response.status().as_u16(),
-            request_id,
+            request_id: request_id_from_headers(response.headers()),
             headers: response.headers().clone(),
         }
     }
+}
+
+fn request_id_from_headers(headers: &HeaderMap) -> Option<String> {
+    [
+        "x-request-id",
+        "request-id",
+        "x-ms-request-id",
+        "msh-request-id",
+        "cf-ray",
+    ]
+    .into_iter()
+    .find_map(|name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -511,5 +518,24 @@ impl ChatResponse {
 
     pub fn reasoning_text(&self) -> String {
         self.message.reasoning_text()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::{HeaderName, HeaderValue};
+
+    #[test]
+    fn request_id_captures_msh_request_id() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("msh-request-id"),
+            HeaderValue::from_static("msh-req-123"),
+        );
+        assert_eq!(
+            request_id_from_headers(&headers).as_deref(),
+            Some("msh-req-123")
+        );
     }
 }

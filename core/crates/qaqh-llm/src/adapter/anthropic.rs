@@ -1001,7 +1001,16 @@ fn anthropic_merge_usage(current: &mut Option<Usage>, value: &Value) {
 fn merge_usage_raw(current: Option<Value>, next: &Value) -> Value {
     match (current, next) {
         (Some(Value::Object(mut current)), Value::Object(next)) => {
-            current.extend(next.clone());
+            for (key, value) in next {
+                if key == "cache_creation"
+                    && let (Some(Value::Object(existing)), Value::Object(incoming)) =
+                        (current.get_mut(key), value)
+                {
+                    existing.extend(incoming.clone());
+                    continue;
+                }
+                current.insert(key.clone(), value.clone());
+            }
             Value::Object(current)
         }
         (_, next) => next.clone(),
@@ -1385,5 +1394,58 @@ mod tests {
             json!({"q": "Rust"})
         );
         assert_eq!(response.usage.as_ref().unwrap().output_tokens, Some(6));
+    }
+
+    #[test]
+    fn merge_usage_raw_preserves_cache_creation_1h_across_delta() {
+        let mut usage = None;
+        anthropic_merge_usage(
+            &mut usage,
+            &json!({
+                "input_tokens": 120,
+                "cache_creation_input_tokens": 800,
+                "cache_read_input_tokens": 4000,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 0,
+                    "ephemeral_1h_input_tokens": 800
+                }
+            }),
+        );
+        anthropic_merge_usage(
+            &mut usage,
+            &json!({
+                "output_tokens": 42,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 0
+                }
+            }),
+        );
+        let raw = usage.unwrap().raw.unwrap();
+        assert_eq!(raw["cache_creation"]["ephemeral_1h_input_tokens"], 800);
+        assert_eq!(raw["output_tokens"], 42);
+    }
+
+    #[test]
+    fn extra_body_forwards_kimi_top_level_cache_output_config_and_metadata() {
+        let mut request = ChatRequest::new([Message::system("sys"), Message::user("hi")]);
+        request
+            .extra_body
+            .insert("cache_control".into(), json!({"type": "ephemeral", "ttl": "1h"}));
+        request
+            .extra_body
+            .insert("output_config".into(), json!({"effort": "max"}));
+        request
+            .extra_body
+            .insert("metadata".into(), json!({"user_id": "ses-kimi-01"}));
+
+        let (normalized, _) = normalize(&request, Protocol::AnthropicMessages).unwrap();
+        let mut body = to_anthropic_body("kimi-k3.2-flash", &normalized, &request);
+        merge_extra_body(&mut body, &request, Protocol::AnthropicMessages, None).unwrap();
+
+        assert_eq!(body["cache_control"], json!({"type": "ephemeral", "ttl": "1h"}));
+        assert_eq!(body["output_config"], json!({"effort": "max"}));
+        assert_eq!(body["metadata"], json!({"user_id": "ses-kimi-01"}));
+        assert_eq!(body["system"], json!("sys"));
+        assert!(body.get("thinking").is_none());
     }
 }

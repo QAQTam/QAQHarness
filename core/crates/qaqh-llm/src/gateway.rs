@@ -149,6 +149,10 @@ pub fn is_bigmodel_endpoint(base_url: &str) -> bool {
     host_matches_domain(base_url, &["bigmodel.cn", "z.ai"])
 }
 
+pub fn is_kimi_endpoint(base_url: &str) -> bool {
+    host_matches_domain(base_url, &["moonshot.cn"])
+}
+
 pub fn is_native_exclusive_messages_endpoint(base_url: &str) -> bool {
     host_matches_domain(
         base_url,
@@ -159,6 +163,7 @@ pub fn is_native_exclusive_messages_endpoint(base_url: &str) -> bool {
             "dashscope-intl.aliyuncs.com",
             "dashscope-us.aliyuncs.com",
             "maas.aliyuncs.com",
+            "moonshot.cn",
         ],
     )
 }
@@ -698,6 +703,14 @@ mod opencode_headers_tests {
         assert!(is_bigmodel_endpoint("https://open.bigmodel.cn/api/paas/v4"));
         assert!(!is_bigmodel_endpoint("https://example.com/api/paas/v4"));
 
+        assert!(is_kimi_endpoint("https://api.moonshot.cn/anthropic"));
+        assert!(is_kimi_endpoint("https://api.moonshot.cn/v1"));
+        assert!(!is_kimi_endpoint("https://evilmoonshot.cn/anthropic"));
+        assert!(!is_kimi_endpoint("https://moonshot.cn.evil.com/anthropic"));
+
+        assert!(is_native_exclusive_messages_endpoint(
+            "https://api.moonshot.cn/anthropic"
+        ));
         assert!(is_native_exclusive_messages_endpoint(
             "https://token-plan.maas.qianwenaiapi.com/apps/anthropic"
         ));

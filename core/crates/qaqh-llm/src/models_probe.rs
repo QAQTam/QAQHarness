@@ -22,10 +22,42 @@ pub struct ProbedModel {
     pub default_reasoning_effort: Option<String>,
 }
 
+fn origin_of(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if host_end == 0 {
+        return None;
+    }
+    Some(&url[..scheme.len() + 3 + host_end])
+}
+
+fn is_kimi_k3_model(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    let tail = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    tail == "kimi-k3" || tail.starts_with("kimi-k3.") || tail.starts_with("kimi-k3-")
+}
+
+fn apply_kimi_model_presets(model: &mut ProbedModel) {
+    if is_kimi_k3_model(&model.id) {
+        if model.reasoning_levels.is_empty() {
+            model.reasoning_levels = vec!["low".into(), "high".into(), "max".into()];
+        }
+        if model.default_reasoning_effort.is_none() {
+            model.default_reasoning_effort = Some("max".into());
+        }
+        model.reasoning = Some(true);
+    }
+}
+
 pub fn build_models_url(base_url: &str, wire: Wire) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("base_url 不能为空".to_string());
+    }
+    if wire == Wire::Messages && crate::gateway::is_kimi_endpoint(trimmed) {
+        let origin = origin_of(trimmed)
+            .ok_or_else(|| format!("无效的 Kimi base_url：{trimmed}"))?;
+        return Ok(format!("{origin}/v1/models"));
     }
     let url = match wire {
         Wire::Chat => {
@@ -54,6 +86,14 @@ pub fn build_models_url(base_url: &str, wire: Wire) -> Result<String, String> {
 }
 
 pub fn parse_models_payload(wire: Wire, body: &str) -> Result<Vec<ProbedModel>, String> {
+    parse_models_payload_for_endpoint(wire, body, false)
+}
+
+fn parse_models_payload_for_endpoint(
+    wire: Wire,
+    body: &str,
+    kimi_messages: bool,
+) -> Result<Vec<ProbedModel>, String> {
     let value: Value = serde_json::from_str(body)
         .map_err(|error| format!("上游 /models 返回非 JSON：{error}"))?;
     if value.get("success").and_then(Value::as_bool) == Some(false) {
@@ -65,25 +105,36 @@ pub fn parse_models_payload(wire: Wire, body: &str) -> Result<Vec<ProbedModel>, 
         return Err(format!("上游 /models 返回错误：{msg}"));
     }
 
-    let mut models = match wire {
-        Wire::Chat | Wire::Responses => {
-            if let Some(items) = value.get("models").and_then(Value::as_array) {
-                parse_codex_manifest(items)
-            } else if let Some(items) = value.get("data").and_then(Value::as_array) {
-                parse_openai_list(items)
-            } else {
-                return Err("上游 /models 响应缺少 data 或 models 数组".to_string());
-            }
+    let mut models = if kimi_messages {
+        let Some(items) = value.get("data").and_then(Value::as_array) else {
+            return Err("Kimi /v1/models 响应缺少 data 数组".to_string());
+        };
+        let mut list = parse_openai_list(items);
+        for model in &mut list {
+            apply_kimi_model_presets(model);
         }
-        Wire::Messages => {
-            if let Some(items) = value.get("data").and_then(Value::as_array) {
-                parse_anthropic_list(items)
-            } else {
-                return Err("Anthropic /v1/models 响应缺少 data 数组".to_string());
+        list
+    } else {
+        match wire {
+            Wire::Chat | Wire::Responses => {
+                if let Some(items) = value.get("models").and_then(Value::as_array) {
+                    parse_codex_manifest(items)
+                } else if let Some(items) = value.get("data").and_then(Value::as_array) {
+                    parse_openai_list(items)
+                } else {
+                    return Err("上游 /models 响应缺少 data 或 models 数组".to_string());
+                }
             }
-        }
-        Wire::Gemini => {
-            return Err("Gemini 模型探测暂未支持，请手动添加".to_string());
+            Wire::Messages => {
+                if let Some(items) = value.get("data").and_then(Value::as_array) {
+                    parse_anthropic_list(items)
+                } else {
+                    return Err("Anthropic /v1/models 响应缺少 data 数组".to_string());
+                }
+            }
+            Wire::Gemini => {
+                return Err("Gemini 模型探测暂未支持，请手动添加".to_string());
+            }
         }
     };
 
@@ -216,16 +267,19 @@ fn parse_openai_list(items: &[Value]) -> Vec<ProbedModel> {
             .map(|arr| {
                 arr.iter()
                     .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image")))
-            });
+            })
+            .or_else(|| obj.get("supports_image_in").and_then(Value::as_bool));
         let supported_params = obj.get("supported_parameters").and_then(Value::as_array);
         let tool_calls = supported_params.map(|arr| {
             arr.iter()
                 .any(|v| v.as_str().is_some_and(|s| s == "tools" || s == "tool_choice"))
         });
-        let reasoning = supported_params.map(|arr| {
-            arr.iter()
-                .any(|v| v.as_str().is_some_and(|s| s == "reasoning" || s == "include_reasoning"))
-        });
+        let reasoning = supported_params
+            .map(|arr| {
+                arr.iter()
+                    .any(|v| v.as_str().is_some_and(|s| s == "reasoning" || s == "include_reasoning"))
+            })
+            .or_else(|| obj.get("supports_reasoning").and_then(Value::as_bool));
 
         out.push(ProbedModel {
             id: id.to_string(),
@@ -291,25 +345,32 @@ pub async fn probe_models(
     api_key: &str,
     custom_headers: &BTreeMap<String, String>,
 ) -> Result<Vec<ProbedModel>, String> {
+    let kimi_messages = wire == Wire::Messages && crate::gateway::is_kimi_endpoint(base_url);
     let url = build_models_url(base_url, wire)?;
     let mut headers = HeaderMap::new();
-    match wire {
-        Wire::Chat | Wire::Responses => {
-            let val = HeaderValue::from_str(&format!("Bearer {api_key}"))
-                .map_err(|_| "API Key 包含无效 HTTP 头字符".to_string())?;
-            headers.insert(AUTHORIZATION, val);
-        }
-        Wire::Messages => {
-            let val = HeaderValue::from_str(api_key)
-                .map_err(|_| "API Key 包含无效 HTTP 头字符".to_string())?;
-            headers.insert(HeaderName::from_static("x-api-key"), val);
-            headers.insert(
-                HeaderName::from_static("anthropic-version"),
-                HeaderValue::from_static(ANTHROPIC_VERSION),
-            );
-        }
-        Wire::Gemini => {
-            return Err("Gemini 模型探测暂未支持，请手动添加".to_string());
+    if kimi_messages {
+        let val = HeaderValue::from_str(&format!("Bearer {api_key}"))
+            .map_err(|_| "API Key 包含无效 HTTP 头字符".to_string())?;
+        headers.insert(AUTHORIZATION, val);
+    } else {
+        match wire {
+            Wire::Chat | Wire::Responses => {
+                let val = HeaderValue::from_str(&format!("Bearer {api_key}"))
+                    .map_err(|_| "API Key 包含无效 HTTP 头字符".to_string())?;
+                headers.insert(AUTHORIZATION, val);
+            }
+            Wire::Messages => {
+                let val = HeaderValue::from_str(api_key)
+                    .map_err(|_| "API Key 包含无效 HTTP 头字符".to_string())?;
+                headers.insert(HeaderName::from_static("x-api-key"), val);
+                headers.insert(
+                    HeaderName::from_static("anthropic-version"),
+                    HeaderValue::from_static(ANTHROPIC_VERSION),
+                );
+            }
+            Wire::Gemini => {
+                return Err("Gemini 模型探测暂未支持，请手动添加".to_string());
+            }
         }
     }
     for (name, value) in custom_headers {
@@ -354,7 +415,7 @@ pub async fn probe_models(
         let snippet: String = scrub_secret(&body, api_key).chars().take(240).collect();
         return Err(format!("上游 {url} 返回 HTTP {status}：{snippet}"));
     }
-    parse_models_payload(wire, &body)
+    parse_models_payload_for_endpoint(wire, &body, kimi_messages)
 }
 
 #[cfg(test)]
@@ -470,5 +531,61 @@ mod tests {
         assert!(parse_models_payload(Wire::Chat, r#"{"success":false,"msg":"bad path"}"#).is_err());
         assert!(parse_models_payload(Wire::Responses, r#"{"unexpected":[]}"#).is_err());
         assert!(parse_models_payload(Wire::Messages, r#"{"models":[]}"#).is_err());
+    }
+
+    #[test]
+    fn kimi_messages_probes_v1_models_and_fills_k3_effort_presets() {
+        assert_eq!(
+            build_models_url("https://api.moonshot.cn/anthropic", Wire::Messages).unwrap(),
+            "https://api.moonshot.cn/v1/models"
+        );
+        assert_eq!(
+            build_models_url("https://api.moonshot.cn/anthropic/v1/messages", Wire::Messages).unwrap(),
+            "https://api.moonshot.cn/v1/models"
+        );
+        assert_eq!(
+            build_models_url("https://evilmoonshot.cn/anthropic", Wire::Messages).unwrap(),
+            "https://evilmoonshot.cn/anthropic/v1/models"
+        );
+
+        let raw = r#"{
+            "object": "list",
+            "data": [
+                {
+                    "id": "kimi-k3.2-flash",
+                    "context_length": 1048576,
+                    "supports_image_in": true,
+                    "supports_reasoning": true
+                },
+                {
+                    "id": "kimi-k3.1-pro",
+                    "context_length": 1048576,
+                    "supports_image_in": true,
+                    "supports_reasoning": true
+                },
+                {
+                    "id": "kimi-k2.7-code",
+                    "context_length": 262144,
+                    "supports_image_in": false,
+                    "supports_reasoning": true
+                }
+            ]
+        }"#;
+        let models = parse_models_payload_for_endpoint(Wire::Messages, raw, true).unwrap();
+        let flash = models.iter().find(|m| m.id == "kimi-k3.2-flash").unwrap();
+        assert_eq!(flash.context_window, Some(1_048_576));
+        assert_eq!(flash.image_input, Some(true));
+        assert_eq!(flash.reasoning, Some(true));
+        assert_eq!(flash.reasoning_levels, vec!["low", "high", "max"]);
+        assert_eq!(flash.default_reasoning_effort.as_deref(), Some("max"));
+
+        let pro = models.iter().find(|m| m.id == "kimi-k3.1-pro").unwrap();
+        assert_eq!(pro.reasoning_levels, vec!["low", "high", "max"]);
+        assert_eq!(pro.default_reasoning_effort.as_deref(), Some("max"));
+
+        let k2 = models.iter().find(|m| m.id == "kimi-k2.7-code").unwrap();
+        assert_eq!(k2.image_input, Some(false));
+        assert_eq!(k2.reasoning, Some(true));
+        assert!(k2.reasoning_levels.is_empty());
     }
 }

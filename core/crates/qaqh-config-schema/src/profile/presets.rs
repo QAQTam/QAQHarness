@@ -84,6 +84,13 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         wire: Wire::Responses,
         credential: CredentialSource::ApiKey,
     },
+    ProviderPreset {
+        id: "kimi",
+        name: "Kimi API",
+        base_url: "https://api.moonshot.cn/anthropic",
+        wire: Wire::Messages,
+        credential: CredentialSource::ApiKey,
+    },
 ];
 
 pub fn provider_preset(id: &str) -> Option<&'static ProviderPreset> {
@@ -123,6 +130,10 @@ mod tests {
         let glm = provider_preset("glm-coding-plan").expect("glm coding plan preset");
         assert_eq!(glm.base_url, "https://open.bigmodel.cn/api/v1");
         assert_eq!(glm.wire, Wire::Responses);
+        let kimi = provider_preset("kimi").expect("kimi preset");
+        assert_eq!(kimi.base_url, "https://api.moonshot.cn/anthropic");
+        assert_eq!(kimi.wire, Wire::Messages);
+        assert_eq!(kimi.credential, CredentialSource::ApiKey);
         assert!(provider_preset("no-such-preset").is_none());
     }
 }

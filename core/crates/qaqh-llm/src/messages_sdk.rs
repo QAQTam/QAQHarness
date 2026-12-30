@@ -21,7 +21,9 @@ use super::sdk_common::{
     tool_result_name,
 };
 use super::transport::{RetryPolicy as GateRetryPolicy, SseTrace, is_cancelled};
-use crate::gateway::{ProviderConfig, StreamEvent, is_native_exclusive_messages_endpoint};
+use crate::gateway::{
+    ProviderConfig, StreamEvent, is_kimi_endpoint, is_native_exclusive_messages_endpoint,
+};
 use super::usage_semantics::{self as semantics, Scope};
 
 fn build_anthropic_url(base_url: &str, anthropic_path: Option<&str>) -> String {
@@ -753,6 +755,22 @@ fn reconcile_absent_tool_calls(
     }
 }
 
+fn valid_kimi_metadata_user_id(user_id: Option<&str>) -> Option<&str> {
+    let sid = user_id.map(str::trim).filter(|s| !s.is_empty())?;
+    (sid.len() <= 256).then_some(sid)
+}
+
+fn apply_kimi_metadata(request: &mut ChatRequest, provider: &ProviderConfig, user_id: Option<&str>) {
+    if is_kimi_endpoint(&provider.base_url)
+        && let Some(sid) = valid_kimi_metadata_user_id(user_id)
+    {
+        request.extra_body.insert(
+            "metadata".to_string(),
+            serde_json::json!({ "user_id": sid }),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_messages_request(
     provider: &ProviderConfig,
@@ -762,13 +780,26 @@ fn build_messages_request(
     max_tokens: u32,
     effort: Option<String>,
 ) -> anyhow::Result<ChatRequest> {
+    let kimi = is_kimi_endpoint(&provider.base_url);
     let qwen4_opt = is_qwen4_max_thinking_optimization(provider, model);
     let mut request = ChatRequest::new(project_messages_with_options(messages, 0, qwen4_opt));
     request.tools = convert_tools(tools);
-    request.prompt_cache = prompt_cache_enabled();
+    // Kimi Messages ignores block-level cache_control; use top-level 1h TTL instead.
+    request.prompt_cache = if kimi { false } else { prompt_cache_enabled() };
     let effort_norm = crate::gateway::normalize_reasoning_effort(effort.as_deref());
 
-    if provider.supports_thinking {
+    if kimi {
+        request.extra_body.insert(
+            "cache_control".to_string(),
+            serde_json::json!({ "type": "ephemeral", "ttl": "1h" }),
+        );
+        if let Some(e) = effort_norm.as_deref() {
+            request.extra_body.insert(
+                "output_config".to_string(),
+                serde_json::json!({ "effort": e }),
+            );
+        }
+    } else if provider.supports_thinking {
         if let Some(e) = effort_norm.as_deref() {
             let budget = thinking_budget(e, provider.thinking_budget_large);
             anyhow::ensure!(
@@ -821,6 +852,7 @@ pub async fn chat_stream_messages(
 ) -> anyhow::Result<()> {
     let mut request =
         build_messages_request(provider, model, messages, tools, max_tokens, effort)?;
+    apply_kimi_metadata(&mut request, provider, user_id.as_deref());
     request.deferred_tools_mode = provider.deferred_tools_mode;
     if provider.deferred_tools_mode
         == qaqh_config_schema::provider::DeferredToolsMode::MessagesToolReference
@@ -1720,5 +1752,75 @@ mod tests {
             "qwen4-max 开启优化且缺失 signature 时不得用纯摘要伪造 thinking 回放"
         );
         assert!(matches!(r2_parts[0], ContentPart::Text { .. }));
+    }
+
+    #[test]
+    fn kimi_messages_sets_top_level_1h_cache_output_config_and_metadata_user_id() {
+        let p = ProviderConfig::messages(
+            "https://api.moonshot.cn/anthropic",
+            "sk-kimi-test",
+            "kimi-k3.2-flash",
+            None,
+        );
+        let mut req = build_messages_request(
+            &p,
+            "kimi-k3.2-flash",
+            vec![Message::user("hi")],
+            None,
+            8192,
+            Some("max".into()),
+        )
+        .expect("kimi max effort must not trip budget_tokens check");
+        apply_kimi_metadata(&mut req, &p, Some("ses-kimi-01"));
+
+        assert!(!req.prompt_cache, "Kimi 忽略块级 cache_control");
+        assert!(req.reasoning.is_none(), "Kimi K3 使用 output_config.effort");
+        assert_eq!(
+            req.extra_body["cache_control"],
+            serde_json::json!({ "type": "ephemeral", "ttl": "1h" })
+        );
+        assert_eq!(
+            req.extra_body["output_config"],
+            serde_json::json!({ "effort": "max" })
+        );
+        assert_eq!(
+            req.extra_body["metadata"],
+            serde_json::json!({ "user_id": "ses-kimi-01" })
+        );
+
+        let overlong = "x".repeat(257);
+        let mut no_meta = build_messages_request(
+            &p,
+            "kimi-k3.2-flash",
+            vec![Message::user("hi")],
+            None,
+            8192,
+            None,
+        )
+        .expect("kimi no effort");
+        apply_kimi_metadata(&mut no_meta, &p, Some(&overlong));
+        assert!(!no_meta.extra_body.contains_key("output_config"));
+        assert!(!no_meta.extra_body.contains_key("metadata"));
+
+        let anthropic = ProviderConfig::messages(
+            "https://api.anthropic.com",
+            "sk-ant-test",
+            "claude-sonnet-4-5",
+            None,
+        );
+        let mut ant_req = build_messages_request(
+            &anthropic,
+            "claude-sonnet-4-5",
+            vec![Message::user("hi")],
+            None,
+            8192,
+            Some("high".into()),
+        )
+        .expect("anthropic request");
+        apply_kimi_metadata(&mut ant_req, &anthropic, Some("ses-ant-01"));
+        assert!(!ant_req.extra_body.contains_key("cache_control"));
+        assert!(!ant_req.extra_body.contains_key("output_config"));
+        assert!(!ant_req.extra_body.contains_key("metadata"));
+        assert!(ant_req.reasoning.is_some());
     }
         }
