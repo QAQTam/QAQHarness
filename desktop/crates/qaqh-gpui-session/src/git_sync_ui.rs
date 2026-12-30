@@ -6,12 +6,13 @@ use std::collections::HashMap;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, FontWeight, SharedString, div, px};
-use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, soft};
+use qaqh_gpui_kit::kit::{RADIUS_CHIP, RADIUS_CONTROL, alert_banner, soft};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
@@ -662,33 +663,30 @@ pub(crate) fn render_sync_controls(
     .into_any_element()
 }
 
-pub(crate) fn render_sync_feedback(store: &SessionStore, t: &Palette) -> Option<AnyElement> {
+pub(crate) fn render_sync_feedback(
+    store: &SessionStore,
+    cx: &mut Context<SessionStore>,
+) -> Option<AnyElement> {
     if let Some(error) = store.git_sync.sync_error.as_deref() {
         return Some(
-            div()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_CONTROL))
-                .bg(soft(t.bad, 0.10))
-                .border_1()
-                .border_color(soft(t.bad, 0.28))
+            alert_banner("git-sync-error", AlertVariant::Error, None, error.to_owned())
+                .with_size(Size::XSmall)
                 .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(error.to_owned()))
+                .on_close(cx.listener(|store, _, _, cx| {
+                    store.git_sync.sync_error = None;
+                    cx.notify();
+                }))
                 .into_any_element(),
         );
     }
     store.git_sync.sync_notice.as_deref().map(|notice| {
-        div()
-            .px_2()
-            .py_1()
-            .rounded(px(RADIUS_CONTROL))
-            .bg(soft(t.ok, 0.10))
-            .border_1()
-            .border_color(soft(t.ok, 0.24))
+        alert_banner("git-sync-notice", AlertVariant::Success, None, notice.to_owned())
+            .with_size(Size::XSmall)
             .text_xs()
-            .text_color(t.ok)
-            .child(SharedString::from(notice.to_owned()))
+            .on_close(cx.listener(|store, _, _, cx| {
+                store.git_sync.sync_notice = None;
+                cx.notify();
+            }))
             .into_any_element()
     })
 }

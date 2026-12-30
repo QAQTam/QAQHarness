@@ -1016,31 +1016,24 @@ pub fn render(
         );
 
     let error_banner = state.error.as_ref().map(|error| {
-        card(t)
-            .p_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.warn)
-                    .child(format!("后端快照暂不可用（前端与 GPU 仍在本地采样）：{error}")),
-            )
-            .child(button(
-                cx,
-                BtnKind::Soft,
-                "monitor-retry",
-                "重试后端",
-                t,
-                cx.listener(|daemon, _, _, cx| {
-                    let tx = daemon.requests.clone();
-                    daemon.monitor.open(&tx);
-                    daemon.capture_frontend_sample();
-                    cx.notify();
-                }),
-            ))
+        let retry = button(cx, BtnKind::Soft, "monitor-retry", "重试后端", t, cx.listener(|d, _, _, cx| {
+            let tx = d.requests.clone();
+            d.monitor.open(&tx);
+            d.capture_frontend_sample();
+            cx.notify();
+        }));
+        let alert = qaqh_gpui_kit::kit::alert_banner(
+            "monitor-error",
+            gpui_kit::component::alert::AlertVariant::Warning,
+            None,
+            format!("后端快照暂不可用（前端与 GPU 仍在本地采样）：{error}"),
+        )
+        .text_xs()
+        .on_close(cx.listener(|d, _, _, cx| {
+            d.monitor.error = None;
+            cx.notify();
+        }));
+        div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(alert)).child(retry)
     });
 
     let (be_rss_vec, be_cpu_vec, be_task_pts, be_queue_bars, be_fault_bars) =

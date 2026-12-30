@@ -317,20 +317,27 @@ pub fn empty_state(
     empty.into_any_element()
 }
 
-/// 统一语义提示条（`gpui-component::alert::Alert`）。
+/// 统一语义提示条（`gpui-component::alert::Alert`），调用方可继续链式挂载 `.on_close(...)`。
 pub fn alert_banner(
     id: impl Into<SharedString>,
     variant: AlertVariant,
     title: Option<SharedString>,
     message: impl Into<SharedString>,
-) -> AnyElement {
+) -> Alert {
+    let icon = match variant {
+        AlertVariant::Success => IconName::CircleCheck,
+        AlertVariant::Warning => IconName::TriangleAlert,
+        AlertVariant::Error => IconName::CircleX,
+        AlertVariant::Default | AlertVariant::Info => IconName::Info,
+    };
     let mut alert = Alert::new(id.into(), message.into())
         .with_variant(variant)
+        .icon(icon)
         .with_size(Size::Small);
     if let Some(title) = title {
         alert = alert.title(title);
     }
-    alert.into_any_element()
+    alert
 }
 
 /// 统一语义标签（`gpui-component::tag::Tag`）。

@@ -291,21 +291,18 @@ fn render_summary_bar(
                 ),
         );
 
-    if let Some(feedback) = crate::git_sync_ui::render_sync_feedback(store, t) {
+    if let Some(feedback) = crate::git_sync_ui::render_sync_feedback(store, cx) {
         bar = bar.child(feedback);
     }
     if let Some(error) = err {
         bar = bar.child(
-            div()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_CONTROL))
-                .bg(soft(t.bad, 0.10))
-                .border_1()
-                .border_color(soft(t.bad, 0.28))
+            qaqh_gpui_kit::kit::alert_banner("git-status-error", gpui_kit::component::alert::AlertVariant::Error, None, error)
+                .with_size(Size::XSmall)
                 .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(error)),
+                .on_close(cx.listener(|store, _, _, cx| {
+                    store.git_state.status_error = None;
+                    cx.notify();
+                })),
         );
     }
     bar
@@ -1107,16 +1104,13 @@ fn render_commit_bar(
 
     if let Some(error) = &store.git_state.commit_error {
         bar = bar.child(
-            div()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_CONTROL))
-                .bg(soft(t.bad, 0.10))
-                .border_1()
-                .border_color(soft(t.bad, 0.28))
+            qaqh_gpui_kit::kit::alert_banner("git-commit-error", gpui_kit::component::alert::AlertVariant::Error, None, error.clone())
+                .with_size(Size::XSmall)
                 .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(error.clone())),
+                .on_close(cx.listener(|store, _, _, cx| {
+                    store.git_state.commit_error = None;
+                    cx.notify();
+                })),
         );
     }
 

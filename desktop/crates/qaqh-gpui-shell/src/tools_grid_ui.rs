@@ -4,17 +4,20 @@
 //! - 等宽网格：按视口宽度切 2 / 3 列（`flex_1 + min_w_0` + 尾行透明占位），卡片高度整齐不抖动；
 //! - Skills 点击选中后在分组网格下方展示完整详情条（不撑歪同行卡片）。
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, px};
-use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, button, card, pill, soft};
+use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, RADIUS_CONTROL, button, card, pill, soft};
 use qaqh_gpui_kit::motion::{effective_motion, shimmer_label, stagger_enter};
+use qaqh_gpui_kit::primitives::icon_button;
 use qaqh_gpui_kit::settings::MotionLevel;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{
-    SkillCatalogEntry, ToolAvailability, ToolCatalogEntry, ToolIcon, ToolMode, ToolOrigin,
-    ToolRiskLevel, ToolUnavailableReason,
+    SkillCatalogDiagnostic, SkillCatalogEntry, ToolAvailability, ToolCatalogEntry, ToolIcon,
+    ToolMode, ToolOrigin, ToolRiskLevel, ToolUnavailableReason,
 };
 
 use crate::daemon::DaemonStore;
@@ -344,6 +347,206 @@ fn catalog_tile(entry: &ToolCatalogEntry, t: &Palette) -> AnyElement {
     tile.into_any_element()
 }
 
+const SKILL_DIAG_FOLD_THRESHOLD: usize = 3;
+
+type SkillDiagKey = (String, String, String);
+
+fn skill_diag_key(issue: &SkillCatalogDiagnostic) -> SkillDiagKey {
+    (
+        issue.severity.clone(),
+        issue.path.clone(),
+        issue.message.clone(),
+    )
+}
+
+fn visible_skill_diags<'a>(
+    issues: &'a [SkillCatalogDiagnostic],
+    dismissed: &HashSet<SkillDiagKey>,
+) -> Vec<&'a SkillCatalogDiagnostic> {
+    issues
+        .iter()
+        .filter(|issue| !dismissed.contains(&skill_diag_key(issue)))
+        .collect()
+}
+
+fn skill_diag_summary(issues: &[&SkillCatalogDiagnostic]) -> (usize, usize, String) {
+    let errors = issues.iter().filter(|i| i.severity == "error").count();
+    let warnings = issues.len().saturating_sub(errors);
+    let text = format!(
+        "{} 条 Skills 提示（{errors} 错误 · {warnings} 警告）",
+        issues.len()
+    );
+    (errors, warnings, text)
+}
+
+fn render_skill_diag_alert(
+    idx: usize,
+    issue: &SkillCatalogDiagnostic,
+    cx: &mut Context<DaemonStore>,
+) -> AnyElement {
+    let variant = if issue.severity == "error" {
+        gpui_kit::component::alert::AlertVariant::Error
+    } else {
+        gpui_kit::component::alert::AlertVariant::Warning
+    };
+    let key = skill_diag_key(issue);
+    qaqh_gpui_kit::kit::alert_banner(
+        format!("skill-diag-{idx}"),
+        variant,
+        Some(SharedString::from(issue.path.clone())),
+        issue.message.clone(),
+    )
+    .on_close(cx.listener(move |daemon, _, _, cx| {
+        daemon.dismissed_skill_diags.insert(key.clone());
+        cx.notify();
+    }))
+    .into_any_element()
+}
+
+fn render_skill_diagnostics(
+    daemon: &DaemonStore,
+    issues: &[SkillCatalogDiagnostic],
+    cx: &mut Context<DaemonStore>,
+    t: &Palette,
+) -> Option<AnyElement> {
+    let visible = visible_skill_diags(issues, &daemon.dismissed_skill_diags);
+    if visible.is_empty() {
+        return None;
+    }
+    if visible.len() <= SKILL_DIAG_FOLD_THRESHOLD {
+        let rows = visible
+            .into_iter()
+            .enumerate()
+            .map(|(idx, issue)| render_skill_diag_alert(idx, issue, cx));
+        return Some(div().flex().flex_col().gap_1p5().children(rows).into_any_element());
+    }
+
+    let (errors, _warnings, summary_text) = skill_diag_summary(&visible);
+    let tone = if errors > 0 { t.bad } else { t.warn };
+    let icon = if errors > 0 {
+        IconName::CircleAlert
+    } else {
+        IconName::TriangleAlert
+    };
+    let dismiss_keys: Vec<SkillDiagKey> = visible.iter().map(|i| skill_diag_key(i)).collect();
+    let expanded = daemon.skill_diags_expanded;
+    let header = div()
+        .px_3()
+        .py_2()
+        .rounded(px(RADIUS_CONTROL))
+        .bg(soft(tone, 0.08))
+        .border_1()
+        .border_color(soft(tone, 0.25))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Icon::new(icon).with_size(Size::XSmall).text_color(tone))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tone)
+                        .truncate()
+                        .child(SharedString::from(summary_text)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .child(icon_button(
+                    cx,
+                    "skill-diags-toggle",
+                    if expanded {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    tone,
+                    if expanded {
+                        "折叠提示"
+                    } else {
+                        "展开全部提示"
+                    },
+                    cx.listener(|daemon, _, _, cx| {
+                        daemon.skill_diags_expanded = !daemon.skill_diags_expanded;
+                        cx.notify();
+                    }),
+                    t,
+                ))
+                .child(icon_button(
+                    cx,
+                    "skill-diags-dismiss-all",
+                    IconName::X,
+                    tone,
+                    "关闭全部提示",
+                    cx.listener(move |daemon, _, _, cx| {
+                        for key in &dismiss_keys {
+                            daemon.dismissed_skill_diags.insert(key.clone());
+                        }
+                        daemon.skill_diags_expanded = false;
+                        cx.notify();
+                    }),
+                    t,
+                )),
+        );
+
+    let mut col = div().flex().flex_col().gap_1p5().child(header);
+    if expanded {
+        col = col.children(
+            visible
+                .into_iter()
+                .enumerate()
+                .map(|(idx, issue)| render_skill_diag_alert(idx, issue, cx)),
+        );
+    }
+    Some(col.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn diag(severity: &str, path: &str, message: &str) -> SkillCatalogDiagnostic {
+        SkillCatalogDiagnostic {
+            severity: severity.to_owned(),
+            path: path.to_owned(),
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn visible_skill_diags_filters_dismissed_and_summarizes_counts() {
+        let issues = vec![
+            diag("warning", "a/SKILL.md", "shadowed"),
+            diag("error", "b/SKILL.md", "missing description"),
+            diag("warning", "c/SKILL.md", "shadowed"),
+            diag("warning", "d/SKILL.md", "shadowed"),
+        ];
+        assert!(issues.len() > SKILL_DIAG_FOLD_THRESHOLD);
+
+        let mut dismissed = HashSet::new();
+        dismissed.insert(skill_diag_key(&issues[0]));
+        let visible = visible_skill_diags(&issues, &dismissed);
+        assert_eq!(visible.len(), 3);
+        let (errors, warnings, text) = skill_diag_summary(&visible);
+        assert_eq!((errors, warnings), (1, 2));
+        assert!(text.contains("3 条 Skills 提示"));
+        assert!(text.contains("1 错误"));
+        assert!(text.contains("2 警告"));
+    }
+}
+
 /// 渲染「工具 → Skills」2–3 列图标矩形卡片网格（点击选中查看详情）。
 pub(crate) fn render_skills(
     daemon: &DaemonStore,
@@ -398,28 +601,10 @@ pub(crate) fn render_skills(
         return blocks;
     };
 
-    if !report.diagnostics.is_empty() {
-        let issue_rows = report.diagnostics.iter().enumerate().map(|(idx, issue)| {
-            let variant = if issue.severity == "error" {
-                gpui_kit::component::alert::AlertVariant::Error
-            } else {
-                gpui_kit::component::alert::AlertVariant::Warning
-            };
-            qaqh_gpui_kit::kit::alert_banner(
-                format!("skill-diag-{idx}"),
-                variant,
-                Some(SharedString::from(issue.path.clone())),
-                issue.message.clone(),
-            )
-        });
-        blocks.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .children(issue_rows)
-                .into_any_element(),
-        );
+    if let Some(diag_block) =
+        render_skill_diagnostics(daemon, &report.diagnostics, cx, t)
+    {
+        blocks.push(diag_block);
     }
 
     let project_skills: Vec<SkillCatalogEntry> = report

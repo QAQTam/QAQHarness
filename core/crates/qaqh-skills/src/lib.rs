@@ -173,7 +173,7 @@ pub fn discover_with_plugin_roots(
     );
 
     let mut catalog = SkillCatalog::default();
-    let mut seen_names: std::collections::HashMap<String, ()> = std::collections::HashMap::new();
+    let mut seen_names: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
     let mut scanned_dirs = 0usize;
 
     // C-06（v27.0.1）：bundled 先行——磁盘（项目/用户）skill 不得遮蔽内置核心
@@ -217,7 +217,7 @@ fn scan_root(
     scope: SkillScope,
     allow_top_level_links: bool,
     catalog: &mut SkillCatalog,
-    seen_names: &mut std::collections::HashMap<String, ()>,
+    seen_names: &mut std::collections::HashMap<String, PathBuf>,
     scanned_dirs: &mut usize,
 ) {
     // Root must never be a symlink/reparse point. Under User home roots only,
@@ -294,15 +294,35 @@ fn scan_root(
     }
 }
 
+fn same_skill_path(existing: &Path, candidate: &Path) -> bool {
+    if existing == candidate {
+        return true;
+    }
+    if existing.starts_with("<bundled>") || candidate.starts_with("<bundled>") {
+        return false;
+    }
+    let canonical = |path: &Path| {
+        fs::canonicalize(path)
+            .ok()
+            .map(|resolved| strip_trailing_separators(&strip_verbatim_path(&resolved)))
+    };
+    matches!((canonical(existing), canonical(candidate)), (Some(a), Some(b)) if a == b)
+}
+
 fn add_disk_skill_in_dir(
     skill_dir: &Dir,
     skill_path: &Path,
     scope: SkillScope,
     catalog: &mut SkillCatalog,
-    seen_names: &mut std::collections::HashMap<String, ()>,
+    seen_names: &mut std::collections::HashMap<String, PathBuf>,
 ) {
     match parse_disk_metadata_in_dir(skill_dir, skill_path, scope) {
         Ok((metadata, warnings)) => {
+            if let Some(existing_path) = seen_names.get(&metadata.name)
+                && same_skill_path(existing_path, &metadata.path)
+            {
+                return;
+            }
             for message in warnings {
                 catalog.diagnostics.push(SkillDiagnostic {
                     path: metadata.path.clone(),
@@ -318,7 +338,7 @@ fn add_disk_skill_in_dir(
                 });
                 return;
             }
-            seen_names.insert(metadata.name.clone(), ());
+            seen_names.insert(metadata.name.clone(), metadata.path.clone());
             catalog.skills.push(metadata);
         }
         Err(message) => catalog.diagnostics.push(SkillDiagnostic {
@@ -331,7 +351,7 @@ fn add_disk_skill_in_dir(
 
 fn append_embedded(
     catalog: &mut SkillCatalog,
-    seen_names: &mut std::collections::HashMap<String, ()>,
+    seen_names: &mut std::collections::HashMap<String, PathBuf>,
 ) {
     let mut files = Vec::new();
     collect_embedded_files(&BUNDLED, &mut files);
@@ -352,7 +372,7 @@ fn append_embedded(
                 if seen_names.contains_key(&name) {
                     continue;
                 }
-                seen_names.insert(name.clone(), ());
+                seen_names.insert(name.clone(), pseudo_path.clone());
                 catalog.skills.push(SkillMetadata {
                     name,
                     description,
@@ -1096,6 +1116,113 @@ mod tests {
                 .expect("resources of User symlink skill must be readable");
         let rels: Vec<&str> = resources.iter().map(|r| r.relative_path.as_str()).collect();
         assert_eq!(rels, vec!["SKILL.md", "references/guide.md"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_scope_dedups_same_junction_target_without_shadow_warning_windows() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+
+        let shared_target = store.path().join("shared");
+        write_skill(store.path(), "shared", "shared user skill", "SHARED");
+        make_junction(
+            &home.path().join(".agents").join("skills").join("shared"),
+            &shared_target,
+        );
+        make_junction(
+            &home.path().join(".claude").join("skills").join("shared"),
+            &shared_target,
+        );
+
+        let agents_skills = home.path().join(".agents").join("skills");
+        write_skill(&agents_skills, "real-and-linked", "real skill dir", "REAL");
+        make_junction(
+            &home
+                .path()
+                .join(".claude")
+                .join("skills")
+                .join("real-and-linked"),
+            &agents_skills.join("real-and-linked"),
+        );
+
+        let catalog = discover_with_home(workspace.path(), Some(home.path()));
+        assert_eq!(
+            catalog.skills.iter().filter(|s| s.name == "shared").count(),
+            1
+        );
+        assert_eq!(
+            catalog
+                .skills
+                .iter()
+                .filter(|s| s.name == "real-and-linked")
+                .count(),
+            1
+        );
+        assert!(
+            !catalog.diagnostics.iter().any(|d| d.message.contains("shadowed")),
+            "identical physical targets must not emit shadow warnings: {:?}",
+            catalog.diagnostics
+        );
+
+        write_skill(
+            &home.path().join(".codex").join("skills"),
+            "shared",
+            "distinct conflicting skill",
+            "CONFLICT",
+        );
+        let catalog_with_conflict = discover_with_home(workspace.path(), Some(home.path()));
+        let shadows: Vec<_> = catalog_with_conflict
+            .diagnostics
+            .iter()
+            .filter(|d| d.message.contains("shadowed"))
+            .collect();
+        assert_eq!(shadows.len(), 1, "expected 1 real shadow warning: {shadows:?}");
+        assert!(shadows[0].path.to_string_lossy().contains(".codex"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_scope_dedups_same_symlink_target_without_shadow_warning_unix() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+
+        let shared_target = store.path().join("shared");
+        write_skill(store.path(), "shared", "shared user skill", "SHARED");
+        fs::create_dir_all(home.path().join(".agents/skills")).unwrap();
+        fs::create_dir_all(home.path().join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(&shared_target, home.path().join(".agents/skills/shared"))
+            .unwrap();
+        std::os::unix::fs::symlink(&shared_target, home.path().join(".claude/skills/shared"))
+            .unwrap();
+
+        let catalog = discover_with_home(workspace.path(), Some(home.path()));
+        assert_eq!(
+            catalog.skills.iter().filter(|s| s.name == "shared").count(),
+            1
+        );
+        assert!(
+            !catalog.diagnostics.iter().any(|d| d.message.contains("shadowed")),
+            "identical physical targets must not emit shadow warnings: {:?}",
+            catalog.diagnostics
+        );
+
+        write_skill(
+            &home.path().join(".codex").join("skills"),
+            "shared",
+            "distinct conflicting skill",
+            "CONFLICT",
+        );
+        let catalog_with_conflict = discover_with_home(workspace.path(), Some(home.path()));
+        let shadows: Vec<_> = catalog_with_conflict
+            .diagnostics
+            .iter()
+            .filter(|d| d.message.contains("shadowed"))
+            .collect();
+        assert_eq!(shadows.len(), 1, "expected 1 real shadow warning: {shadows:?}");
+        assert!(shadows[0].path.to_string_lossy().contains(".codex"));
     }
 
     #[test]

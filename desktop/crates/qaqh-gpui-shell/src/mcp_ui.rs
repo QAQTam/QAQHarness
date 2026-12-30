@@ -3,11 +3,12 @@
 //! 数据只读 `DaemonStore::mcp`(`McpWorkbench`);渲染期不发请求,动作全部走按钮监听。
 
 use gpui_kit::component::Sizable;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, px};
 use qaqh_config_schema::profile::{ConfigPatch, McpPatch};
-use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, button, card, pill};
+use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, alert_banner, button, card, pill};
 use qaqh_gpui_kit::motion::stagger_enter;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{McpConnState, McpServerRuntimeView, McpTransportView};
@@ -234,13 +235,20 @@ fn global_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette)
 
     if let Some(error) = &daemon.mcp.error {
         body = body.child(
-            div()
+            alert_banner("mcp-error", AlertVariant::Error, None, format!("MCP 请求失败:{error}"))
                 .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(format!("MCP 请求失败:{error}"))),
+                .on_close(cx.listener(|daemon, _, _, cx| {
+                    daemon.mcp.error = None;
+                    cx.notify();
+                })),
         );
     }
     if let Some(probe) = &daemon.mcp.probe {
+        let variant = if probe.ok {
+            AlertVariant::Success
+        } else {
+            AlertVariant::Error
+        };
         let text = if probe.ok {
             format!(
                 "探活 {} 成功:{} 个工具 · {}ms",
@@ -258,18 +266,22 @@ fn global_card(daemon: &DaemonStore, cx: &mut Context<DaemonStore>, t: &Palette)
             }
         };
         body = body.child(
-            div()
+            alert_banner("mcp-probe", variant, None, text)
                 .text_xs()
-                .text_color(t.dim)
-                .child(SharedString::from(text)),
+                .on_close(cx.listener(|daemon, _, _, cx| {
+                    daemon.mcp.probe = None;
+                    cx.notify();
+                })),
         );
     }
     if let Some(line) = &daemon.mcp.import_line {
         body = body.child(
-            div()
+            alert_banner("mcp-import", AlertVariant::Info, None, line.clone())
                 .text_xs()
-                .text_color(t.dim)
-                .child(SharedString::from(line.clone())),
+                .on_close(cx.listener(|daemon, _, _, cx| {
+                    daemon.mcp.import_line = None;
+                    cx.notify();
+                })),
         );
     }
     if !daemon.mcp.scanned_paths.is_empty() {

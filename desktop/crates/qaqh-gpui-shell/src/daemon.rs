@@ -138,6 +138,8 @@ pub struct DaemonStore {
     pub skills_scanning: bool,
     pub skills_report: Option<SkillsCatalogView>,
     pub expanded_skills: HashSet<String>,
+    pub skill_diags_expanded: bool,
+    pub dismissed_skill_diags: HashSet<(String, String, String)>,
     pub team_page_seed: Option<SessionId>,
     pub team_page_snapshot: Option<(SessionId, TeamOverview)>,
     pub team_page_loading: bool,
@@ -317,6 +319,8 @@ impl DaemonStore {
             skills_scanning: false,
             skills_report: None,
             expanded_skills: HashSet::new(),
+            skill_diags_expanded: false,
+            dismissed_skill_diags: HashSet::new(),
             team_page_seed: None,
             team_page_snapshot: None,
             team_page_loading: false,
@@ -1317,6 +1321,8 @@ impl DaemonStore {
             Ok(SessionResponse::Skills(skills)) => {
                 self.skills_scanning = false;
                 self.skills_report = Some(skills);
+                self.skill_diags_expanded = false;
+                self.dismissed_skill_diags.clear();
                 cx.notify();
             }
             Ok(SessionResponse::Summary(summary)) => {

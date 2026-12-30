@@ -5,10 +5,13 @@
 //! - 行内表单：新增/编辑（名称、ID、可执行文件路径、参数、环境变量、启用）。
 //! - 操作：测试握手、启用/停用、编辑、删除（内置 `agy` 不可删除，只能编辑/停用）。
 
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, px};
-use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CARD, RADIUS_CHIP, button, card_padded, pill, soft};
+use qaqh_gpui_kit::kit::{
+    BtnKind, RADIUS_CARD, alert_banner, button, card_padded, pill, soft,
+};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
@@ -577,14 +580,12 @@ pub fn render(
 
     if let Some(notice) = notice {
         body = body.child(
-            div()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_CHIP))
-                .bg(soft(t.accent, 0.10))
+            alert_banner("acp-notice", AlertVariant::Info, None, notice)
                 .text_xs()
-                .text_color(t.accent)
-                .child(notice),
+                .on_close(cx.listener(|daemon, _, _, cx| {
+                    daemon.acp_settings.notice = None;
+                    cx.notify();
+                })),
         );
     }
 

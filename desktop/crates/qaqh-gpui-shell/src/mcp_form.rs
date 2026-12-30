@@ -4,11 +4,12 @@
 //! 原样回填的 `${secret:...}` 占位符送 `KeepSecretRef`(不打断既有引用),明文走 `Plain`。
 
 use gpui_kit::component::Sizable;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px};
 use qaqh_config_schema::profile::{ConfigDto, McpServerDto};
-use qaqh_gpui_kit::kit::{BtnKind, button, card, pill};
+use qaqh_gpui_kit::kit::{BtnKind, alert_banner, button, card, pill};
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_gpui_wire::bridge::BridgeRequest;
 use qaqh_protocol::{
@@ -445,10 +446,12 @@ pub fn render(
 
     if let Some(error) = &daemon.last_operation {
         body = body.child(
-            div()
+            alert_banner("mcp-form-error", AlertVariant::Error, None, error.clone())
                 .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(error.clone())),
+                .on_close(cx.listener(|daemon, _, _, cx| {
+                    daemon.last_operation = None;
+                    cx.notify();
+                })),
         );
     }
 

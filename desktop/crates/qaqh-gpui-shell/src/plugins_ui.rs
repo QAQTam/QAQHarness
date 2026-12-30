@@ -4,11 +4,12 @@
 //! 前端只呈现 `MarketplaceResponse` 的强类型回执,不猜清单形状。
 
 use gpui_kit::component::Sizable;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, FontWeight, SharedString, Window, div, px};
-use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, button, card, pill};
+use qaqh_gpui_kit::kit::{BtnKind, RADIUS_CHIP, alert_banner, button, card, pill};
 use qaqh_gpui_kit::motion::stagger_enter;
 use qaqh_gpui_kit::theme::Palette;
 use qaqh_protocol::{InstalledPluginView, MarketplaceSourceView};
@@ -395,11 +396,18 @@ pub(crate) fn render(
 
     if let Some(error) = &daemon.mcp.market_error {
         out.push(
-            div()
-                .text_xs()
-                .text_color(t.bad)
-                .child(SharedString::from(format!("市场请求失败:{error}")))
-                .into_any_element(),
+            alert_banner(
+                "plugin-market-error",
+                AlertVariant::Error,
+                None,
+                format!("市场请求失败:{error}"),
+            )
+            .text_xs()
+            .on_close(cx.listener(|daemon, _, _, cx| {
+                daemon.mcp.market_error = None;
+                cx.notify();
+            }))
+            .into_any_element(),
         );
     }
 
