@@ -153,3 +153,42 @@ fn picks_running_job_before_failed_and_success_for_auto_expand() {
     assert_eq!(pick_default_job(&jobs[..2]).map(|j| j.id), Some(11));
     assert_eq!(pick_default_job(&jobs[..1]).map(|j| j.id), Some(10));
 }
+
+#[test]
+fn step_pulse_duration_uses_real_timestamps_and_stays_none_when_missing() {
+    use super::StepPulse;
+    use super::super::parser::parse_rfc3339_utc_secs;
+    use super::super::pulse_map::step_duration_secs;
+    use super::super::types::{ActionConclusion, ActionRunStatus};
+
+    let completed = StepPulse {
+        number: 1,
+        name: "build".into(),
+        status: ActionRunStatus::Completed,
+        conclusion: Some(ActionConclusion::Success),
+        started_at: Some("2026-12-30T10:00:10Z".into()),
+        completed_at: Some("2026-12-30T10:01:40Z".into()),
+    };
+    assert_eq!(step_duration_secs(&completed, 0), Some(90));
+
+    let running = StepPulse {
+        number: 2,
+        name: "test".into(),
+        status: ActionRunStatus::InProgress,
+        conclusion: None,
+        started_at: Some("2026-12-30T10:02:00Z".into()),
+        completed_at: None,
+    };
+    let now = parse_rfc3339_utc_secs("2026-12-30T10:02:25Z").expect("now");
+    assert_eq!(step_duration_secs(&running, now), Some(25));
+
+    let queued = StepPulse {
+        number: 3,
+        name: "publish".into(),
+        status: ActionRunStatus::Queued,
+        conclusion: None,
+        started_at: None,
+        completed_at: None,
+    };
+    assert_eq!(step_duration_secs(&queued, now), None);
+}

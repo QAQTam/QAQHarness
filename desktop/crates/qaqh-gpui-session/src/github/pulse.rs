@@ -115,6 +115,8 @@ pub struct StepPulse {
     pub name: String,
     pub status: ActionRunStatus,
     pub conclusion: Option<ActionConclusion>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -803,6 +803,8 @@ fn resolve_steps(
                 name: s.name.clone(),
                 status: map_status(s.status),
                 conclusion: s.conclusion.map(map_conclusion),
+                started_at: s.started_at.clone(),
+                completed_at: s.completed_at.clone(),
             })
             .collect();
     }

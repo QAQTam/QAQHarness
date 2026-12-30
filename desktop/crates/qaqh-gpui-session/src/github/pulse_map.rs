@@ -73,6 +73,8 @@ pub(crate) fn map_job(job: JobSummary) -> JobPulse {
                 name: s.name,
                 status: map_status(s.status),
                 conclusion: s.conclusion.map(map_conclusion),
+                started_at: s.started_at,
+                completed_at: s.completed_at,
             })
             .collect(),
     }
@@ -164,4 +166,16 @@ pub(crate) fn is_bad(conclusion: Option<ActionConclusion>) -> bool {
                 | ActionConclusion::ActionRequired
         )
     )
+}
+
+pub(crate) fn step_duration_secs(step: &StepPulse, now_unix_secs: i64) -> Option<u64> {
+    let start = step.started_at.as_deref()?;
+    if let Some(end) = step.completed_at.as_deref() {
+        return super::parser::parse_rfc3339_duration_secs(start, end);
+    }
+    if step.status == ActionRunStatus::InProgress {
+        let s = super::parser::parse_rfc3339_utc_secs(start)?;
+        return (now_unix_secs >= s).then_some((now_unix_secs - s) as u64);
+    }
+    None
 }

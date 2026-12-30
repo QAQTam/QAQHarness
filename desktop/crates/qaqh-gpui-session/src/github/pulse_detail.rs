@@ -1,19 +1,23 @@
 //! GitHub CI 详情顶部面板：宽屏下将 Jobs（左）与 Steps（右）做成左右分栏，消除中间空白并大幅释放下方实时日志高度；窄屏自动回落上下堆叠。
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, px};
+use gpui_kit::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, px, relative};
 use qaqh_gpui_kit::kit::{RADIUS_CHIP, soft};
 use qaqh_gpui_kit::theme::Palette;
 
 use crate::store::SessionStore;
 
 use super::card::{action_visual, spin_icon, status_icon};
+use super::parser::format_duration;
 use super::pulse::{JobPulse, RunDetail, StepPulse};
-use super::types::ActionRunStatus;
+use super::pulse_map::{is_bad, step_duration_secs};
+use super::types::{ActionConclusion, ActionRunStatus};
 
 const TOP_SPLIT_HEIGHT: f32 = 168.0;
 
@@ -146,9 +150,20 @@ fn steps_panel(
         .iter()
         .filter(|s| s.status == ActionRunStatus::Completed)
         .count();
+    let has_failure = steps.iter().any(|s| is_bad(s.conclusion));
     let active_step = steps
         .iter()
         .find(|s| s.status == ActionRunStatus::InProgress);
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let total_dur_secs: u64 = steps
+        .iter()
+        .filter_map(|s| step_duration_secs(s, now_secs))
+        .sum();
+    let has_any_dur = steps.iter().any(|s| step_duration_secs(s, now_secs).is_some());
+
     let summary = match active_step {
         Some(step) => format!("Steps {completed}/{total} · #{} {}", step.number, step.name),
         None => format!("Steps {completed}/{total}"),
@@ -158,6 +173,32 @@ fn steps_panel(
     } else {
         IconName::ChevronDown
     };
+    let progress_ratio = if total == 0 {
+        0.0
+    } else {
+        (completed as f32 / total as f32).clamp(0.0, 1.0)
+    };
+    let progress_color = if has_failure {
+        t.bad
+    } else if active_step.is_some() {
+        t.warn
+    } else if completed == total && total > 0 {
+        t.ok
+    } else {
+        t.accent
+    };
+
+    let progress_bar = div()
+        .w_full()
+        .h(px(2.))
+        .flex_shrink_0()
+        .bg(t.border_subtle)
+        .child(
+            div()
+                .h_full()
+                .w(relative(progress_ratio))
+                .bg(progress_color),
+        );
 
     let mut box_div = div()
         .when(in_split, |el| el.flex_1().min_w_0().h_full())
@@ -198,8 +239,20 @@ fn steps_panel(
                         .text_xs()
                         .text_color(t.dim)
                         .child(SharedString::from(summary)),
-                ),
-        );
+                )
+                .when(has_failure, |row| row.child(meta_chip("失败".into(), t.bad)))
+                .when(has_any_dur, |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                            .text_xs()
+                            .text_color(t.faint)
+                            .child(SharedString::from(format_duration(total_dur_secs))),
+                    )
+                }),
+        )
+        .child(progress_bar);
 
     if !collapsed {
         let mut list = div()
@@ -207,52 +260,144 @@ fn steps_panel(
             .when(in_split, |el| el.flex_1().min_h_0())
             .when(!in_split, |el| el.max_h(px(136.)))
             .px_2()
-            .pb_1()
+            .py_1()
             .flex()
             .flex_col()
-            .gap_0p5()
             .overflow_y_scrollbar();
-        for step in steps {
-            let is_active = step.status == ActionRunStatus::InProgress;
-            list = list.child(
-                div()
-                    .h(px(20.))
-                    .px_1()
-                    .rounded(px(RADIUS_CHIP))
-                    .when(is_active, |row| row.bg(soft(t.warn, 0.10)))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(status_icon(
-                        SharedString::from(format!("gh-step-spin-{}", step.number)),
-                        step.status,
-                        step.conclusion,
-                        true,
-                        t,
-                    ))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(qaqh_gpui_kit::fonts::mono_font_family())
-                            .text_xs()
-                            .text_color(t.faint)
-                            .child(SharedString::from(format!("#{}", step.number))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(if is_active { t.text } else { t.dim })
-                            .child(SharedString::from(step.name.clone())),
-                    ),
-            );
+        for (idx, step) in steps.iter().enumerate() {
+            let is_first = idx == 0;
+            let is_last = idx + 1 == total;
+            let prev_color = (idx > 0).then(|| step_rail_color(&steps[idx - 1], t));
+            let curr_color = step_rail_color(step, t);
+            list = list.child(step_list_row(
+                step,
+                is_first,
+                is_last,
+                prev_color,
+                curr_color,
+                now_secs,
+                t,
+            ));
         }
         box_div = box_div.child(list);
     }
 
     box_div
+}
+
+fn step_rail_color(step: &StepPulse, t: &Palette) -> Hsla {
+    match (step.status, step.conclusion) {
+        (ActionRunStatus::InProgress, _) => soft(t.warn, 0.55),
+        (ActionRunStatus::Completed, Some(ActionConclusion::Success)) => soft(t.ok, 0.55),
+        (ActionRunStatus::Completed, Some(c)) if is_bad(Some(c)) => soft(t.bad, 0.55),
+        _ => t.border_subtle,
+    }
+}
+
+/// 紧凑版 `AgentStepList` 行：左侧 1px 纵向脊柱串联状态节点，右侧展示真实步骤耗时。
+fn step_list_row(
+    step: &StepPulse,
+    is_first: bool,
+    is_last: bool,
+    prev_rail: Option<Hsla>,
+    curr_rail: Hsla,
+    now_secs: i64,
+    t: &Palette,
+) -> AnyElement {
+    let is_active = step.status == ActionRunStatus::InProgress;
+    let is_failed = is_bad(step.conclusion);
+    let is_skipped = step.conclusion == Some(ActionConclusion::Skipped);
+    let duration = step_duration_secs(step, now_secs).map(format_duration);
+
+    let rail = div()
+        .w(px(16.))
+        .self_stretch()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .w(px(1.))
+                .h(px(4.))
+                .flex_shrink_0()
+                .when(!is_first, |el| el.bg(prev_rail.unwrap_or(t.border_subtle))),
+        )
+        .child(status_icon(
+            SharedString::from(format!("gh-step-spin-{}", step.number)),
+            step.status,
+            step.conclusion,
+            true,
+            t,
+        ))
+        .child(
+            div()
+                .w(px(1.))
+                .flex_1()
+                .min_h(px(4.))
+                .when(!is_last, |el| el.bg(curr_rail)),
+        );
+
+    let name_color = if is_failed {
+        t.bad
+    } else if is_active {
+        t.text
+    } else if is_skipped {
+        t.faint
+    } else {
+        t.dim
+    };
+    let dur_color = if is_failed {
+        t.bad
+    } else if is_active {
+        t.warn
+    } else {
+        t.faint
+    };
+
+    div()
+        .min_h(px(22.))
+        .px_1()
+        .rounded(px(RADIUS_CHIP))
+        .when(is_active, |row| row.bg(soft(t.warn, 0.10)))
+        .when(is_failed, |row| row.bg(soft(t.bad, 0.10)))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(rail)
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                .text_xs()
+                .text_color(t.faint)
+                .child(SharedString::from(format!("#{}", step.number))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .font_weight(if is_active || is_failed {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(name_color)
+                .child(SharedString::from(step.name.clone())),
+        )
+        .when_some(duration, |row, text| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(qaqh_gpui_kit::fonts::mono_font_family())
+                    .text_xs()
+                    .text_color(dur_color)
+                    .child(SharedString::from(text)),
+            )
+        })
+        .into_any_element()
 }
 
 fn job_row(

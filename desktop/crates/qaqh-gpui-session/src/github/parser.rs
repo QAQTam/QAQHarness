@@ -412,7 +412,7 @@ fn format_short_date(iso: &str) -> String {
     iso.get(..10).unwrap_or(iso).to_owned()
 }
 
-fn parse_rfc3339_utc_secs(s: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339_utc_secs(s: &str) -> Option<i64> {
     let s = s.strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-');
