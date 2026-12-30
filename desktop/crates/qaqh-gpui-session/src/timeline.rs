@@ -571,6 +571,7 @@ fn tool_toggle(
     delta: Option<(usize, usize)>,
     animate_motion: bool,
     t: &Palette,
+    navigates: bool,
     tooltip_text: Option<String>,
 ) -> gpui_kit::Stateful<Div> {
     let entity = entity.downgrade();
@@ -617,14 +618,19 @@ fn tool_toggle(
                         .child(div().text_color(t.bad).child(format!("−{removed}")))
                 }),
         )
-        .child(spring_chevron(
-            SharedString::from(format!("tool-chev-{}", call_id.as_str())),
-            expanded,
-            t.faint,
-            animate_motion,
-        ))
+        .children((!navigates).then(|| {
+            spring_chevron(
+                SharedString::from(format!("tool-chev-{}", call_id.as_str())),
+                expanded,
+                t.faint,
+                animate_motion,
+            )
+        }))
         .on_click(move |_, _, cx| {
             let _ = entity.update(cx, |store, cx| {
+                if crate::tool_jump::consume_click(store, &call_id, cx) {
+                    return;
+                }
                 if !store.expanded_tools.remove(&call_id) {
                     store.expanded_tools.insert(call_id.clone());
                 }
@@ -1104,7 +1110,8 @@ fn tool_card(
     if tool_status_only(name) {
         return tool_status_line(name, title, tool.status, t);
     }
-    let expanded = store.expanded_tools.contains(&tool.tool_call_id);
+    let navigates = crate::tool_jump::is_nav_tool(name);
+    let expanded = !navigates && store.expanded_tools.contains(&tool.tool_call_id);
     let delta = tool
         .code_delta
         .as_ref()
@@ -1122,6 +1129,7 @@ fn tool_card(
         delta,
         animate_motion,
         t,
+        navigates,
         file_label.and_then(|label| label.full_path),
     );
     if !expanded {
@@ -1456,7 +1464,8 @@ fn render_arg_stream_item(
     let stream_shell = parsed_args
         .as_ref()
         .and_then(|args| args.get("shell")?.as_str());
-    let expanded = store.expanded_tools.contains(call_id);
+    let navigates = crate::tool_jump::is_nav_tool(tool_name);
+    let expanded = !navigates && store.expanded_tools.contains(call_id);
     div()
         .child(tool_toggle(
             entity,
@@ -1473,6 +1482,7 @@ fn render_arg_stream_item(
             delta,
             animate_motion,
             t,
+            navigates,
             None,
         ))
         .children(expanded.then(|| {
