@@ -59,3 +59,8 @@ Include the matching `Co-Authored-By` trailer (QAQHarness itself is exempt and c
   - **Density**: sidebar top section fixed 8 rows, session row ≤28px, ≥10 sessions visible without scrolling, ≤2 accents per screen.
   - **Tokens**: 4px spacing grid, kit's 3 `RADIUS` tokens only, `Palette` semantic slots only (no raw hex/rgb).
 - Verify from repo root: `just check-desktop`, `just test-desktop`, `just hs05`. Verify capabilities from `desktop/`: `python3 scripts/check-capabilities.py`.
+
+## Version Bumps (`jumpversion` / `just bump`)
+- Always bump versions via `just bump <version>` (`python3 scripts/bump-version.py <version>`), never by hand-editing a subset of manifests.
+- All 5 Cargo workspaces must stay in lockstep (dependency order: `github/`, `core/`, `desktop/`, `tui/`, `pets/` — directory name is `pets/`, not `pet/`).
+- After refreshing all 5 `Cargo.lock` files, `scripts/bump-version.py` fails closed if any local `path` `qaqh-*` crate version drifts from the target semver. Adding a new top-level Cargo workspace requires updating `MANIFESTS` and `LOCK_DIRS` in `scripts/bump-version.py` and the `bump` comment in `justfile`.

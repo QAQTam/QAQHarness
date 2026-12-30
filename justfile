@@ -359,7 +359,7 @@ clean-package:
 clean-package:
     if (Test-Path package) { Remove-Item -Recurse -Force package }
 
-# 一键同步 core/desktop/tui/pets 版本号并刷新 4 个 Cargo.lock（支持 27.3.0 / 27.3.0-canary.1）
+# 一键同步 github/core/desktop/tui/pets 版本号并刷新 5 个 Cargo.lock（支持 27.3.0 / 27.3.0-canary.1）
 bump version:
     python3 scripts/bump-version.py "{{version}}"
 

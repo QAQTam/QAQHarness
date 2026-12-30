@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bump QAQHarness version across core/desktop/tui/pets and refresh all 4 lockfiles.
+"""Bump QAQHarness version across tui/pets/core/desktop/github and refresh all 5 lockfiles.
 
 Supports stable (e.g. 27.3.0) and prerelease/canary (e.g. 27.3.0-canary.1) semver.
 Accepts an optional leading 'v' (stripped automatically for Cargo.toml).
@@ -14,18 +14,22 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Dependency order: github -> core -> desktop -> tui/pets.
 MANIFESTS = [
+    (ROOT / "github" / "Cargo.toml", "[workspace.package]"),
     (ROOT / "core" / "Cargo.toml", "[workspace.package]"),
     (ROOT / "desktop" / "Cargo.toml", "[workspace.package]"),
     (ROOT / "tui" / "Cargo.toml", "[package]"),
     (ROOT / "pets" / "Cargo.toml", "[package]"),
 ]
-LOCK_DIRS = ["core", "desktop", "tui", "pets"]
+LOCK_DIRS = ["github", "core", "desktop", "tui", "pets"]
 SEMVER_RE = re.compile(
     r"^(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
     r"(?:-(?P<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
 )
 VERSION_LINE_RE = re.compile(r'^(version\s*=\s*")([^"]+)(".*)$')
+PKG_HEADER_RE = re.compile(r'name = "(qaqh-[^"]+)"\r?\nversion = "([^"]+)"')
+PKG_SOURCE_RE = re.compile(r'^source = "', re.MULTILINE)
 
 
 def update_manifest(path: Path, section_header: str, new_version: str, dry_run: bool) -> tuple[str, str]:
@@ -69,8 +73,23 @@ def refresh_lockfiles() -> None:
             raise RuntimeError(f"cargo metadata failed for {rel}: {result.stderr.strip()}")
 
 
+def verify_lockfiles(expected_version: str) -> None:
+    mismatches: list[str] = []
+    for rel in LOCK_DIRS:
+        lock_path = ROOT / rel / "Cargo.lock"
+        text = lock_path.read_text(encoding="utf-8")
+        for block in text.split("[[package]]")[1:]:
+            if PKG_SOURCE_RE.search(block):
+                continue
+            match = PKG_HEADER_RE.search(block)
+            if match and match.group(2) != expected_version:
+                mismatches.append(f"{rel}/Cargo.lock: {match.group(1)}={match.group(2)} != {expected_version}")
+    if mismatches:
+        raise RuntimeError("Lockfile version drift detected:\n  " + "\n  ".join(mismatches))
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Bump version across core/desktop/tui/pets.")
+    parser = argparse.ArgumentParser(description="Bump version across tui/pets/core/desktop/github.")
     parser.add_argument("version", help="Target semver (e.g. 27.3.0 or 27.3.0-canary.1)")
     parser.add_argument("--dry-run", action="store_true", help="Show changes without writing files")
     parser.add_argument("--no-lock", action="store_true", help="Skip refreshing Cargo.lock files")
@@ -93,11 +112,13 @@ def main() -> int:
         return 0
 
     refresh_lockfiles()
-    print(f"[bump] refreshed lockfiles: {', '.join(LOCK_DIRS)}")
+    verify_lockfiles(version)
+    print(f"[bump] refreshed and verified lockfiles: {', '.join(LOCK_DIRS)}")
     tag = f"v{version}"
+    files = " ".join(f"{rel}/Cargo.toml {rel}/Cargo.lock" for rel in LOCK_DIRS)
     print(
         f"\nNext steps:\n"
-        f"  git add core/Cargo.toml core/Cargo.lock desktop/Cargo.toml desktop/Cargo.lock tui/Cargo.toml tui/Cargo.lock pets/Cargo.toml pets/Cargo.lock\n"
+        f"  git add {files}\n"
         f"  git commit -m \"chore(release): bump to {tag}\"\n"
         f"  git tag -a {tag} -m \"Release {tag}\"\n"
         f"  git push origin main {tag}"
