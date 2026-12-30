@@ -1,6 +1,9 @@
-//! 全屏 GitHub 工作台（`PrimarySection::GitHub`）：
-//! 复用 `qaqh-gpui-session` 的 `GitHubWorkbenchView`（与右侧伴随抽屉共享同一份缓存与实时流），
-//! 顶部提供工作区 / 会话切换器与返回会话入口。
+//! 全屏 GitHub 工作台（`PrimarySection::GitHub` · `ADR-0095` / `ADR-0104`）：
+//! 零工作区/零会话即可进入「我的 GitHub」账号主页（登录、筛选名下仓库、纯远端浏览、
+//! 首次选目录记忆、MD3E 克隆授权与自动建会话），并可随时切回当前本地工作区视图。
+
+use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::popover::{Popover, PopoverState};
@@ -8,20 +11,180 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Context, FontWeight, SharedString, WeakEntity, Window, div, px,
+    Anchor, AnyElement, Context, FontWeight, PathPromptOptions, SharedString, WeakEntity, Window,
+    div, px,
 };
 use qaqh_gpui_kit::kit::RADIUS_CHIP;
 use qaqh_gpui_kit::primitives::nav_pill;
 use qaqh_gpui_kit::theme::Palette;
-use qaqh_gpui_session::github::{GitHubStatusIndicator, GitHubWorkbenchView};
-use qaqh_protocol::SessionId;
+use qaqh_gpui_session::github::account::{
+    CloneRequestParams, PendingCloneChallenge, consume_auto_open_for_clone,
+};
+use qaqh_gpui_session::github::{
+    AccountPageHooks, GitHubStatusIndicator, GitHubWorkbenchView, RepoListItem, render_account_page,
+};
+use qaqh_gpui_wire::bridge::BridgeRequest;
+use qaqh_protocol::{
+    GitAuthGrantChallenge, GitAuthGrantMode, GitAuthGrantScope, SessionId, SessionRequest,
+    WorkspaceCloneState, WorkspaceCloneView, WorkspaceEntry, WorkspaceRequest,
+};
 
 use crate::daemon::{DaemonStore, PrimarySection, clean_session_title};
 use crate::pages::{popover_card, popover_option_row, popover_trigger};
 
 pub(crate) fn on_enter(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
+    daemon
+        .github_account
+        .update(cx, |acc, cx| acc.check_auth(false, cx));
+    let _ = daemon
+        .requests
+        .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::ListClones));
     ensure_view(daemon, cx);
     sync_active(daemon, cx);
+}
+
+pub(crate) fn on_clone_auth_required(
+    daemon: &mut DaemonStore,
+    challenge: GitAuthGrantChallenge,
+    cx: &mut Context<DaemonStore>,
+) {
+    daemon.github_account.update(cx, |acc, cx| {
+        if let Some(params) = acc.clone_draft.as_ref().map(|d| CloneRequestParams {
+            url: d.repo.clone_url.clone(),
+            target_dir: d.target_dir.clone(),
+            branch: d.repo.default_branch.clone(),
+            depth: if d.shallow { Some(1) } else { None },
+            repo_name: d.repo.slug.repo().to_owned(),
+        }) {
+            acc.clone_challenge = Some(PendingCloneChallenge { params, challenge });
+        } else if let Some(pending) = acc.clone_challenge.as_mut() {
+            pending.challenge = challenge;
+        } else {
+            acc.notice = Some("克隆需要 Git 凭据授权，请重新点击克隆按钮确认。".into());
+        }
+        cx.notify();
+    });
+    cx.notify();
+}
+
+pub(crate) fn on_clone_started(
+    daemon: &mut DaemonStore,
+    clone_id: String,
+    target_dir: String,
+    cx: &mut Context<DaemonStore>,
+) {
+    daemon.github_account.update(cx, |acc, cx| {
+        if let Some(repo_name) = acc.pending_auto_open_repo_name.take() {
+            acc.pending_auto_open_clone = Some((clone_id.clone(), repo_name));
+        }
+        acc.clone_draft = None;
+        acc.clone_challenge = None;
+        acc.notice = Some(format!("已开始克隆到 {target_dir}…"));
+        cx.notify();
+    });
+    cx.notify();
+}
+
+pub(crate) fn on_clones_listed(
+    daemon: &mut DaemonStore,
+    clones: Vec<WorkspaceCloneView>,
+    cx: &mut Context<DaemonStore>,
+) {
+    daemon.github_account.update(cx, |acc, cx| {
+        for view in clones {
+            acc.upsert_clone_view(view, cx);
+        }
+    });
+    cx.notify();
+}
+
+pub(crate) fn on_clone_cancel_ack(
+    daemon: &mut DaemonStore,
+    cancelled: bool,
+    cx: &mut Context<DaemonStore>,
+) {
+    daemon.github_account.update(cx, |acc, cx| {
+        acc.notice = Some(if cancelled {
+            "已发送取消克隆请求".into()
+        } else {
+            "克隆任务已结束，无需取消".into()
+        });
+        cx.notify();
+    });
+    cx.notify();
+}
+
+pub(crate) fn on_clone_updated(
+    daemon: &mut DaemonStore,
+    view: WorkspaceCloneView,
+    cx: &mut Context<DaemonStore>,
+) {
+    let auto_open = daemon.github_account.update(cx, |acc, cx| {
+        acc.upsert_clone_view(view.clone(), cx);
+        match &view.state {
+            WorkspaceCloneState::Failed { message, .. } => {
+                if acc
+                    .pending_auto_open_clone
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &view.clone_id)
+                {
+                    acc.pending_auto_open_clone = None;
+                }
+                acc.notice = Some(format!("克隆失败：{message}"));
+                cx.notify();
+            }
+            WorkspaceCloneState::Cancelled => {
+                if acc
+                    .pending_auto_open_clone
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &view.clone_id)
+                {
+                    acc.pending_auto_open_clone = None;
+                }
+                acc.notice = Some("克隆已取消".into());
+                cx.notify();
+            }
+            WorkspaceCloneState::Succeeded { .. } => {}
+            _ => {}
+        }
+        consume_auto_open_for_clone(&mut acc.pending_auto_open_clone, &view)
+    });
+
+    if let Some((repo_name, workspace)) = auto_open {
+        let stay_on_github = daemon.section == PrimarySection::GitHub;
+        daemon.upsert_workspace(workspace.clone(), cx);
+        daemon.github_account.update(cx, |acc, cx| {
+            acc.notice = Some(if stay_on_github {
+                format!("克隆完成：{repo_name}，正在自动创建工作区会话…")
+            } else {
+                format!("后台克隆完成：{repo_name}，已创建工作区与会话")
+            });
+            cx.notify();
+        });
+        if stay_on_github {
+            daemon.github_account_mode = false;
+        }
+        create_session_for_workspace(daemon, repo_name, workspace.path);
+    }
+    cx.notify();
+}
+
+fn create_session_for_workspace(daemon: &mut DaemonStore, title: String, path: String) {
+    if daemon.creating_session {
+        return;
+    }
+    daemon.creating_session = daemon
+        .requests
+        .unbounded_send(BridgeRequest::Session(SessionRequest::Create {
+            title: Some(title),
+            cwd: Some(path),
+            tool_mode: None,
+            model_selection: daemon.new_model.clone(),
+            custom_tools: None,
+            handoff_from: None,
+            backend: Some(daemon.selected_backend.clone()),
+        }))
+        .is_ok();
 }
 
 pub(crate) fn start_session_with_prompt(
@@ -48,17 +211,15 @@ pub(crate) fn start_session_with_prompt(
         Some(qaqh_gpui_session::store::PendingFirstMessage::user_prompt(prompt));
     daemon.creating_session = daemon
         .requests
-        .unbounded_send(qaqh_gpui_wire::bridge::BridgeRequest::Session(
-            qaqh_protocol::SessionRequest::Create {
-                title,
-                cwd,
-                tool_mode: None,
-                model_selection: daemon.new_model.clone(),
-                custom_tools: None,
-                handoff_from: None,
-                backend: Some(daemon.selected_backend.clone()),
-            },
-        ))
+        .unbounded_send(BridgeRequest::Session(SessionRequest::Create {
+            title,
+            cwd,
+            tool_mode: None,
+            model_selection: daemon.new_model.clone(),
+            custom_tools: None,
+            handoff_from: None,
+            backend: Some(daemon.selected_backend.clone()),
+        }))
         .is_ok();
     if !daemon.creating_session {
         daemon.pending_first_message = None;
@@ -66,7 +227,7 @@ pub(crate) fn start_session_with_prompt(
 }
 
 pub(crate) fn sync_active(daemon: &mut DaemonStore, cx: &mut Context<DaemonStore>) {
-    let active = daemon.section == PrimarySection::GitHub;
+    let active = daemon.section == PrimarySection::GitHub && !daemon.github_account_mode;
     let current = daemon.current.clone();
     let stores = daemon.stores.clone();
     for store in stores {
@@ -130,15 +291,218 @@ pub(crate) fn nav_item(
         .into_any_element()
 }
 
+fn build_account_hooks(cx: &mut Context<DaemonStore>) -> AccountPageHooks {
+    let weak_req = cx.entity().downgrade();
+    let weak_browse = cx.entity().downgrade();
+    let weak_confirm = cx.entity().downgrade();
+    let weak_cancel_draft = cx.entity().downgrade();
+    let weak_resolve = cx.entity().downgrade();
+    let weak_cancel_run = cx.entity().downgrade();
+    let weak_open = cx.entity().downgrade();
+
+    let pick_dir = move |entity: WeakEntity<DaemonStore>,
+                         repo: RepoListItem,
+                         window: &mut Window,
+                         cx: &mut gpui_kit::App| {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择仓库克隆父目录（将记住上次选择）".into()),
+        });
+        let win_handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let parent_str = dir.to_string_lossy().into_owned();
+                let _ = win_handle.update(cx, |_, window, cx| {
+                    qaqh_gpui_kit::settings::update(cx, |s| {
+                        s.behavior.last_clone_parent_dir = Some(parent_str.clone());
+                    });
+                    let _ = entity.update(cx, |daemon, cx| {
+                        daemon.github_account.update(cx, |acc, cx| {
+                            acc.open_clone_draft(repo, &parent_str, window, cx);
+                        });
+                    });
+                });
+            }
+        })
+        .detach();
+    };
+    let pick_dir_rc = Rc::new(pick_dir);
+    let pick_dir_browse = Rc::clone(&pick_dir_rc);
+
+    AccountPageHooks {
+        on_request_clone: Rc::new(move |repo, window, cx| {
+            let remembered = qaqh_gpui_kit::settings::get(cx)
+                .behavior
+                .last_clone_parent_dir
+                .clone()
+                .filter(|s| !s.trim().is_empty());
+            if let Some(parent) = remembered {
+                let _ = weak_req.update(cx, |daemon, cx| {
+                    daemon.github_account.update(cx, |acc, cx| {
+                        acc.open_clone_draft(repo, &parent, window, cx);
+                    });
+                });
+            } else {
+                pick_dir_rc(weak_req.clone(), repo, window, cx);
+            }
+        }),
+        on_browse_clone_dir: Rc::new(move |repo, window, cx| {
+            pick_dir_browse(weak_browse.clone(), repo, window, cx);
+        }),
+        on_confirm_clone: Rc::new(move |target_dir, depth, _window, cx| {
+            if let Some(parent) = Path::new(&target_dir)
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                let parent_owned = parent.to_owned();
+                qaqh_gpui_kit::settings::update(cx, |s| {
+                    s.behavior.last_clone_parent_dir = Some(parent_owned);
+                });
+            }
+            let _ = weak_confirm.update(cx, |daemon, cx| {
+                let req = daemon.github_account.update(cx, |acc, cx| {
+                    let draft = acc.clone_draft.as_mut()?;
+                    draft.target_dir = target_dir.clone();
+                    let repo_name = draft.repo.slug.repo().to_owned();
+                    let params = CloneRequestParams {
+                        url: draft.repo.clone_url.clone(),
+                        target_dir: target_dir.clone(),
+                        branch: draft.repo.default_branch.clone(),
+                        depth,
+                        repo_name: repo_name.clone(),
+                    };
+                    acc.pending_auto_open_repo_name = Some(repo_name);
+                    acc.notice = Some("正在检查仓库授权并准备克隆…".into());
+                    cx.notify();
+                    Some(params)
+                });
+                if let Some(params) = req {
+                    let _ = daemon
+                        .requests
+                        .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::Clone {
+                            url: params.url,
+                            target_dir: params.target_dir,
+                            branch: params.branch,
+                            depth: params.depth,
+                            grant: GitAuthGrantMode::UseExisting,
+                        }));
+                }
+            });
+        }),
+        on_cancel_clone_draft: Rc::new(move |_window, cx| {
+            let _ = weak_cancel_draft.update(cx, |daemon, cx| {
+                daemon.github_account.update(cx, |acc, cx| {
+                    acc.clone_draft = None;
+                    acc.clone_challenge = None;
+                    cx.notify();
+                });
+            });
+        }),
+        on_resolve_challenge: Rc::new(move |grant_opt, remember_deny, _window, cx| {
+            let _ = weak_resolve.update(cx, |daemon, cx| {
+                let pending = daemon.github_account.update(cx, |acc, cx| {
+                    let p = acc.clone_challenge.take();
+                    if grant_opt.is_none() {
+                        acc.pending_auto_open_repo_name = None;
+                    }
+                    cx.notify();
+                    p
+                });
+                let Some(pending) = pending else {
+                    return;
+                };
+                if let Some(grant) = grant_opt {
+                    daemon.github_account.update(cx, |acc, cx| {
+                        acc.pending_auto_open_repo_name = Some(pending.params.repo_name.clone());
+                        acc.notice = Some("已确认授权，正在启动克隆…".into());
+                        cx.notify();
+                    });
+                    let _ = daemon
+                        .requests
+                        .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::Clone {
+                            url: pending.params.url,
+                            target_dir: pending.params.target_dir,
+                            branch: pending.params.branch,
+                            depth: pending.params.depth,
+                            grant,
+                        }));
+                } else if remember_deny {
+                    let ch = pending.challenge;
+                    let scope = match ch.repo_slug {
+                        Some(slug) => GitAuthGrantScope::Repo {
+                            host: ch.host,
+                            slug,
+                        },
+                        None => GitAuthGrantScope::Host { host: ch.host },
+                    };
+                    let routing_sid = daemon
+                        .current
+                        .as_ref()
+                        .map(|cur| cur.read(cx).session_id.clone())
+                        .unwrap_or_else(|| SessionId::new("owner-global").expect("valid id"));
+                    let _ = daemon.requests.unbounded_send(BridgeRequest::Gitx {
+                        session_id: routing_sid,
+                        request_id: 0,
+                        request: qaqh_protocol::GitxRequest::SetAuthGrant {
+                            scope,
+                            provider: ch.provider,
+                            allow: false,
+                        },
+                    });
+                }
+            });
+        }),
+        on_cancel_running_clone: Rc::new(move |clone_id, _window, cx| {
+            let _ = weak_cancel_run.update(cx, |daemon, cx| {
+                let _ = daemon
+                    .requests
+                    .unbounded_send(BridgeRequest::Workspace(WorkspaceRequest::CancelClone {
+                        clone_id,
+                    }));
+                cx.notify();
+            });
+        }),
+        on_open_workspace: Rc::new(move |ws: WorkspaceEntry, window, cx| {
+            let _ = weak_open.update(cx, |daemon, cx| {
+                if let Some(sid) = daemon
+                    .sessions
+                    .iter()
+                    .find(|s| !s.archived && s.workspace_id.as_ref() == Some(&ws.id))
+                    .map(|s| s.id.clone())
+                {
+                    daemon.github_account_mode = false;
+                    daemon.select(sid, window, cx);
+                    daemon.navigate(PrimarySection::GitHub, window, cx);
+                } else {
+                    daemon.github_account_mode = false;
+                    create_session_for_workspace(daemon, ws.title, ws.path);
+                    cx.notify();
+                }
+            });
+        }),
+    }
+}
+
 pub(crate) fn page(
     daemon: &mut DaemonStore,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> AnyElement {
     ensure_view(daemon, cx);
-    let header = render_header(daemon, cx, t);
-    let body = if let Some(view) = daemon.github_workbench_view.clone() {
+    let show_account = daemon.github_account_mode || daemon.github_workbench_view.is_none();
+    let header = render_header(daemon, show_account, cx, t);
+    let body = if show_account {
+        let hooks = build_account_hooks(cx);
+        let account = daemon.github_account.clone();
+        let workspaces = daemon.workspaces.clone();
+        render_account_page(&account, &workspaces, hooks, t, window, cx)
+    } else if let Some(view) = daemon.github_workbench_view.clone() {
         let sidebar_width = if daemon.sidebar_open {
             daemon.workbench.sidebar_width.unwrap_or(264.0) + 8.0
         } else {
@@ -155,7 +519,7 @@ pub(crate) fn page(
             .child(view)
             .into_any_element()
     } else {
-        render_empty(daemon, cx, t)
+        div().flex_1().into_any_element()
     };
     div()
         .flex_1()
@@ -171,6 +535,7 @@ pub(crate) fn page(
 
 fn render_header(
     daemon: &DaemonStore,
+    show_account: bool,
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> AnyElement {
@@ -248,7 +613,7 @@ fn render_header(
                 );
             } else {
                 for (sid, title, ws) in &session_opts {
-                    let is_sel = active_sid.as_ref() == Some(sid);
+                    let is_sel = !show_account && active_sid.as_ref() == Some(sid);
                     let sid_owned = sid.clone();
                     let w = weak.clone();
                     let pop = popover.clone();
@@ -261,6 +626,7 @@ fn render_header(
                         move |window, cx| {
                             let sid = sid_owned.clone();
                             let _ = w.update(cx, |daemon, cx| {
+                                daemon.github_account_mode = false;
                                 daemon.select(sid, window, cx);
                                 daemon.navigate(PrimarySection::GitHub, window, cx);
                             });
@@ -278,68 +644,116 @@ fn render_header(
         .is_some_and(|cur| cur.read(cx).code_panel.wrap());
     let has_session = daemon.current.is_some();
 
-    let mut right = div().flex().items_center().gap_1p5().flex_shrink_0();
-    if has_session {
-        right = right
+    let mode_switch = has_session.then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .p_0p5()
+            .rounded(px(RADIUS_CHIP))
+            .bg(t.surface_subtle)
             .child(
                 div()
-                    .id("gh-wb-wrap")
-                    .size(px(26.))
+                    .id("gh-mode-account")
+                    .px_2()
+                    .py_0p5()
                     .rounded(px(RADIUS_CHIP))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .text_xs()
                     .cursor_pointer()
-                    .when(wrap, |el| el.bg(t.accent_soft))
-                    .hover(|style| style.bg(t.hover))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(if wrap {
-                            "自动换行：已开启"
-                        } else {
-                            "自动换行：已关闭"
-                        })
-                        .build(window, cx)
-                    })
-                    .child(
-                        Icon::new(IconName::TextWrap)
-                            .with_size(Size::XSmall)
-                            .text_color(if wrap { t.accent } else { t.dim }),
-                    )
+                    .when(show_account, |el| el.bg(t.accent_soft).text_color(t.accent))
+                    .when(!show_account, |el| el.text_color(t.dim).hover(|s| s.text_color(t.text)))
                     .on_click(cx.listener(|daemon, _, _, cx| {
-                        if let Some(cur) = daemon.current.clone() {
-                            cur.update(cx, |store, cx| {
-                                store.code_panel.toggle_wrap();
-                                cx.notify();
-                            });
-                        }
+                        daemon.github_account_mode = true;
+                        daemon
+                            .github_account
+                            .update(cx, |acc, cx| acc.check_auth(false, cx));
+                        sync_active(daemon, cx);
                         cx.notify();
-                    })),
+                    }))
+                    .child("我的 GitHub"),
             )
             .child(
                 div()
-                    .id("gh-wb-back-session")
-                    .size(px(26.))
+                    .id("gh-mode-workspace")
+                    .px_2()
+                    .py_0p5()
                     .rounded(px(RADIUS_CHIP))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .text_xs()
                     .cursor_pointer()
-                    .hover(|style| style.bg(t.hover))
-                    .tooltip(|window, cx| Tooltip::new("返回当前会话").build(window, cx))
-                    .child(
-                        Icon::new(IconName::MessageSquare)
-                            .with_size(Size::XSmall)
-                            .text_color(t.dim),
-                    )
+                    .when(!show_account, |el| el.bg(t.accent_soft).text_color(t.accent))
+                    .when(show_account, |el| el.text_color(t.dim).hover(|s| s.text_color(t.text)))
                     .on_click(cx.listener(|daemon, _, _, cx| {
-                        daemon.section = PrimarySection::Home;
-                        daemon.new_session_open = false;
-                        daemon.settings_open = false;
-                        daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
-                        daemon.sync_sidebar_for_side_panel(cx);
+                        daemon.github_account_mode = false;
+                        sync_active(daemon, cx);
                         cx.notify();
-                    })),
-            );
+                    }))
+                    .child("当前工作区"),
+            )
+    });
+
+    let mut right = div().flex().items_center().gap_1p5().flex_shrink_0();
+    if has_session && !show_account {
+        right = right.child(
+            div()
+                .id("gh-wb-wrap")
+                .size(px(26.))
+                .rounded(px(RADIUS_CHIP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(wrap, |el| el.bg(t.accent_soft))
+                .hover(|style| style.bg(t.hover))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(if wrap {
+                        "自动换行：已开启"
+                    } else {
+                        "自动换行：已关闭"
+                    })
+                    .build(window, cx)
+                })
+                .child(
+                    Icon::new(IconName::TextWrap)
+                        .with_size(Size::XSmall)
+                        .text_color(if wrap { t.accent } else { t.dim }),
+                )
+                .on_click(cx.listener(|daemon, _, _, cx| {
+                    if let Some(cur) = daemon.current.clone() {
+                        cur.update(cx, |store, cx| {
+                            store.code_panel.toggle_wrap();
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                })),
+        );
+    }
+    if has_session {
+        right = right.child(
+            div()
+                .id("gh-wb-back-session")
+                .size(px(26.))
+                .rounded(px(RADIUS_CHIP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(t.hover))
+                .tooltip(|window, cx| Tooltip::new("返回当前会话").build(window, cx))
+                .child(
+                    Icon::new(IconName::MessageSquare)
+                        .with_size(Size::XSmall)
+                        .text_color(t.dim),
+                )
+                .on_click(cx.listener(|daemon, _, _, cx| {
+                    daemon.section = PrimarySection::Home;
+                    daemon.new_session_open = false;
+                    daemon.settings_open = false;
+                    daemon.page_epoch = daemon.page_epoch.wrapping_add(1);
+                    daemon.sync_sidebar_for_side_panel(cx);
+                    cx.notify();
+                })),
+        );
     }
 
     div()
@@ -368,68 +782,11 @@ fn render_header(
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
                         .text_color(t.text)
-                        .child("GitHub 工作台"),
+                        .child("GitHub"),
                 )
-                .child(picker),
+                .children(mode_switch)
+                .when(has_session && !show_account, |el| el.child(picker)),
         )
         .child(right)
-        .into_any_element()
-}
-
-fn render_empty(
-    daemon: &DaemonStore,
-    cx: &mut Context<DaemonStore>,
-    t: &Palette,
-) -> AnyElement {
-    let first_sid = daemon
-        .sessions
-        .iter()
-        .find(|s| !s.archived)
-        .map(|s| s.id.clone());
-    div()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .p_6()
-        .child(
-            Icon::new(IconName::Github)
-                .with_size(Size::Medium)
-                .text_color(t.faint),
-        )
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.text)
-                .child("尚未绑定工作区"),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(t.dim)
-                .child("打开一个会话或从上方切换器选择工作区，即可查看 Actions 实时流与仓库状态。"),
-        )
-        .children(first_sid.map(|sid| {
-            div()
-                .id("gh-wb-open-recent")
-                .mt_2()
-                .px_3()
-                .py_1p5()
-                .rounded(px(RADIUS_CHIP))
-                .bg(t.accent_soft)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.accent)
-                .cursor_pointer()
-                .hover(|style| style.bg(t.hover))
-                .on_click(cx.listener(move |daemon, _, window, cx| {
-                    daemon.select(sid.clone(), window, cx);
-                    daemon.navigate(PrimarySection::GitHub, window, cx);
-                }))
-                .child("打开最近会话")
-        }))
         .into_any_element()
 }
