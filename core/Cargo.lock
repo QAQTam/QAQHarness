@@ -4654,6 +4654,7 @@ version = "27.18.0"
 dependencies = [
  "cap-std",
  "include_dir",
+ "qaqh-config-schema",
  "serde",
  "serde-saphyr",
  "tempfile",

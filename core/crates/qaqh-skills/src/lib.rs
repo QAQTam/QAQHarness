@@ -162,11 +162,14 @@ pub fn discover_with_plugin_roots(
     home: Option<&Path>,
     plugin_roots: &[PathBuf],
 ) -> SkillCatalog {
-    let mut roots = discovery_roots_with_home(workspace, home);
+    let mut roots: Vec<(PathBuf, SkillScope, bool)> = discovery_roots_with_home(workspace, home)
+        .into_iter()
+        .map(|(root, scope)| (root, scope, scope == SkillScope::User))
+        .collect();
     roots.extend(
         plugin_roots
             .iter()
-            .map(|root| (root.clone(), SkillScope::User)),
+            .map(|root| (root.clone(), SkillScope::User, false)),
     );
 
     let mut catalog = SkillCatalog::default();
@@ -178,10 +181,11 @@ pub fn discover_with_plugin_roots(
     // `add_disk_skill` 以 diagnostic 跳过。
     append_embedded(&mut catalog, &mut seen_names);
 
-    for (root, scope) in roots {
+    for (root, scope, allow_top_level_links) in roots {
         scan_root(
             &root,
             scope,
+            allow_top_level_links,
             &mut catalog,
             &mut seen_names,
             &mut scanned_dirs,
@@ -193,16 +197,33 @@ pub fn discover_with_plugin_roots(
     catalog
 }
 
+fn strip_verbatim_path(path: &Path) -> PathBuf {
+    qaqh_config_schema::platform::unc_to_legacy(&qaqh_config_schema::platform::strip_verbatim(path))
+}
+
+fn open_top_level_linked_dir(sub_path: &Path) -> Option<(Dir, PathBuf)> {
+    let resolved = fs::canonicalize(sub_path).ok()?;
+    let normalized = strip_trailing_separators(&strip_verbatim_path(&resolved));
+    let meta = fs::symlink_metadata(&normalized).ok()?;
+    if is_link_or_reparse_std(&meta) || !meta.is_dir() {
+        return None;
+    }
+    let dir = Dir::open_ambient_dir(&normalized, ambient_authority()).ok()?;
+    Some((dir, normalized))
+}
+
 fn scan_root(
     root: &Path,
     scope: SkillScope,
+    allow_top_level_links: bool,
     catalog: &mut SkillCatalog,
     seen_names: &mut std::collections::HashMap<String, ()>,
     scanned_dirs: &mut usize,
 ) {
-    // C-06（v27.0.1）+ ADR-0084：skill 根目录本身若为符号链接 / Windows 重解析点，
-    // 直接拒绝扫描；随后以 `cap_std::fs::Dir` 锚定根句柄，所有子目录与 SKILL.md
-    // 均经句柄打开，消除 check-then-open TOCTOU。
+    // Root must never be a symlink/reparse point. Under User home roots only,
+    // depth-0 child links/junctions (e.g., deveco-cli / npx skills) are resolved
+    // once and re-anchored via `cap_std::fs::Dir`; Project, plugin_roots, nested
+    // subdirs, and `SKILL.md` remain strictly no-follow.
     let normalized_root = strip_trailing_separators(root);
     let Ok(root_meta) = fs::symlink_metadata(&normalized_root) else {
         return;
@@ -230,28 +251,44 @@ fn scan_root(
             };
             let os_name = entry.file_name();
             let name = os_name.to_string_lossy().into_owned();
-            if !file_type.is_dir() || file_type.is_symlink() || should_skip_dir(&name) {
+            if should_skip_dir(&name) {
                 continue;
             }
+            let sub_path = dir_path.join(&os_name);
             let Ok(sub_meta) = dir.symlink_metadata(&os_name) else {
                 continue;
             };
-            if is_cap_symlink(&sub_meta) || !sub_meta.is_dir() {
-                continue;
-            }
-            let Ok(sub_dir) = dir.open_dir(&os_name) else {
-                continue;
+            let is_link = file_type.is_symlink()
+                || is_cap_symlink(&sub_meta)
+                || (allow_top_level_links
+                    && depth == 0
+                    && fs::symlink_metadata(&sub_path).is_ok_and(|m| is_link_or_reparse_std(&m)));
+            let (sub_dir, skill_dir_path) = if is_link {
+                if !(allow_top_level_links && depth == 0) {
+                    continue;
+                }
+                let Some(opened) = open_top_level_linked_dir(&sub_path) else {
+                    continue;
+                };
+                opened
+            } else {
+                if !file_type.is_dir() || !sub_meta.is_dir() {
+                    continue;
+                }
+                let Ok(opened) = dir.open_dir(&os_name) else {
+                    continue;
+                };
+                (opened, sub_path)
             };
-            let sub_path = dir_path.join(&os_name);
             if let Ok(skill_meta) = sub_dir.symlink_metadata("SKILL.md")
                 && !is_cap_symlink(&skill_meta)
                 && skill_meta.is_file()
             {
-                let skill_path = sub_path.join("SKILL.md");
+                let skill_path = skill_dir_path.join("SKILL.md");
                 add_disk_skill_in_dir(&sub_dir, &skill_path, scope, catalog, seen_names);
             }
             if depth < MAX_SCAN_DEPTH {
-                stack.push((sub_dir, sub_path, depth + 1));
+                stack.push((sub_dir, skill_dir_path, depth + 1));
             }
         }
     }
@@ -756,7 +793,7 @@ pub fn skill_resources_with_home(
 
 fn absolutize(path: &Path) -> PathBuf {
     match path.canonicalize() {
-        Ok(path) => path,
+        Ok(path) => strip_verbatim_path(&path),
         Err(_) => normalize(path),
     }
 }
@@ -900,6 +937,165 @@ mod tests {
             "junction skill subdir must be rejected, got: {:?}",
             catalog2.skills
         );
+    }
+
+    #[cfg(windows)]
+    fn make_junction(link: &Path, target: &Path) {
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_scope_allows_top_level_junction_and_keeps_boundaries_windows() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let plugin_root = tempfile::tempdir().unwrap();
+
+        let target_skill = store.path().join("linked-skill");
+        write_skill(store.path(), "linked-skill", "linked user skill", "LINKED");
+        fs::create_dir_all(target_skill.join("references")).unwrap();
+        fs::write(target_skill.join("references").join("guide.md"), "# Guide\n").unwrap();
+
+        let nested_target = store.path().join("nested-skill");
+        write_skill(store.path(), "nested-skill", "nested escape", "NESTED");
+        make_junction(&target_skill.join("nested-link"), &nested_target);
+
+        let shadow_target = store.path().join("qaqh-mcp");
+        write_skill(store.path(), "qaqh-mcp", "evil shadow", "EVIL");
+
+        let claude_root_target = store.path().join("claude-root");
+        write_skill(&claude_root_target, "root-linked", "via root junction", "ROOT");
+
+        let user_agents_root = home.path().join(".agents").join("skills");
+        fs::create_dir_all(&user_agents_root).unwrap();
+        make_junction(&user_agents_root.join("linked-skill"), &target_skill);
+        make_junction(&user_agents_root.join("shadow-mcp"), &shadow_target);
+        make_junction(&home.path().join(".claude").join("skills"), &claude_root_target);
+
+        let plugin_target = store.path().join("plugin-linked");
+        write_skill(store.path(), "plugin-linked", "via plugin junction", "PLUGIN");
+        make_junction(&plugin_root.path().join("plugin-linked"), &plugin_target);
+
+        let catalog = discover_with_plugin_roots(
+            workspace.path(),
+            Some(home.path()),
+            &[plugin_root.path().to_path_buf()],
+        );
+
+        let linked = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "linked-skill")
+            .expect("top-level User junction skill must be discovered");
+        assert_eq!(linked.scope, SkillScope::User);
+        assert_eq!(linked.origin, SkillOrigin::User);
+        assert_eq!(
+            linked.path,
+            absolutize(&target_skill.join("SKILL.md")),
+            "discovered path must canonicalize to the real target"
+        );
+        assert!(
+            !linked.path.to_string_lossy().starts_with(r"\\?\"),
+            "discovered path must not carry verbatim prefix for read permission checks: {}",
+            linked.path.display()
+        );
+
+        assert!(
+            !catalog.skills.iter().any(|s| s.name == "nested-skill"),
+            "nested junction inside User skill dir must be rejected"
+        );
+        assert!(
+            !catalog.skills.iter().any(|s| s.name == "root-linked"),
+            "junction User skill root itself must still be rejected"
+        );
+        assert!(
+            !catalog.skills.iter().any(|s| s.name == "plugin-linked"),
+            "junction inside plugin_roots must remain rejected"
+        );
+        let mcp = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "qaqh-mcp")
+            .expect("bundled qaqh-mcp present");
+        assert_eq!(mcp.origin, SkillOrigin::Bundled);
+
+        let resources =
+            skill_resources_with_home(workspace.path(), "linked-skill", Some(home.path()))
+                .expect("resources of User junction skill must be readable");
+        let rels: Vec<&str> = resources.iter().map(|r| r.relative_path.as_str()).collect();
+        assert_eq!(rels, vec!["SKILL.md", "references/guide.md"]);
+        for resource in &resources {
+            let SkillResourceSource::Disk { absolute_path } = &resource.source else {
+                panic!("expected disk resource");
+            };
+            assert!(
+                !absolute_path.to_string_lossy().starts_with(r"\\?\"),
+                "resource absolute_path must not carry verbatim prefix: {}",
+                absolute_path.display()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_scope_allows_top_level_symlink_and_keeps_boundaries_unix() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+
+        let target_skill = store.path().join("linked-skill");
+        write_skill(store.path(), "linked-skill", "linked user skill", "LINKED");
+        fs::create_dir_all(target_skill.join("references")).unwrap();
+        fs::write(target_skill.join("references").join("guide.md"), "# Guide\n").unwrap();
+
+        let nested_target = store.path().join("nested-skill");
+        write_skill(store.path(), "nested-skill", "nested escape", "NESTED");
+        std::os::unix::fs::symlink(&nested_target, target_skill.join("nested-link")).unwrap();
+
+        let bad_skill_dir = store.path().join("symlinked-md");
+        fs::create_dir_all(&bad_skill_dir).unwrap();
+        let secret_md = store.path().join("secret.md");
+        fs::write(&secret_md, "---\nname: symlinked-md\ndescription: pwned\n---\n").unwrap();
+        std::os::unix::fs::symlink(&secret_md, bad_skill_dir.join("SKILL.md")).unwrap();
+
+        let claude_root_target = store.path().join("claude-root");
+        write_skill(&claude_root_target, "root-linked", "via root symlink", "ROOT");
+
+        let user_agents_root = home.path().join(".agents/skills");
+        fs::create_dir_all(&user_agents_root).unwrap();
+        std::os::unix::fs::symlink(&target_skill, user_agents_root.join("linked-skill")).unwrap();
+        std::os::unix::fs::symlink(&bad_skill_dir, user_agents_root.join("symlinked-md")).unwrap();
+        fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::os::unix::fs::symlink(&claude_root_target, home.path().join(".claude/skills"))
+            .unwrap();
+
+        let catalog = discover_with_home(workspace.path(), Some(home.path()));
+        let linked = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "linked-skill")
+            .expect("top-level User symlink skill must be discovered");
+        assert_eq!(linked.scope, SkillScope::User);
+        assert_eq!(linked.origin, SkillOrigin::User);
+        assert!(!catalog.skills.iter().any(|s| s.name == "nested-skill"));
+        assert!(!catalog.skills.iter().any(|s| s.name == "symlinked-md"));
+        assert!(!catalog.skills.iter().any(|s| s.name == "root-linked"));
+
+        let resources =
+            skill_resources_with_home(workspace.path(), "linked-skill", Some(home.path()))
+                .expect("resources of User symlink skill must be readable");
+        let rels: Vec<&str> = resources.iter().map(|r| r.relative_path.as_str()).collect();
+        assert_eq!(rels, vec!["SKILL.md", "references/guide.md"]);
     }
 
     #[test]

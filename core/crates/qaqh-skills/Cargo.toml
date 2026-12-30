@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 cap-std = { workspace = true }
+qaqh-config-schema = { path = "../qaqh-config-schema" }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2.1"
 include_dir = "0.7"

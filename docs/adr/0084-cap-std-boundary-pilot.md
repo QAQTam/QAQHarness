@@ -54,7 +54,20 @@
 - `core/Cargo.lock` 新增 19 个传递包，关键安全版本：`cap-std 4.0.3`、`cap-primitives 4.0.3`（规避 `RUSTSEC-2026-0482`）、`cap-tempfile 4.0.3`；另附带引入 `windows-sys 0.101.0`、`io-lifetimes 2.0.4/3.0.2`、`rand 0.9.5` 等。
 - `qaqh-protocol` 与 `desktop/` 对 `cap-std`/`cap-tempfile` 保持 **0 引用**（`desktop` 仅修改 `code_panel.rs`，零新增依赖）。
 
+## 修订记录：2026-12-30 `qaqh-skills` 按 `SkillScope` 区分一级链接信任边界
+
+- **背景**：Windows 上 `deveco-cli` / `npx skills` 等工具将全局技能以 NTFS Junction（`FILE_ATTRIBUTE_REPARSE_POINT`）安装进 `~/.agents/skills/*` 与 `~/.claude/skills/*`（本机实测 `~/.agents/skills` 65/65、`~/.claude/skills` 64/64 均为 Junction），导致此前统一拒绝子目录重解析点的策略静默丢弃全部全局技能。
+- **决策**：仅对 `discovery_roots_with_home` 返回的用户主目录根（`SkillScope::User`：`~/.qaqh/skills`、`~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`）允许 **depth-0 一级技能子目录**为 symlink/Junction，经 `fs::canonicalize` + 复用单源 `qaqh_config_schema::platform::{strip_verbatim, unc_to_legacy}`（避免 Windows `\\?\` 前缀触发 `permission.rs::suspicious_path_syntax` 高危误报）+ `is_link_or_reparse_std` 校验目标为真实目录后，以 `cap_std::fs::Dir` 重新锚定在解析后的真实目录上；`absolutize()` 同步剥离 `\\?\`，`metadata.path` 与 `SkillResourceSource::Disk.absolute_path` 均回传规范化的普通真实路径（无新增外部依赖，仅新增同仓 `qaqh-config-schema` 路径依赖）。
+- **保持不变的边界**：
+  - 技能根目录本身（含 `~/.agents/skills`、`~/.claude/skills`）仍拒绝 symlink/reparse point。
+  - `SkillScope::Project` 与 `plugin_roots` 仍严格 no-follow（任意深度均拒绝）。
+  - 用户一级链接目录内部的子目录（`depth >= 1`）与 `SKILL.md` 仍严格 no-follow，且 bundled 仍优先不可被遮蔽。
+- **验证证据（红→绿，Windows 宿主机）**：
+  - 红灯 1：`user_scope_allows_top_level_junction_and_keeps_boundaries_windows` 失败（`top-level User junction skill must be discovered`）。
+  - 红灯 2：`user_scope_allows_top_level_junction_and_keeps_boundaries_windows` 失败（`discovered path must not carry verbatim prefix for read permission checks: \\?\C:\...`）。
+  - 绿灯：`cargo test --manifest-path core/Cargo.toml -p qaqh-skills` **8/8 passed**（0.20s），覆盖：User 一级 Junction 可发现并读取资源且返回路径无 `\\?\` 前缀、嵌套 Junction 被拒、User 根 Junction 被拒、`plugin_roots` Junction 被拒、bundled 不可被 Junction 遮蔽、Project 根/子目录 Junction 继续被拒。
+
 ## 未实测范围（宪法第 13 条）
 
-- 本机为 Windows，Linux `openat2(RESOLVE_BENEATH)` 与 Unix 尾 `/` `lstat` / `symlink` / 权限位分支需由 CI Linux 轮验证。
+- 本机为 Windows，Linux `openat2(RESOLVE_BENEATH)` 与 Unix 尾 `/` `lstat` / `symlink` / 权限位分支（含新增 `user_scope_allows_top_level_symlink_and_keeps_boundaries_unix`）需由 CI Linux 轮验证。
 - `qaqh-core` / `qaqh-engine` / `qaqh-tools` 其余未涉及模块未跑全量测试；未做桌面 GUI 实机联调。
