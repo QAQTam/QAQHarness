@@ -174,6 +174,9 @@ impl Render for DaemonStore {
                         .flex()
                         .items_center()
                         .gap_1p5()
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(group.title.clone())
+                        .aria_expanded(!collapsed)
                         .rounded(px(RADIUS_CONTROL))
                         .cursor_pointer()
                         .hover(|style| style.bg(t.hover))
@@ -808,7 +811,7 @@ impl Render for DaemonStore {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(crate::titlebar::render(self, cx, &t))
+            .child(crate::titlebar::render(self, window, cx, &t))
             .child(
                 div()
                     .flex_1()
@@ -1207,8 +1210,11 @@ fn ctx_item(
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    let name = label.clone();
     div()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .aria_label(name)
         .px_2p5()
         .py_1p5()
         .rounded(px(qaqh_gpui_kit::kit::RADIUS_CHIP))
@@ -1230,7 +1236,10 @@ fn ctx_item(
 
 #[allow(clippy::too_many_arguments)]
 fn render_session_rows(
-    nests: &std::collections::HashMap<qaqh_protocol::SessionId, Vec<crate::team_roster::TeammateNest>>,
+    nests: &std::collections::HashMap<
+        qaqh_protocol::SessionId,
+        Vec<crate::team_roster::TeammateNest>,
+    >,
     rows: &[qaqh_gpui_session::store::SessionRow],
     titles: &[SharedString],
     parents: &[Option<SharedString>],
@@ -1328,7 +1337,11 @@ fn render_session_rows(
             on_aux_click,
         ));
         list = crate::team_roster::append(
-            list, nests.get(&row.id).map(Vec::as_slice), daemon_entity, active_id, t,
+            list,
+            nests.get(&row.id).map(Vec::as_slice),
+            daemon_entity,
+            active_id,
+            t,
         );
     }
     list

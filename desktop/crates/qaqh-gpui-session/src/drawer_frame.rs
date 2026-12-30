@@ -65,6 +65,13 @@ pub(crate) fn tools(
 fn wrap_button(wrap: bool, t: &Palette, cx: &mut Context<SessionStore>) -> AnyElement {
     div()
         .id("toggle-code-wrap")
+        .role(gpui_kit::Role::Button)
+        .aria_label(if wrap {
+            "自动换行：已开启"
+        } else {
+            "自动换行：已关闭"
+        })
+        .aria_selected(wrap)
         .size(px(24.))
         .rounded(px(RADIUS_CHIP))
         .flex()
@@ -102,6 +109,8 @@ fn close_button(
 ) -> AnyElement {
     div()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .aria_label(tip)
         .size(px(24.))
         .rounded(px(RADIUS_CHIP))
         .flex()

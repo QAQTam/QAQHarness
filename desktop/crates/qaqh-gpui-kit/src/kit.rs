@@ -1,12 +1,13 @@
 //! 视觉原语层(DESIGN LAW v2.0):七档圆角梯级 / 四级光学阴影 / 舞台岛 / 卡片 / 胶囊 / 分段控件。
 
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
+use gpui_kit::component::{Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::{Sizable, Size};
+use gpui_kit::{Role, TestSupportExt as _};
 
 use crate::motion::{self, TabSlots, TabThumbSample};
 use crate::theme::Palette;
@@ -355,8 +356,13 @@ fn segmented_chip(
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    let label = label.into();
     div()
         .id(id.into())
+        .test_support()
+        .role(Role::Tab)
+        .aria_label(label.clone())
+        .aria_selected(active)
         .relative()
         .px_2p5()
         .py_1()
@@ -369,9 +375,7 @@ fn segmented_chip(
         })
         .cursor_pointer()
         .when(active && raised, |item| {
-            item.bg(t.card)
-                .text_color(t.text)
-                .shadow(shadow_card(t))
+            item.bg(t.card).text_color(t.text).shadow(shadow_card(t))
         })
         .when(active && !raised, |item| item.text_color(t.text))
         .when(!active, |item| {
@@ -379,7 +383,7 @@ fn segmented_chip(
                 .hover(|style| style.bg(t.hover).text_color(t.text))
         })
         .on_click(listener)
-        .child(label.into())
+        .child(label)
         .children(probe)
         .into_any_element()
 }
@@ -454,13 +458,22 @@ mod tests {
             .timestamp_millis() as u64;
 
         assert_eq!(format_local_time_with_now(0, now, false), None);
-        assert_eq!(format_local_time_with_now(same_day, now, false).as_deref(), Some("12:15"));
-        assert_eq!(format_local_time_with_now(same_day, now, true).as_deref(), Some("12:15"));
+        assert_eq!(
+            format_local_time_with_now(same_day, now, false).as_deref(),
+            Some("12:15")
+        );
+        assert_eq!(
+            format_local_time_with_now(same_day, now, true).as_deref(),
+            Some("12:15")
+        );
         assert_eq!(
             format_local_time_with_now(same_year, now, false).as_deref(),
             Some("12-22 09:05")
         );
-        assert_eq!(format_local_time_with_now(same_year, now, true).as_deref(), Some("12-22"));
+        assert_eq!(
+            format_local_time_with_now(same_year, now, true).as_deref(),
+            Some("12-22")
+        );
         assert_eq!(
             format_local_time_with_now(older_year, now, false).as_deref(),
             Some("2025-11-03 21:08")

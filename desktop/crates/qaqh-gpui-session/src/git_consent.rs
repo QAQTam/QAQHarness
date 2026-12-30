@@ -150,9 +150,7 @@ impl GitConsentRequest {
     }
 
     pub fn scope_for(&self, whole_host: bool) -> GitGrantScope {
-        if !whole_host
-            && let Some(slug) = self.repo_slug.clone().filter(|s| !s.trim().is_empty())
-        {
+        if !whole_host && let Some(slug) = self.repo_slug.clone().filter(|s| !s.trim().is_empty()) {
             return GitGrantScope::Repo {
                 host: self.host.clone(),
                 slug,
@@ -252,7 +250,16 @@ pub(crate) fn render_card_with_records(
     window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
-    render_card_inner(req, records, scope_whole_host, expanded, slot_width, t, window, cx)
+    render_card_inner(
+        req,
+        records,
+        scope_whole_host,
+        expanded,
+        slot_width,
+        t,
+        window,
+        cx,
+    )
 }
 
 /// 渲染 MD3E 底部停靠 Git ↔ Forge 连接授权卡（宽/窄自适应）。
@@ -265,7 +272,16 @@ pub(crate) fn render_card(
     window: &mut Window,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
-    render_card_inner(req, &[], scope_whole_host, expanded, slot_width, t, window, cx)
+    render_card_inner(
+        req,
+        &[],
+        scope_whole_host,
+        expanded,
+        slot_width,
+        t,
+        window,
+        cx,
+    )
 }
 
 fn render_card_inner(
@@ -283,10 +299,28 @@ fn render_card_inner(
     let accent = if req.is_ssh_remote { t.warn } else { t.accent };
     let has_repo = req.repo_slug.is_some();
     let target_line = match (req.repo_slug.as_deref(), req.login.as_deref()) {
-        (Some(slug), Some(login)) => format!("{}/{} · @{login} · {}", req.host, slug, if req.is_ssh_remote { "SSH" } else { "HTTPS" }),
-        (Some(slug), None) => format!("{}/{} · {}", req.host, slug, if req.is_ssh_remote { "SSH" } else { "HTTPS" }),
-        (None, Some(login)) => format!("{} · @{login} · {}", req.host, if req.is_ssh_remote { "SSH" } else { "HTTPS" }),
-        (None, None) => format!("{} · {}", req.host, if req.is_ssh_remote { "SSH" } else { "HTTPS" }),
+        (Some(slug), Some(login)) => format!(
+            "{}/{} · @{login} · {}",
+            req.host,
+            slug,
+            if req.is_ssh_remote { "SSH" } else { "HTTPS" }
+        ),
+        (Some(slug), None) => format!(
+            "{}/{} · {}",
+            req.host,
+            slug,
+            if req.is_ssh_remote { "SSH" } else { "HTTPS" }
+        ),
+        (None, Some(login)) => format!(
+            "{} · @{login} · {}",
+            req.host,
+            if req.is_ssh_remote { "SSH" } else { "HTTPS" }
+        ),
+        (None, None) => format!(
+            "{} · {}",
+            req.host,
+            if req.is_ssh_remote { "SSH" } else { "HTTPS" }
+        ),
     };
 
     let scope_target = req.scope_for(scope_whole_host);
@@ -306,7 +340,11 @@ fn render_card_inner(
 
     let toggle = consent_details_toggle(
         SharedString::from(format!("{}-details-toggle", req.id)),
-        if expanded { "收起边界" } else { "权限边界" },
+        if expanded {
+            "收起边界"
+        } else {
+            "权限边界"
+        },
         expanded,
         t,
         cx.listener(|store, _, _, cx| {
@@ -323,6 +361,8 @@ fn render_card_inner(
         };
         div()
             .id(SharedString::from(format!("{}-scope-chip", req.id)))
+            .role(gpui_kit::Role::Button)
+            .aria_label(SharedString::from(label.clone()))
             .h(px(22.))
             .px_2()
             .rounded_full()
@@ -425,27 +465,20 @@ fn render_card_inner(
                             .items_center()
                             .gap_1p5()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(state_color)
-                                    .child(state_text),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(t.text)
-                                    .child(SharedString::from(format!(
-                                        "{} · {}",
-                                        rec.provider,
-                                        rec.scope.label()
-                                    ))),
-                            ),
+                            .child(div().text_xs().text_color(state_color).child(state_text))
+                            .child(div().truncate().text_xs().text_color(t.text).child(
+                                SharedString::from(format!(
+                                    "{} · {}",
+                                    rec.provider,
+                                    rec.scope.label()
+                                )),
+                            )),
                     )
                     .child(
                         div()
                             .id(SharedString::from(format!("git-grant-revoke-{idx}")))
+                            .role(gpui_kit::Role::Button)
+                            .aria_label("撤销此授权记录")
                             .size(px(20.))
                             .rounded(px(RADIUS_CHIP))
                             .flex()
@@ -462,7 +495,11 @@ fn render_card_inner(
                                 );
                                 cx.notify();
                             }))
-                            .child(Icon::new(IconName::Trash).with_size(Size::XSmall).text_color(t.bad)),
+                            .child(
+                                Icon::new(IconName::Trash)
+                                    .with_size(Size::XSmall)
+                                    .text_color(t.bad),
+                            ),
                     ),
             );
         }
@@ -526,9 +563,11 @@ fn render_card_inner(
                 &store.requests,
             );
         }
-        store
-            .git_grants
-            .dismiss(Some(format!("已始终允许 {} · {}", provider_for_always, scope_for_always.label())));
+        store.git_grants.dismiss(Some(format!(
+            "已始终允许 {} · {}",
+            provider_for_always,
+            scope_for_always.label()
+        )));
         cx.notify();
     });
     let on_deny = cx.listener(|store, _, _, cx| {
@@ -676,14 +715,10 @@ pub(crate) fn render_git_link_chip(
     t: &Palette,
     cx: &mut Context<SessionStore>,
 ) -> AnyElement {
-    let auth_login = store
-        .github
-        .auth_status
-        .as_ref()
-        .and_then(|st| match st {
-            crate::github::GhAuthStatus::Ready { login, .. } => Some(login.clone()),
-            _ => None,
-        });
+    let auth_login = store.github.auth_status.as_ref().and_then(|st| match st {
+        crate::github::GhAuthStatus::Ready { login, .. } => Some(login.clone()),
+        _ => None,
+    });
     let auth_ready = auth_login.is_some();
     let repo_slug = store
         .github
@@ -697,12 +732,18 @@ pub(crate) fn render_git_link_chip(
         (GitGrantLookup::AllowedAlways(scope), true) => (
             IconName::Link,
             t.ok,
-            format!("Git 已授权使用 GitHub OAuth（{}）· 点击查看或撤销", scope.label()),
+            format!(
+                "Git 已授权使用 GitHub OAuth（{}）· 点击查看或撤销",
+                scope.label()
+            ),
         ),
         (GitGrantLookup::DeniedRemembered(scope), _) => (
             IconName::Unlink,
             t.bad,
-            format!("Git 已拒绝绑定 GitHub OAuth（{}）· 点击重新授权", scope.label()),
+            format!(
+                "Git 已拒绝绑定 GitHub OAuth（{}）· 点击重新授权",
+                scope.label()
+            ),
         ),
         (_, true) => (
             IconName::Github,
@@ -720,6 +761,8 @@ pub(crate) fn render_git_link_chip(
     let login_for_click = auth_login.flatten();
     div()
         .id("git-oauth-link-btn")
+        .role(gpui_kit::Role::Button)
+        .aria_label(SharedString::from(tip.clone()))
         .size(px(24.))
         .rounded(px(RADIUS_CHIP))
         .flex()
@@ -732,14 +775,18 @@ pub(crate) fn render_git_link_chip(
             if store.git_grants.active.is_some() {
                 store.git_grants.active = None;
             } else {
-                store.git_sync.refresh_auth_grants(&store.session_id, &store.requests);
+                store
+                    .git_sync
+                    .refresh_auth_grants(&store.session_id, &store.requests);
                 let has_records = !store.git_grants.records.is_empty();
-                store.git_grants.open_request(GitConsentRequest::for_github_repo(
-                    slug_for_click.clone(),
-                    login_for_click.clone(),
-                    false,
-                    true,
-                ));
+                store
+                    .git_grants
+                    .open_request(GitConsentRequest::for_github_repo(
+                        slug_for_click.clone(),
+                        login_for_click.clone(),
+                        false,
+                        true,
+                    ));
                 if has_records {
                     store.git_grants.details_expanded = true;
                 }

@@ -66,6 +66,7 @@ fn header_icon_btn(
                 .active(t.selected),
         )
         .icon(Icon::new(icon).with_size(Size::XSmall).text_color(fg))
+        .accessibility_label(tooltip)
         .tooltip(tooltip)
         .on_click(listener);
     let button = if disabled {
@@ -95,6 +96,8 @@ fn primary_pill(
     };
     div()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .aria_label(label)
         .h(px(28.))
         .px_3()
         .rounded_full()
@@ -198,6 +201,8 @@ fn action_footer(
             .child(
                 div()
                     .id(SharedString::from(format!("ask-skip-{iid}")))
+                    .role(gpui_kit::Role::Button)
+                    .aria_label("跳过")
                     .h(px(28.))
                     .px_2p5()
                     .rounded_full()
@@ -486,6 +491,9 @@ fn render_structured(
                 .id(SharedString::from(format!(
                     "ask-opt-{iid}-{active_index}-{opt_idx}"
                 )))
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(option.clone()))
+                .aria_selected(is_selected)
                 .flex_shrink_0()
                 .px_2()
                 .py_1p5()

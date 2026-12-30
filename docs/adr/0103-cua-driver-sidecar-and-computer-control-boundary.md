@@ -1,6 +1,6 @@
 # ADR-0103: `cua-driver` 受管 Sidecar 接入、计算机控制边界与 Desktop 无障碍契约
 
-状态: `已采纳（后端缺陷修复本批实施；策略分级 / 浮窗胶囊 / Desktop 无障碍补强未实施）` · 2026-12-30 · 所有者拍板
+状态: `已采纳（S0 后端缺陷与 S1 Desktop 无障碍补强已实施；策略分级 / 浮窗胶囊未实施）` · 2026-12-30 · 所有者拍板
 
 ## 背景
 
@@ -37,7 +37,7 @@
 4. **浮窗胶囊与物理鼠标打断仅在 Foreground / Desktop 接管模式启用（未实施）**：
    - Background 默认模式不碰物理鼠标，不因鼠标移动误杀任务，仅保留主窗口/托盘指示与 `cua-driver` 虚拟光标。
    - Foreground / Desktop 接管模式必须显示置顶无焦点控制胶囊（复用 `pets/src/platform/windows.rs:94` 的 `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE`），并监听 `WH_MOUSE_LL`（**必须跳过 `LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED` 注入事件**）+ 位移阈值（如 `>= 32px` 或持续 `> 80ms`）+ 急停热键（如 `Ctrl+Shift+Esc` / 双击 `Esc`）。
-5. **Desktop 补齐 AccessKit 无障碍标签（未实施，前端并行窗口）**：
+5. **Desktop 补齐 AccessKit 无障碍标签（S1 已实施）**：
    - 优先改造 `primitives.rs` 四大共享原语，修复自绘 `TitleBar` 窗口按钮 UIA 可见性与去重，补齐侧栏/Composer/Tab/审批卡语义，并在 `ui_tests.rs` 基于 `window.debug_a11y_tree_json()` 增加回归断言。
 
 ## 被否选项
@@ -59,7 +59,7 @@
 ## 落地清单
 
 - [x] **S0 后端阻断缺陷修复**（本批：`image_store.rs` 二进制落盘 + `qaqh-mcp` 预览预算与截断标记 + 错误态保留附带截图，附红→绿单测）
-- [ ] **S1 Desktop 无障碍补强**（前端并行：`primitives.rs`、`TitleBar` UIA 可见性、高频区域语义、`ui_tests.rs` `debug_a11y_tree_json()` 断言）
+- [x] **S1 Desktop 无障碍补强**（前端：`primitives.rs`、`TitleBar` Windows 窗口按钮改为可 Invoke 且边界非零、高频区域语义、`ui_tests.rs` / `titlebar.rs` 的 `debug_a11y_tree_json()` 断言。真机 `cua-driver` 重测 UIA 树未在本轮执行）
 - [ ] **S2 受管 `cua-driver` `bounded` 配置与三级审批**（`qaqh-config-schema` / `qaqh-mcp` / `qaqh-engine`：默认禁 `--foreground`、capability manifest v3、目标 App 白名单、Foreground 审批门禁）
 - [ ] **S3 RingingV3 `ComputerControlState` 与控制胶囊/物理中断**（`qaqh-protocol` + `qaqh-core` + `qaqh-gpui`：先 `duplex` 验证协议，再接 `WS_EX_NOACTIVATE` 胶囊与 `WH_MOUSE_LL` 非注入打断监听）
 - [ ] **S4 `CUA_DRIVER_EMBEDDED=1` 宿主托管与签名打包**（macOS TCC 责任链单次授权、Windows 安装包随附签名）

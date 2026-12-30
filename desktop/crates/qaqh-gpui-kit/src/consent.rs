@@ -6,9 +6,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, FontWeight, Hsla, SharedString, Window, div, px,
-};
+use gpui_kit::{AnyElement, App, ClickEvent, Div, FontWeight, Hsla, SharedString, Window, div, px};
+use gpui_kit::{Role, TestSupportExt as _};
 
 use crate::kit::{
     RADIUS_BADGE, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_PILL_INNER, RADIUS_PILL_OUTER, RADIUS_SHEET,
@@ -56,9 +55,7 @@ pub enum ConsentBadge {
 
 /// 底部停靠 MD3E 授权卡片外框（L2/L3 柔和浮起，无全屏遮罩）。
 pub fn consent_sheet(t: &Palette, edge_accent: Option<Hsla>) -> Div {
-    let border = edge_accent
-        .map(|c| soft(c, 0.28))
-        .unwrap_or(t.consent_edge);
+    let border = edge_accent.map(|c| soft(c, 0.28)).unwrap_or(t.consent_edge);
     div()
         .w_full()
         .rounded(px(RADIUS_SHEET))
@@ -109,7 +106,11 @@ pub fn consent_badge_view(badge: ConsentBadge, compact: bool, t: &Palette) -> An
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(left_icon).with_size(Size::Small).text_color(t.tonal_fg)),
+                        .child(
+                            Icon::new(left_icon)
+                                .with_size(Size::Small)
+                                .text_color(t.tonal_fg),
+                        ),
                 )
                 .child(
                     Icon::new(IconName::MoveHorizontal)
@@ -126,7 +127,11 @@ pub fn consent_badge_view(badge: ConsentBadge, compact: bool, t: &Palette) -> An
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(right_icon).with_size(Size::Small).text_color(accent)),
+                        .child(
+                            Icon::new(right_icon)
+                                .with_size(Size::Small)
+                                .text_color(accent),
+                        ),
                 )
                 .into_any_element()
         }
@@ -175,17 +180,13 @@ pub fn connected_pill_radii(index: usize, total: usize, stacked: bool) -> (f32, 
 /// 渲染 MD3E 连体胶囊动作组：
 /// - `stacked = false`（宽槽 ≥ 480px）：横向紧凑排布，尽量不吞 ChatView 高度；
 /// - `stacked = true`（窄槽 < 480px）：Android 16 经典纵向全宽堆叠，防截断与误触。
-pub fn connected_pill_group(
-    actions: Vec<ConsentAction>,
-    stacked: bool,
-    t: &Palette,
-) -> AnyElement {
+pub fn connected_pill_group(actions: Vec<ConsentAction>, stacked: bool, t: &Palette) -> AnyElement {
     let total = actions.len();
-    let container = div().flex().gap(px(3.)).when(stacked, |el| {
-        el.w_full().flex_col()
-    }).when(!stacked, |el| {
-        el.w_full().flex_row().items_stretch()
-    });
+    let container = div()
+        .flex()
+        .gap(px(3.))
+        .when(stacked, |el| el.w_full().flex_col())
+        .when(!stacked, |el| el.w_full().flex_row().items_stretch());
 
     container
         .children(actions.into_iter().enumerate().map(|(idx, action)| {
@@ -193,12 +194,7 @@ pub fn connected_pill_group(
             let (bg, hover_bg, fg, border_color) = match action.tone {
                 ConsentTone::Primary => (t.accent, t.accent_hover, t.on_accent, t.accent),
                 ConsentTone::Tonal => (t.tonal, t.tonal_hover, t.tonal_fg, t.border_subtle),
-                ConsentTone::Subtle => (
-                    t.surface_subtle,
-                    t.hover,
-                    t.dim,
-                    t.border_subtle,
-                ),
+                ConsentTone::Subtle => (t.surface_subtle, t.hover, t.dim, t.border_subtle),
                 ConsentTone::Danger => (
                     soft(t.bad, 0.11),
                     soft(t.bad, 0.18),
@@ -209,9 +205,14 @@ pub fn connected_pill_group(
             let disabled = action.disabled;
             let on_click = action.on_click;
             let tip = action.tooltip;
+            let name = action.label.clone();
 
             div()
                 .id(action.id)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(name)
+                .when(disabled, |el| el.aria_description("已禁用"))
                 .when(stacked, |el| el.w_full().h(px(36.)))
                 .when(!stacked, |el| el.flex_1().min_w_0().h(px(34.)))
                 .px_3()
@@ -221,7 +222,11 @@ pub fn connected_pill_group(
                 .rounded_bl(px(bl))
                 .bg(if disabled { t.surface_subtle } else { bg })
                 .border_1()
-                .border_color(if disabled { t.border_subtle } else { border_color })
+                .border_color(if disabled {
+                    t.border_subtle
+                } else {
+                    border_color
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -259,9 +264,13 @@ pub fn consent_details_toggle(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let id = id.into();
+    let label = label.into();
     let chev_id = SharedString::from(format!("{id}-chev"));
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_expanded(expanded)
         .h(px(22.))
         .px_1p5()
         .rounded(px(RADIUS_CHIP))
@@ -274,7 +283,7 @@ pub fn consent_details_toggle(
         .hover(|s| s.bg(t.hover).text_color(t.text))
         .on_click(on_click)
         .child(spring_chevron(chev_id, expanded, t.dim, false))
-        .child(label.into())
+        .child(label)
         .into_any_element()
 }
 
@@ -329,6 +338,9 @@ pub fn consent_queue_pager(
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-prev")))
+                .role(Role::Button)
+                .aria_label("上一条待授权")
+                .when(!can_prev, |el| el.aria_description("已禁用"))
                 .size(px(18.))
                 .rounded_full()
                 .flex()
@@ -355,6 +367,9 @@ pub fn consent_queue_pager(
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-next")))
+                .role(Role::Button)
+                .aria_label("下一条待授权")
+                .when(!can_next, |el| el.aria_description("已禁用"))
                 .size(px(18.))
                 .rounded_full()
                 .flex()

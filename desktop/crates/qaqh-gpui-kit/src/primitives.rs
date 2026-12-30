@@ -1,11 +1,12 @@
 //! 通用控件原语(DESIGN LAW v2.0):圆角设置卡/行、分段、导航胶囊、TitleBar 胶囊。
+use gpui_kit::assets::IconNamed;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, ClickEvent, Div, FontWeight, Hsla, MouseButton, SharedString, Window, div, px,
 };
-use gpui_kit::assets::IconNamed;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::{Role, TestSupportExt as _};
 
 use crate::kit::{RADIUS_CHIP, RADIUS_CONTROL};
 use crate::theme::Palette;
@@ -109,8 +110,14 @@ pub fn segmented_button_disabled(
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
     let base = div()
         .id(SharedString::from(id))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(active)
+        .when(disabled, |style| style.aria_description("已禁用"))
         .px_2p5()
         .py_1()
         .rounded(px(RADIUS_CHIP))
@@ -129,25 +136,29 @@ pub fn segmented_button_disabled(
         })
         .when(!active, |style| style.text_color(t.dim));
     if disabled {
-        base.cursor_default().opacity(0.45).child(label.into())
+        base.cursor_default().opacity(0.45).child(label)
     } else {
         base.cursor_pointer()
             .when(!active, |style| {
                 style.hover(|style| style.bg(t.hover).text_color(t.text))
             })
             .on_click(listener)
-            .child(label.into())
+            .child(label)
     }
 }
 
 pub fn step_button(
     id: &'static str,
     icon: impl IconNamed,
+    label: impl Into<SharedString>,
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
     div()
         .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.into())
         .h(px(24.))
         .min_w(px(28.))
         .px_2()
@@ -220,9 +231,14 @@ pub fn nav_pill(
     t: &Palette,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    let label = label.into();
     let fg = if active { t.text } else { t.dim };
     div()
         .id(id.into())
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(active)
         .w_full()
         .px_2p5()
         .py_1p5()
@@ -244,7 +260,7 @@ pub fn nav_pill(
         })
         .on_click(listener)
         .child(Icon::new(icon).with_size(Size::XSmall).text_color(fg))
-        .child(div().flex_1().truncate().child(label.into()))
+        .child(div().flex_1().truncate().child(label))
         .children(badge.map(|text| {
             div()
                 .px_1p5()
@@ -270,9 +286,17 @@ pub fn titlebar_pill(
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let tooltip: SharedString = tooltip.into();
+    let a11y_name = label
+        .clone()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| tooltip.clone());
     let fg = if active { t.text } else { t.dim };
     div()
         .id(id.into())
+        .test_support()
+        .role(Role::Button)
+        .aria_label(a11y_name)
+        .aria_selected(active)
         .h(px(28.))
         .px_2()
         .rounded(px(RADIUS_CHIP))

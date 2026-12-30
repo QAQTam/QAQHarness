@@ -84,6 +84,9 @@ pub(super) fn popover_option_row(
 ) -> AnyElement {
     div()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .aria_label(title.clone())
+        .aria_selected(selected)
         .flex_shrink_0()
         .px_2()
         .py_1p5()

@@ -103,10 +103,8 @@ fn render_attachment_strip(
             ));
         }
         for (index, reference) in composer.props.attachments.iter().enumerate() {
-            let label = crate::attachments::file_chip_label(
-                reference,
-                &composer.props.attachment_names,
-            );
+            let label =
+                crate::attachments::file_chip_label(reference, &composer.props.attachment_names);
             let on_remove = composer.on_event.clone();
             chips.push(file_chip(
                 "composer-attach",
@@ -181,6 +179,12 @@ pub(crate) fn render_composer(
                 .child(
                     div()
                         .id("startup-blank-session")
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(if creating_flag {
+                            "创建中…"
+                        } else {
+                            "仅建空会话"
+                        })
                         .px_2()
                         .py_1()
                         .rounded(px(RADIUS_CHIP))
@@ -246,7 +250,9 @@ pub(crate) fn render_composer(
                 {
                     let _ = cx.update(|window, cx| {
                         let events = entity
-                            .update(cx, |composer, cx| composer.handle_file_picker_paths(paths, cx))
+                            .update(cx, |composer, cx| {
+                                composer.handle_file_picker_paths(paths, cx)
+                            })
                             .unwrap_or_default();
                         for ev in events {
                             handler(ev, window, cx);
@@ -307,12 +313,15 @@ pub(crate) fn render_composer(
         }
     }
 
-    let error_msg = composer.local_error.clone().or_else(|| match &composer.props.mode {
-        ComposerMode::Session {
-            operation_error, ..
-        } => operation_error.clone(),
-        ComposerMode::Draft { .. } => None,
-    });
+    let error_msg = composer
+        .local_error
+        .clone()
+        .or_else(|| match &composer.props.mode {
+            ComposerMode::Session {
+                operation_error, ..
+            } => operation_error.clone(),
+            ComposerMode::Draft { .. } => None,
+        });
     if let Some(error) = error_msg {
         let on_clear = on_event.clone();
         let entity_clear = entity.clone();
@@ -456,8 +465,8 @@ pub(crate) fn render_composer(
             ));
         }
         ComposerMode::Draft { creating, .. } => {
-            let empty_draft =
-                composer.input.read(cx).value().trim().is_empty() && composer.local_uploads.is_empty();
+            let empty_draft = composer.input.read(cx).value().trim().is_empty()
+                && composer.local_uploads.is_empty();
             let send_disabled = empty_draft || *creating || composer.local_staging_count > 0;
             let entity_send = entity.clone();
             let on_send = on_event.clone();
@@ -526,9 +535,7 @@ pub(crate) fn render_composer(
                         .bordered(false)
                         .on_paste(move |item, window, cx| {
                             entity_paste
-                                .update(cx, |composer, cx| {
-                                    composer.handle_paste(item, window, cx)
-                                })
+                                .update(cx, |composer, cx| composer.handle_paste(item, window, cx))
                                 .unwrap_or(false)
                         }),
                 )

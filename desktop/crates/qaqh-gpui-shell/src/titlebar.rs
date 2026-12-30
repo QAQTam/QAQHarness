@@ -2,11 +2,12 @@
 //! 左侧 = 侧栏弹簧切换钮 + 当前会话面包屑(工作区 / 清洗标题 / Goal / 封箱);
 //! 右侧 = 概览 + GitHub 独立抽屉 + 任务板 + 终端 + 主题(紧接系统三键)。
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, FontWeight, MouseButton, SharedString, div, px};
+use gpui_kit::{Context, FontWeight, MouseButton, SharedString, Window, div, px};
 use qaqh_gpui_kit::kit::soft;
 use qaqh_gpui_kit::primitives::titlebar_pill;
 use qaqh_gpui_kit::settings;
@@ -17,6 +18,7 @@ use crate::daemon::{DaemonStore, PrimarySection};
 
 pub(crate) fn render(
     daemon: &DaemonStore,
+    window: &Window,
     cx: &mut Context<DaemonStore>,
     t: &Palette,
 ) -> impl IntoElement {
@@ -300,25 +302,116 @@ pub(crate) fn render(
         }),
     );
 
-    let right = div()
+    let mut right = div()
         .flex()
         .items_center()
         .gap_1p5()
-        .pr_2()
         .flex_shrink_0()
         .children(overview_btn)
         .children(github_btn)
         .children(team_btn)
         .child(terminal_btn)
         .child(theme_btn);
+    // Windows 自绘标题栏与系统非客户区按钮会在 UIA 里叠出两组
+    // 「最小化/还原/关闭」，系统那组边界停在 (0, 0) 且 Invoke 报
+    // element_not_visible。关掉 gpui-component 那组不可 Invoke 的按钮，
+    // 改画带 Click 动作、非零边界的标题栏按钮；物理点击仍走 caption hit-test。
+    #[cfg(target_os = "windows")]
+    {
+        right = right.child(caption_buttons(window.is_maximized(), t));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        right = right.pr_2();
+    }
 
-    TitleBar::new()
+    let bar = TitleBar::new()
         .h(px(42.))
         .overflow_hidden()
         .bg(gpui_kit::transparent_black())
         .border_b_0()
         .child(left)
-        .child(right)
+        .child(right);
+    #[cfg(target_os = "windows")]
+    let bar = bar.window_controls(false);
+    bar
+}
+
+#[cfg(target_os = "windows")]
+fn caption_buttons(maximized: bool, t: &Palette) -> impl gpui_kit::IntoElement {
+    let (max_id, max_label, max_icon) = if maximized {
+        ("win-restore", "还原", IconName::WindowRestore)
+    } else {
+        ("win-maximize", "最大化", IconName::WindowMaximize)
+    };
+    div()
+        .id("win-caption-buttons")
+        .h(px(42.))
+        .flex()
+        .flex_shrink_0()
+        .items_stretch()
+        .child(caption_button(
+            "win-minimize",
+            "最小化",
+            IconName::WindowMinimize,
+            gpui_kit::WindowControlArea::Min,
+            false,
+            t,
+            |_, window, _| window.minimize_window(),
+        ))
+        .child(caption_button(
+            max_id,
+            max_label,
+            max_icon,
+            gpui_kit::WindowControlArea::Max,
+            false,
+            t,
+            |_, window, _| window.zoom_window(),
+        ))
+        .child(caption_button(
+            "win-close",
+            "关闭",
+            IconName::WindowClose,
+            gpui_kit::WindowControlArea::Close,
+            true,
+            t,
+            |_, window, _| window.remove_window(),
+        ))
+}
+
+#[cfg(target_os = "windows")]
+fn caption_button(
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    area: gpui_kit::WindowControlArea,
+    close: bool,
+    t: &Palette,
+    listener: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> impl gpui_kit::IntoElement {
+    let hover_bg = if close { t.bad } else { t.hover };
+    let hover_fg = if close { t.on_accent } else { t.text };
+    div()
+        .id(id)
+        .test_support()
+        .role(gpui_kit::Role::Button)
+        .aria_label(label)
+        .w(px(46.))
+        .h(px(42.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .text_color(t.text)
+        .window_control_area(area)
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            window.prevent_default();
+        })
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+        .on_click(listener)
+        .child(Icon::new(icon).with_size(Size::XSmall))
 }
 
 fn teammate_crumb(
@@ -423,4 +516,120 @@ fn brand_crumb(sub: Option<&'static str>, t: &Palette) -> gpui_kit::Div {
                 .child(div().text_xs().text_color(t.faint).child("/"))
                 .child(div().text_xs().text_color(t.dim).child(name))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{Render, TestAppContext, px};
+    use qaqh_gpui_kit::theme::ActiveTheme as _;
+    use qaqh_protocol::{ActivityState, MemberBackend, SessionId};
+
+    use super::*;
+
+    struct ChromeHarness;
+
+    impl Render for ChromeHarness {
+        fn render(
+            &mut self,
+            window: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            let t = *cx.colors();
+            let row = qaqh_gpui_session::store::SessionRow {
+                id: SessionId::new("ses_a11y_row").expect("sid"),
+                title: "无障碍会话".into(),
+                created_at_ms: 1,
+                updated_at_ms: 2,
+                activity: ActivityState::Idle,
+                workspace_id: None,
+                cwd: None,
+                archived: false,
+                handoff_from: None,
+                backend: MemberBackend::NativeSession,
+                roster: None,
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .p_2()
+                .child(crate::views::sidebar_row(
+                    &row,
+                    "无障碍会话",
+                    None,
+                    qaqh_gpui_session::handoff::HandoffAnchors::default(),
+                    true,
+                    None,
+                    &t,
+                    false,
+                    |_, _, _| {},
+                    |_, _, _| {},
+                ))
+                .child(caption_cluster(window, &t))
+        }
+    }
+
+    fn caption_cluster(window: &gpui_kit::Window, t: &Palette) -> gpui_kit::AnyElement {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = window;
+            caption_buttons(false, t).into_any_element()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (window, t);
+            div().into_any_element()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_row_and_window_caption_are_named(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            qaqh_gpui_kit::settings::init(cx);
+            gpui_kit::init(cx);
+            qaqh_gpui_kit::theme::init(cx);
+        });
+        let (_root, cx) = cx.add_window_view(|_window, _cx| ChromeHarness);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let raw = window.debug_a11y_tree_json().expect("debug a11y tree");
+            let tree: serde_json::Value = serde_json::from_str(&raw).expect("a11y json");
+            let nodes = tree["nodes"].as_object().expect("nodes");
+            let row = nodes.values().find(|node| {
+                node["aria"]["role"] == "ListItem" && node["aria"]["label"] == "无障碍会话"
+            });
+            assert!(row.is_some(), "sidebar row missing from a11y tree: {tree}");
+            assert_eq!(row.unwrap()["aria"]["selected"], true);
+            let hit = window.find_by_label("无障碍会话");
+            assert!(hit.visible());
+            assert!(hit.bounds().size.width > px(0.));
+            assert!(hit.bounds().size.height > px(0.));
+
+            #[cfg(target_os = "windows")]
+            {
+                for label in ["最小化", "最大化", "关闭"] {
+                    let node = nodes.values().find(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                    });
+                    let node = node.unwrap_or_else(|| panic!("missing caption {label}: {tree}"));
+                    let actions = node["aria"]["on_action"]
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{label} has no actions: {node}"));
+                    assert!(
+                        actions.iter().any(|action| action == "Click"),
+                        "{label} is not UIA-invokable: {node}"
+                    );
+                    let button = window.find_by_label(label);
+                    assert!(button.visible(), "{label} not visible");
+                    assert!(button.bounds().size.width > px(0.), "{label} zero width");
+                    assert!(button.bounds().size.height > px(0.), "{label} zero height");
+                    assert!(
+                        button.bounds().origin.x > px(0.) || button.bounds().size.width > px(0.)
+                    );
+                }
+            }
+        });
+    }
 }

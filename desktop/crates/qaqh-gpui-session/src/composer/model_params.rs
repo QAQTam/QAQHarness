@@ -437,6 +437,8 @@ pub fn model_params_modal(
                 .child(
                     div()
                         .id("close-model-params")
+                        .role(gpui_kit::Role::Button)
+                        .aria_label("关闭模型参数")
                         .size(px(24.))
                         .rounded(px(RADIUS_CHIP))
                         .flex()

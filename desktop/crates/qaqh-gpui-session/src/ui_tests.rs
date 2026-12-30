@@ -21,8 +21,8 @@ use qaqh_protocol::a2ui::{
     A2uiTextVariant, BoundBool, BoundString, DEFAULT_CATALOG_ID, SurfaceRegistry,
 };
 use qaqh_protocol::{
-    BlockActor, BlockId, BlockKind, BlockView, ContentRef, DeliveryClass, FrameMeta,
-    InputPurpose, SessionEvent, SessionEventFrame, SessionId,
+    BlockActor, BlockId, BlockKind, BlockView, ContentRef, DeliveryClass, FrameMeta, InputPurpose,
+    SessionEvent, SessionEventFrame, SessionId,
 };
 
 use crate::a2ui::{A2uiEvent, A2uiEventHandler, SurfaceEntityCache, render_surface};
@@ -658,4 +658,150 @@ fn terminal_view_renders_measures_focuses_and_encodes_keystrokes(cx: &mut TestAp
         );
     })
     .expect("update terminal window");
+}
+
+struct A11yControlsHarness;
+
+impl Render for A11yControlsHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use qaqh_gpui_kit::consent::{ConsentAction, ConsentTone, connected_pill_group};
+        use qaqh_gpui_kit::kit::{segmented_tab, sliding_segmented};
+        use qaqh_gpui_kit::motion::TabSlots;
+        use qaqh_gpui_kit::primitives::{
+            nav_pill, segmented_button, segmented_button_disabled, step_button, titlebar_pill,
+        };
+        use qaqh_gpui_kit::theme::ActiveTheme as _;
+
+        let t = *cx.colors();
+        let slots = TabSlots::default();
+        let tabs = sliding_segmented(
+            "a11y-tabs",
+            &slots,
+            0,
+            vec![
+                segmented_tab("ov-tab-git", "Git", true, true, &slots, 0, &t, |_, _, _| {}),
+                segmented_tab(
+                    "ov-tab-files",
+                    "文件",
+                    false,
+                    true,
+                    &slots,
+                    1,
+                    &t,
+                    |_, _, _| {},
+                ),
+            ],
+            &t,
+            window,
+            cx,
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(segmented_button(
+                "a11y-seg-std".into(),
+                "标准模式",
+                true,
+                &t,
+                |_, _, _| {},
+            ))
+            .child(segmented_button_disabled(
+                "a11y-seg-off".into(),
+                "自定义",
+                false,
+                true,
+                &t,
+                |_, _, _| {},
+            ))
+            .child(nav_pill(
+                "a11y-nav",
+                gpui_kit::assets::IconName::Settings,
+                "设置",
+                None,
+                true,
+                &t,
+                |_, _, _| {},
+            ))
+            .child(step_button(
+                "a11y-step",
+                gpui_kit::assets::IconName::Minus,
+                "减小界面字号",
+                &t,
+                |_, _, _| {},
+            ))
+            .child(titlebar_pill(
+                "a11y-theme",
+                gpui_kit::assets::IconName::Moon,
+                None,
+                None,
+                false,
+                "切换主题",
+                &t,
+                |_, _, _| {},
+            ))
+            .child(tabs)
+            .child(connected_pill_group(
+                vec![ConsentAction {
+                    id: "consent-allow".into(),
+                    label: "仅这次允许".into(),
+                    icon: None,
+                    tone: ConsentTone::Primary,
+                    disabled: false,
+                    tooltip: None,
+                    on_click: Box::new(|_, _, _| {}),
+                }],
+                false,
+                &t,
+            ))
+    }
+}
+
+fn assert_labeled(tree: &serde_json::Value, role: &str, label: &str) {
+    let nodes = tree
+        .get("nodes")
+        .and_then(|value| value.as_object())
+        .unwrap_or_else(|| panic!("a11y tree missing nodes: {tree}"));
+    let hit = nodes.values().any(|node| {
+        let aria = node.get("aria");
+        aria.and_then(|aria| aria.get("role"))
+            .and_then(|v| v.as_str())
+            == Some(role)
+            && aria
+                .and_then(|aria| aria.get("label"))
+                .and_then(|v| v.as_str())
+                == Some(label)
+    });
+    assert!(hit, "a11y tree missing role={role} label={label}\n{tree}");
+}
+
+#[gpui_kit::test]
+fn core_controls_expose_nonempty_role_and_label(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let inner = cx.new(|_| A11yControlsHarness);
+        Root::new(inner, window, cx)
+    });
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let raw = window
+            .debug_a11y_tree_json()
+            .expect("debug a11y tree after render");
+        let tree: serde_json::Value = serde_json::from_str(&raw).expect("a11y json");
+        assert_labeled(&tree, "Button", "标准模式");
+        assert_labeled(&tree, "Button", "自定义");
+        assert_labeled(&tree, "Button", "减小界面字号");
+        assert_labeled(&tree, "Button", "设置");
+        assert_labeled(&tree, "Button", "切换主题");
+        assert_labeled(&tree, "Tab", "Git");
+        assert_labeled(&tree, "Tab", "文件");
+        assert_labeled(&tree, "Button", "仅这次允许");
+        let allow = window.find_by_label("仅这次允许");
+        assert!(allow.visible());
+        assert!(allow.bounds().size.width > px(0.));
+        assert!(allow.bounds().size.height > px(0.));
+    });
 }

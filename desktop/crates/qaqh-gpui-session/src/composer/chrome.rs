@@ -81,13 +81,7 @@ pub(super) fn handoff_sealed_banner(
                                     .text_color(t.text)
                                     .child("当前会话已封箱交接"),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(t.dim)
-                                    .child(subtitle),
-                            ),
+                            .child(div().truncate().text_xs().text_color(t.dim).child(subtitle)),
                     ),
             )
             .child(
@@ -372,6 +366,8 @@ pub(super) fn image_chip(
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-open-{index}")))
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(format!("打开附件 {}", index + 1)))
                 .cursor_pointer()
                 .on_click(on_open)
                 .child(qaqh_gpui_render::media::thumb(image, bytes)),
@@ -379,6 +375,8 @@ pub(super) fn image_chip(
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-remove-{index}")))
+                .role(gpui_kit::Role::Button)
+                .aria_label(SharedString::from(format!("移除附件 {}", index + 1)))
                 .absolute()
                 .top(px(-4.))
                 .right(px(-4.))
@@ -407,6 +405,7 @@ pub(super) fn file_chip(
     on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     t: &Palette,
 ) -> AnyElement {
+    let remove_name = SharedString::from(format!("移除文件 {label}"));
     div()
         .flex()
         .items_center()
@@ -434,6 +433,8 @@ pub(super) fn file_chip(
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-remove-{index}")))
+                .role(gpui_kit::Role::Button)
+                .aria_label(remove_name)
                 .cursor_pointer()
                 .hover(|style| style.text_color(t.bad))
                 .on_click(on_remove)

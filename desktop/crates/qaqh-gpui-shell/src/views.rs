@@ -12,6 +12,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Div, FontWeight, Radians,
     SharedString, Window, div, px,
 };
+use gpui_kit::{Role, TestSupportExt as _};
 use qaqh_config_schema::profile::ConfigPatch;
 use qaqh_gpui_kit::kit::{
     BtnKind, RADIUS_CHIP, RADIUS_CONTROL, button, pill, segmented_item, segmented_strip, soft,
@@ -162,6 +163,10 @@ pub(crate) fn sidebar_row(
     });
     div()
         .id(SharedString::from(format!("sess-{}", row.id)))
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label(SharedString::from(display_title.to_owned()))
+        .aria_selected(selected)
         .relative()
         .mx_0p5()
         .px_2p5()
@@ -668,6 +673,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "bg-opacity-minus",
                 IconName::Minus,
+                "减小背景不透明度",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -688,6 +694,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "bg-opacity-plus",
                 IconName::Plus,
+                "增大背景不透明度",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -706,6 +713,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "bg-blur-minus",
                 IconName::Minus,
+                "减小背景模糊",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -725,6 +733,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "bg-blur-plus",
                 IconName::Plus,
+                "增大背景模糊",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -743,6 +752,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "bg-scrim-minus",
                 IconName::Minus,
+                "减小背景遮罩",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -762,6 +772,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "bg-scrim-plus",
                 IconName::Plus,
+                "增大背景遮罩",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -812,6 +823,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "font-size-minus",
                 IconName::Minus,
+                "减小界面字号",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -831,6 +843,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "font-size-plus",
                 IconName::Plus,
+                "增大界面字号",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -869,6 +882,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "code-size-minus",
                 IconName::Minus,
+                "减小代码字号",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -888,6 +902,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "code-size-plus",
                 IconName::Plus,
+                "增大代码字号",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -905,6 +920,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "line-height-minus",
                 IconName::Minus,
+                "减小行高",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
@@ -924,6 +940,7 @@ pub(crate) fn settings_page(
             .child(step_button(
                 "line-height-plus",
                 IconName::Plus,
+                "增大行高",
                 &t,
                 cx.listener(|_, _, _, cx| {
                     settings::update(cx, |content| {
