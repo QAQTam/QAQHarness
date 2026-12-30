@@ -173,6 +173,10 @@ pub struct ToolFailure {
     pub recovery_hint: Option<String>,
 
     pub internal_cause_chain: Vec<String>,
+
+    /// In-process pixels attached to a failed tool call (not projected to wire DTOs).
+    #[serde(skip)]
+    pub images: Vec<crate::ToolImage>,
 }
 
 impl ToolFailure {
@@ -185,6 +189,7 @@ impl ToolFailure {
             detail,
             recovery_hint: None,
             internal_cause_chain: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -217,6 +222,12 @@ impl ToolFailure {
     #[must_use]
     pub fn with_cause(mut self, cause: impl Into<String>) -> Self {
         self.internal_cause_chain.push(cause.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<crate::ToolImage>) -> Self {
+        self.images = images;
         self
     }
 

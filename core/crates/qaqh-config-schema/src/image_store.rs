@@ -2,29 +2,53 @@
 use std::fs;
 use std::path::PathBuf;
 
+use base64::Engine;
+
 use crate::platform::data_dir;
 
 pub fn images_dir() -> PathBuf {
     data_dir().join("images")
 }
 
-pub fn store_image_b64(b64: &str, mime_type: &str) -> Result<String, String> {
+fn decode_image_b64(b64: &str) -> Result<Vec<u8>, String> {
     if b64.is_empty() {
         return Err("image payload is empty".to_string());
     }
-    let sha = sha256_hex(b64.as_bytes());
-    store_image_b64_as(&sha, b64, mime_type)?;
+    let stripped: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if stripped.is_empty() {
+        return Err("image payload is empty".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(stripped.as_bytes())
+        .map_err(|e| format!("image payload is not valid standard base64: {e}"))?;
+    if bytes.is_empty() {
+        return Err("image payload is empty".to_string());
+    }
+    Ok(bytes)
+}
+
+pub fn store_image_b64(b64: &str, mime_type: &str) -> Result<String, String> {
+    let bytes = decode_image_b64(b64)?;
+    let sha = sha256_hex(&bytes);
+    write_image_bytes_as(&sha, &bytes, mime_type)?;
     Ok(sha)
 }
 
-/// 把 base64 载荷写到调用方指定的内容哈希下。
+/// 把 base64 载荷解码为原始字节后写到调用方指定的内容哈希下。
 ///
-/// 已上传 blob 的时间线引用必须保持原始字节哈希；模型侧仍从该键读出 base64。
+/// 磁盘文件保持真实图片二进制格式（供 `read_image(path)` 等直接解码）；
+/// 已上传 blob 的时间线引用维持调用方传入的原始字节哈希，
+/// `load_image_b64` 读出时再重新做标准 base64 编码。
 pub fn store_image_b64_as(sha256: &str, b64: &str, mime_type: &str) -> Result<(), String> {
+    let bytes = decode_image_b64(b64)?;
+    write_image_bytes_as(sha256, &bytes, mime_type)
+}
+
+fn write_image_bytes_as(sha256: &str, bytes: &[u8], mime_type: &str) -> Result<(), String> {
     if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("image store key must be 64 hex chars".to_string());
     }
-    if b64.is_empty() {
+    if bytes.is_empty() {
         return Err("image payload is empty".to_string());
     }
     let dir = images_dir();
@@ -35,7 +59,7 @@ pub fn store_image_b64_as(sha256: &str, b64: &str, mime_type: &str) -> Result<()
     }
     let mut temp = tempfile::NamedTempFile::new_in(&dir)
         .map_err(|e| format!("image store write: {e}"))?;
-    std::io::Write::write_all(&mut temp, b64.as_bytes())
+    std::io::Write::write_all(&mut temp, bytes)
         .map_err(|e| format!("image store write: {e}"))?;
     std::io::Write::flush(&mut temp).map_err(|e| format!("image store write: {e}"))?;
     temp.as_file()
@@ -48,7 +72,8 @@ pub fn store_image_b64_as(sha256: &str, b64: &str, mime_type: &str) -> Result<()
 
 pub fn load_image_b64(sha256: &str, mime_type: &str) -> Result<String, String> {
     let path = images_dir().join(format!("{sha256}.{}", ext_for_mime(mime_type)));
-    fs::read_to_string(&path).map_err(|e| format!("image {sha256} not loadable: {e}"))
+    let bytes = fs::read(&path).map_err(|e| format!("image {sha256} not loadable: {e}"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 pub fn ext_for_mime(mime_type: &str) -> &'static str {
@@ -84,8 +109,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    static TEST_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn store_and_load_round_trip_is_idempotent() {
+        let _guard = TEST_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = images_dir();
         let _ = fs::remove_dir_all(&dir);
         let b64 = "aGVsbG8gcXNxag==";
@@ -111,6 +139,29 @@ mod tests {
         assert_eq!(ext_for_mime("image/jpeg"), "jpg");
         assert_eq!(ext_for_mime("image/webp"), "webp");
         assert_eq!(ext_for_mime("image/unknown"), "png");
+    }
+
+    #[test]
+    fn store_image_b64_writes_decoded_binary_bytes() {
+        let _guard = TEST_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = images_dir();
+        let _ = fs::remove_dir_all(&dir);
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+        let sha = store_image_b64(png_b64, "image/png").expect("store png");
+        let on_disk = fs::read(dir.join(format!("{sha}.png"))).expect("read written png");
+        assert!(
+            on_disk.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "stored .png must start with PNG magic, got {:?}",
+            &on_disk[..on_disk.len().min(8)]
+        );
+        assert_eq!(load_image_b64(&sha, "image/png").expect("load"), png_b64);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_image_b64_rejects_invalid_base64() {
+        let err = store_image_b64("!!!not-base64!!!", "image/png").unwrap_err();
+        assert!(err.contains("base64"), "unexpected error: {err}");
     }
 
 }

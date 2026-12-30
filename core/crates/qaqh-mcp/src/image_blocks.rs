@@ -71,7 +71,14 @@ pub(crate) fn reject_images(server: &str, tool: &str, error: McpImageError) -> T
 }
 
 pub(crate) fn preview_with_images(text: &str, image_count: usize, limit: usize) -> String {
-    let body: String = text.chars().take(limit).collect();
+    let total_chars = text.chars().count();
+    let body = if total_chars > limit {
+        let head: String = text.chars().take(limit).collect();
+        let omitted = total_chars - limit;
+        format!("{head}\n[... {omitted} chars omitted; full payload externalized ...]")
+    } else {
+        text.to_owned()
+    };
     if image_count == 0 {
         body
     } else {

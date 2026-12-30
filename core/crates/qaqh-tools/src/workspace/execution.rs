@@ -700,15 +700,19 @@ pub async fn dispatch_authorized_v2_with_causal(
                     ));
                 }
             }
+            let mut result = crate::workspace::ToolOutputPayload::error_with(
+                failure_v2.code.as_str(),
+                model_text.clone(),
+                failure_v2.retryable,
+                failure_v2.recovery_hint.clone(),
+            );
+            for image in &failure_v2.images {
+                result = result.with_image(image.mime_type.clone(), image.data.clone());
+            }
             Some(ToolExecResult {
-                content: model_text.clone(),
+                content: model_text,
                 success: false,
-                result: crate::workspace::ToolOutputPayload::error_with(
-                    failure_v2.code.as_str(),
-                    model_text,
-                    failure_v2.retryable,
-                    failure_v2.recovery_hint.clone(),
-                ),
+                result,
                 code_delta: None,
                 effects: Vec::new(),
                 outcome: None,

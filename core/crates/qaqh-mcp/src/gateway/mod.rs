@@ -21,7 +21,7 @@ pub const MCP_CALL_TOOL: &str = "mcp_call";
 
 const MAX_CALL_TIMEOUT_SECS: u64 = 3600;
 
-const EXTERNAL_PREVIEW_CHARS: usize = 400;
+const EXTERNAL_PREVIEW_CHARS: usize = 12_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GwToolInfo {
@@ -492,17 +492,11 @@ impl AsyncTool for McpCallTool {
             if outcome.is_error {
                 let mut hint = format!(
                     "upstream reported failure: {}",
-                    outcome
-                        .text
-                        .chars()
-                        .take(EXTERNAL_PREVIEW_CHARS)
-                        .collect::<String>()
+                    crate::image_blocks::preview_with_images(&outcome.text, 0, EXTERNAL_PREVIEW_CHARS)
                 );
-                if !outcome.images.is_empty() {
-                    hint.push_str(&format!(
-                        " ({} image(s) dropped with the failed call)",
-                        outcome.images.len()
-                    ));
+                let image_count = outcome.images.len();
+                if image_count > 0 {
+                    hint.push_str(&format!(" ({image_count} image(s) attached)"));
                 }
                 return Err(ToolFailure::new(
                     ErrorStage::Execution,
@@ -514,7 +508,8 @@ impl AsyncTool for McpCallTool {
                     },
                 )
                 .with_hint(hint)
-                .with_cause(outcome.text.clone()));
+                .with_cause(outcome.text.clone())
+                .with_images(outcome.images));
             }
 
             let payload = extern_text_if_large(outcome.text.clone(), blobs.as_ref())?;
@@ -554,6 +549,7 @@ mod tests {
         Ok(String),
         OkImages(String, Vec<qaqh_tool_core::ToolImage>),
         UpstreamError(String),
+        UpstreamErrorImages(String, Vec<qaqh_tool_core::ToolImage>),
         Timeout(Duration),
     }
 
@@ -616,6 +612,17 @@ mod tests {
                         Ok(GwCallOutcome {
                             text,
                             images: Vec::new(),
+                            is_error: true,
+                        })
+                    })
+                }
+                FakeOutcome::UpstreamErrorImages(text, images) => {
+                    let text = text.clone();
+                    let images = images.clone();
+                    Box::pin(async move {
+                        Ok(GwCallOutcome {
+                            text,
+                            images,
                             is_error: true,
                         })
                     })

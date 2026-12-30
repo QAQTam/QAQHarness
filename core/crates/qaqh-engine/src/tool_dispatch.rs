@@ -331,7 +331,36 @@ impl SessionLoop {
                 }
                 (true, output.text, images)
             }
-            Err(failure) => (false, failure_message(&failure), Vec::new()),
+            Err(failure) => {
+                let raw_images = match &failure {
+                    crate::tool_job::ToolFailure::TerminalError {
+                        structured: Some(v2),
+                        ..
+                    } => v2.images.as_slice(),
+                    _ => &[],
+                };
+                let mut images = Vec::with_capacity(raw_images.len());
+                for image in raw_images {
+                    match qaqh_config_schema::image_store::store_image_b64(&image.data, &image.mime_type) {
+                        Ok(sha256) => match qaqh_protocol::ContentHash::from_hex(&sha256) {
+                            Ok(hash) => images.push(ImageRefView {
+                                hash,
+                                len: image.data.len() as u64,
+                                mime_type: image.mime_type.clone(),
+                            }),
+                            Err(error) => log::error!(
+                                "[loop] {} tool {tool_name} error image hash invalid: {error}",
+                                self.session_id()
+                            ),
+                        },
+                        Err(error) => log::error!(
+                            "[loop] {} tool {tool_name} error image externalize failed: {error}",
+                            self.session_id()
+                        ),
+                    }
+                }
+                (false, failure_message(&failure), images)
+            }
         };
         DispatchOutcome::Settled(ok, text, images)
     }
