@@ -7,6 +7,7 @@
 
 mod chrome;
 mod draft_pickers;
+mod input_surface;
 mod model_params;
 mod pickers;
 mod view;

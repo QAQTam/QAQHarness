@@ -245,6 +245,179 @@ fn composer_defer_event_does_not_hold_composer_lease(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn composer_long_text_a11y_budget_red_green(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let mut slot = None;
+    let (_root, mut vcx) = cx.add_window_view(|window, cx| {
+        let composer = cx.new(|cx| {
+            crate::composer::Composer::new(
+                SharedBlobCache::default(),
+                crate::composer::ComposerProps::session_default(),
+                "输入消息…",
+                1,
+                8,
+                Arc::new(|_, _, _| {}),
+                window,
+                cx,
+            )
+        });
+        slot = Some(composer.clone());
+        Root::new(composer, window, cx)
+    });
+    let composer = slot.expect("composer created");
+    vcx.simulate_accessibility_activation();
+
+    let snapshot = |vcx: &mut gpui_kit::VisualTestContext, text: &str| -> (serde_json::Value, usize) {
+        vcx.update(|window, cx| {
+            composer.update(cx, |composer, cx| composer.set_text(text, window, cx));
+            window.render_frame(cx);
+            let raw = window
+                .debug_a11y_tree_json()
+                .expect("debug a11y tree after render");
+            let tree: serde_json::Value = serde_json::from_str(&raw).expect("a11y json");
+            let nodes = tree
+                .get("nodes")
+                .and_then(|value| value.as_object())
+                .expect("a11y nodes map");
+            let text_runs = nodes
+                .values()
+                .filter(|node| {
+                    node.get("aria")
+                        .and_then(|aria| aria.get("role"))
+                        .and_then(|role| role.as_str())
+                        == Some("TextRun")
+                })
+                .count();
+            let input_node = nodes
+                .values()
+                .find(|node| {
+                    let aria = node.get("aria");
+                    aria.and_then(|a| a.get("role")).and_then(|r| r.as_str())
+                        == Some("MultilineTextInput")
+                        && aria.and_then(|a| a.get("label")).and_then(|l| l.as_str())
+                            == Some("消息输入框")
+                })
+                .cloned()
+                .expect("composer MultilineTextInput node with label");
+            (input_node, text_runs)
+        })
+    };
+
+    let (node_short, runs_short) = snapshot(&mut vcx, "第一行\n第二行");
+    assert!(runs_short >= 2, "短文本必须保留逐行 TextRun，实得 {runs_short}");
+    assert_eq!(
+        node_short
+            .get("aria")
+            .and_then(|a| a.get("value"))
+            .and_then(|v| v.as_str()),
+        Some("第一行\n第二行")
+    );
+
+    let lines_128 = (0..128)
+        .map(|i| format!("行{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (node_128, runs_128) = snapshot(&mut vcx, &lines_128);
+    assert!(runs_128 >= 128, "128 行文本应暴露完整 TextRun，实得 {runs_128}");
+    assert!(node_128.get("aria").and_then(|a| a.get("value")).is_some());
+
+    let lines_129 = (0..129)
+        .map(|i| format!("行{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (node_129, runs_129) = snapshot(&mut vcx, &lines_129);
+    assert_eq!(runs_129, 0, "超过行数阈值不得逐行推送 TextRun，实得 {runs_129}");
+    assert!(node_129.get("aria").and_then(|a| a.get("value")).is_none());
+
+    let one_long_line = "x".repeat(32 * 1024 + 1);
+    let (node_long_line, runs_long_line) = snapshot(&mut vcx, &one_long_line);
+    assert_eq!(runs_long_line, 0);
+    assert!(node_long_line.get("aria").and_then(|a| a.get("value")).is_none());
+}
+
+#[gpui_kit::test]
+fn composer_input_surface_enter_and_paste_parity(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let submit_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let upload_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (submit_in, upload_in) = (submit_count.clone(), upload_count.clone());
+    let on_event: crate::composer::ComposerHandler = Arc::new(move |event, _window, _cx| {
+        match event {
+            crate::composer::ComposerEvent::SubmitSession => {
+                submit_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            crate::composer::ComposerEvent::UploadBytes { ref bytes, ref display_name } => {
+                assert_eq!(&**bytes, b"\x89PNG\r\n\x1a\n");
+                assert_eq!(display_name.as_deref(), Some("clipboard.png"));
+                upload_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            _ => {}
+        }
+    });
+
+    let (window, composer) = open_root(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::composer::Composer::new(
+                SharedBlobCache::default(),
+                crate::composer::ComposerProps::session_default(),
+                "输入消息…",
+                1,
+                8,
+                on_event,
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+        window.render_frame(cx);
+        window.input("你好", cx);
+        window.press("shift-enter", cx);
+    })
+    .expect("type and shift-enter");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(composer.read(cx).text(cx), "你好\n");
+        window.press("enter", cx);
+    })
+    .expect("plain enter");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(submit_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(composer.read(cx).text(cx), "你好\n", "plain Enter 不得插入换行");
+        composer.update(cx, |composer, cx| composer.set_text("", window, cx));
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("纯文本\n第二行".to_string()));
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
+    })
+    .expect("plain text paste dispatch");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(composer.read(cx).text(cx), "纯文本\n第二行");
+        let image = gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+        );
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&image));
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
+    })
+    .expect("image paste dispatch");
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, _window, cx| {
+        assert_eq!(composer.read(cx).text(cx), "纯文本\n第二行");
+    })
+    .expect("assert after image paste");
+
+    assert_eq!(upload_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
 fn session_optimistic_bubble_resolves_after_authoritative_frame_and_render(
     cx: &mut TestAppContext,
 ) {

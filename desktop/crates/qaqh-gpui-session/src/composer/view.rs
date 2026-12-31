@@ -3,7 +3,6 @@
 //! - 会话态（工作页）：封箱态或无框 Textarea + 附件条 + 工具栏（含 Git 槽位）+ 遥测底栏。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
@@ -17,7 +16,7 @@ use super::chrome::{
     file_chip, handoff_sealed_banner, hover_shift, image_chip, solid_round_button, status_icon,
     telemetry_footer, wrap_outer,
 };
-use super::{Composer, ComposerEvent, ComposerMode, draft_pickers, pickers};
+use super::{Composer, ComposerEvent, ComposerMode, draft_pickers, input_surface, pickers};
 
 fn render_attachment_strip(
     composer: &Composer,
@@ -145,7 +144,6 @@ pub(crate) fn render_composer(
     }
 
     let entity = cx.entity().downgrade();
-    let entity_paste = entity.clone();
     let on_event = composer.on_event.clone();
     let drop_accent = t.accent;
     let is_acp = composer.is_acp();
@@ -529,18 +527,7 @@ pub(crate) fn render_composer(
                 .pb_1p5()
                 .flex()
                 .flex_col()
-                .child(
-                    Textarea::new(&composer.input)
-                        .accessibility_id("composer-input")
-                        .aria_label("消息输入框")
-                        .appearance(false)
-                        .bordered(false)
-                        .on_paste(move |item, window, cx| {
-                            entity_paste
-                                .update(cx, |composer, cx| composer.handle_paste(item, window, cx))
-                                .unwrap_or(false)
-                        }),
-                )
+                .child(input_surface::render_input_surface(composer, cx))
                 .children(strip)
                 .child(toolbar),
         )
