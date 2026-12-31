@@ -780,26 +780,18 @@ fn build_messages_request(
     max_tokens: u32,
     effort: Option<String>,
 ) -> anyhow::Result<ChatRequest> {
-    let kimi = is_kimi_endpoint(&provider.base_url);
     let qwen4_opt = is_qwen4_max_thinking_optimization(provider, model);
     let mut request = ChatRequest::new(project_messages_with_options(messages, 0, qwen4_opt));
     request.tools = convert_tools(tools);
-    // Kimi Messages ignores block-level cache_control; use top-level 1h TTL instead.
-    request.prompt_cache = if kimi { false } else { prompt_cache_enabled() };
     let effort_norm = crate::gateway::normalize_reasoning_effort(effort.as_deref());
-
-    if kimi {
-        request.extra_body.insert(
-            "cache_control".to_string(),
-            serde_json::json!({ "type": "ephemeral", "ttl": "1h" }),
-        );
-        if let Some(e) = effort_norm.as_deref() {
-            request.extra_body.insert(
-                "output_config".to_string(),
-                serde_json::json!({ "effort": e }),
-            );
-        }
-    } else if provider.supports_thinking {
+    let effort_via_output_config = crate::messages_dialect::apply_output_config_effort(
+        &provider.base_url,
+        &mut request,
+        effort.as_deref(),
+        effort_norm.as_deref(),
+        prompt_cache_enabled(),
+    );
+    if !effort_via_output_config && provider.supports_thinking {
         if let Some(e) = effort_norm.as_deref() {
             let budget = thinking_budget(e, provider.thinking_budget_large);
             anyhow::ensure!(

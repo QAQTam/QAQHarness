@@ -153,6 +153,10 @@ pub fn is_kimi_endpoint(base_url: &str) -> bool {
     host_matches_domain(base_url, &["moonshot.cn"])
 }
 
+pub fn is_volcengine_endpoint(base_url: &str) -> bool {
+    host_matches_domain(base_url, &["volces.com"])
+}
+
 pub fn is_native_exclusive_messages_endpoint(base_url: &str) -> bool {
     host_matches_domain(
         base_url,
@@ -164,6 +168,7 @@ pub fn is_native_exclusive_messages_endpoint(base_url: &str) -> bool {
             "dashscope-us.aliyuncs.com",
             "maas.aliyuncs.com",
             "moonshot.cn",
+            "volces.com",
         ],
     )
 }
@@ -708,6 +713,12 @@ mod opencode_headers_tests {
         assert!(!is_kimi_endpoint("https://evilmoonshot.cn/anthropic"));
         assert!(!is_kimi_endpoint("https://moonshot.cn.evil.com/anthropic"));
 
+        assert!(is_volcengine_endpoint(
+            "https://ark.cn-beijing.volces.com/api/plan"
+        ));
+        assert!(!is_volcengine_endpoint("https://evilvolces.com/api/plan"));
+        assert!(!is_volcengine_endpoint("https://volces.com.evil.com/api/plan"));
+
         assert!(is_native_exclusive_messages_endpoint(
             "https://api.moonshot.cn/anthropic"
         ));
@@ -718,6 +729,9 @@ mod opencode_headers_tests {
             "https://maas.qianwenaiapi.com/apps/anthropic"
         ));
         assert!(is_native_exclusive_messages_endpoint("https://api.anthropic.com"));
+        assert!(is_native_exclusive_messages_endpoint(
+            "https://ark.cn-beijing.volces.com/api/plan"
+        ));
         assert!(is_native_exclusive_messages_endpoint(
             "https://dashscope.aliyuncs.com/apps/anthropic"
         ));

@@ -91,6 +91,13 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         wire: Wire::Messages,
         credential: CredentialSource::ApiKey,
     },
+    ProviderPreset {
+        id: "ark-plan",
+        name: "火山方舟（Plan）",
+        base_url: "https://ark.cn-beijing.volces.com/api/plan",
+        wire: Wire::Messages,
+        credential: CredentialSource::ApiKey,
+    },
 ];
 
 pub fn provider_preset(id: &str) -> Option<&'static ProviderPreset> {
@@ -134,6 +141,10 @@ mod tests {
         assert_eq!(kimi.base_url, "https://api.moonshot.cn/anthropic");
         assert_eq!(kimi.wire, Wire::Messages);
         assert_eq!(kimi.credential, CredentialSource::ApiKey);
+        let ark = provider_preset("ark-plan").expect("ark plan preset");
+        assert_eq!(ark.base_url, "https://ark.cn-beijing.volces.com/api/plan");
+        assert_eq!(ark.wire, Wire::Messages);
+        assert_eq!(ark.credential, CredentialSource::ApiKey);
         assert!(provider_preset("no-such-preset").is_none());
     }
 }

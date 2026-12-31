@@ -11,6 +11,7 @@ mod gateway;
 mod gemini_sdk;
 pub mod headers;
 pub mod lenient;
+mod messages_dialect;
 mod messages_sdk;
 pub use qaqh_tool_core::model;
 pub mod models_probe;
