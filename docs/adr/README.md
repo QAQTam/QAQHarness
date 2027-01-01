@@ -129,6 +129,17 @@
 | [0105](0105-qaqh-llm-collapse-sdk-adapter-split.md) | **`qaqh-llm` 收口 `*_sdk.rs` 与 `adapter/*.rs` 纵向双层结构**：全仓零外部调用 `ModelAdapter`/`EndpointAdapter`；提议按 `gemini → messages → chat → responses` 四阶段将每条协议的双层文件收敛为单模块，消除重复投影/重试/`usage` 解析/`extra_body` 中转并统一 `profile.rs` 规则源；附 Kimi API Messages 12 项实测基线 | 提议中（未实施）· 2026-12-30 |
 | [0106](0106-mobile-autonomous-rust-core-and-bindings.md) | **移动端独立自治 Rust 内核与 GPUI 渲染前端基线（QAQHarness Mobile 重写，v2）**：本机大脑 M2（初期不连 PC、不开网络监听，文档处理 + 移动权限自实现工具）+ **GPUI 统一渲染前端**（鸿蒙 `gpui-ohos`、Android `gpui-mobile`，共享 `qaqh-mobile-ui-gpui` 同进程调内核）；`mobile/` 第 6 Cargo workspace；品牌 `QAQHarness`、包名 `io.qaqharness.ohos` / `io.qaqharness.android`；**Android 先行铺开，鸿蒙上游适配由所有者负责**；局部修订 ADR-0039（`qaqh-llm` OHOS `ring` 分治）与松口 ADR-0042 移动端远端绑定；`rc == stable` 门禁 + 仅 GPUI 平台闭包受控 git SHA/beta 例外与废止旧文清单 | 已采纳（未实施）· 2026-12-31（v2 修订） |
 
+## Core 重构专题（0200–0218）
+
+2027-01-01 建档。以下各篇均为**提议中（未实施）**，按各篇验收结果独立更新。
+
+- [0200 实施索引、依赖与验证记录](0200-core-refactor-roadmap.md)
+- 消息顺序：[0201 首次解码与块身份](0201-ordered-assistant-content.md) · [0202 有序事务提交](0202-ordered-timeline-commit.md) · [0203 RingingV3 流式顺序与重连](0203-live-order-contract.md) · [0204 Desktop 时间线](0204-desktop-timeline-order.md)
+- Agent 状态：[0205 历史中转退役](0205-retire-state-detours.md) · [0206 活动快照权威](0206-agent-activity-authority.md) · [0207 Turn 与挂起资源](0207-turn-and-suspension.md)
+- 外围去重：[0208 参数扫描、LLM、事件流与沙箱](0208-backend-dedup-boundaries.md)
+- 工具调用：[0209 请求与执行事实](0209-tool-call-facts.md) · [0210 一次准备与波次调度](0210-tool-preparation-and-scheduling.md) · [0211 终态与模型结果提交](0211-tool-result-commit.md) · [0212 注册与宿主边界](0212-tool-registry-boundary.md)
+- 会话协议：[0213 状态所有权](0213-session-contract-boundaries.md) · [0214 块生命周期](0214-block-lifecycle.md) · [0215 快照恢复](0215-session-recovery.md) · [0216 增量连续性](0216-delta-continuity.md) · [0217 客户端投影](0217-client-session-projection.md) · [0218 退役与切换](0218-session-contract-cutover.md)
+
 ## 阅读顺序
 
 0001 定义"什么不许变"；0002 定义"以什么为真相源、拒绝什么外框"；

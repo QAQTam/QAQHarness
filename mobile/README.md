@@ -32,6 +32,7 @@ mobile/
 
 ## 配套审计与评估材料
 
+- `docs/mobile-core-kernel-design.md`：`qaqh-mobile-core` 移动本机 Agent 内核后端设计稿与 `../core` 源码级复用审计（复用白名单子集、`qaqh-llm` 实测陷阱与规避、移动 VFS `fs/`、R0–R3 + OS 能力双平面提权、存储与上下文真值、测试矩阵与待 Owner 拍板项）。当前仍为**设计稿（未实施代码）**。
 - `docs/eval-gpui-ohos-and-gpui-mobile.md`：`gpui-ohos` 与 `gpui-mobile` 的源码级静态审计报告（含 `longbridge/gpui-mobile` 与 crates.io 占名空包辨析、与桌面 `gpui 0.3.0` 同源性核对、IME/剪贴板 ACL/版本锁风险与测试项）。其中原“先做原生 MVP 再定 UI”的建议已被所有者 GPUI 拍板取代，审计事实与测试项作为实施验收依据。
 
 ## 文档有效性说明
