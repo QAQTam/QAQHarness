@@ -1,10 +1,11 @@
-//! 流式段落级发布门控（Block-Committed Stream Pacer）。
+//! 流式逐帧匀速游标（Smooth Stream Cursor）。
 //!
-//! 解决逐 token 触发整窗 `cx.notify()` 导致的 Markdown 行尾抖动、行内胶囊闪烁与 CPU 浪费：
-//! - 底层 `SessionStore.streaming` 照常无损累积原始 delta；
-//! - UI 仅渲染到本门控已提交的 `committed_len` 前缀；
-//! - 遇到语义边界（空行分段、完整列表/标题行、闭合代码围栏、句末标点）立即整段释放，
-//!   长无换行文本则按 180ms 兜底节拍平滑推进，绝不假死；
+//! - 底层 `SessionStore.streaming` 无损累积原始 delta；
+//! - UI 仅渲染到本游标已提交的 `committed_len` 前缀；
+//! - 存在未显缓冲时由 16ms 帧定时器推进：每帧步长 `ceil(backlog × dt / CATCH_UP)`（至少 1 字符），
+//!   积压小时近似按到达速度逐字出现，积压大时指数追赶，延迟上界约 `CATCH_UP`；
+//! - Answer 走 Markdown，切点避开未成形前缀（半截围栏标记、裸行首标记、未配对行内反引号），
+//!   回退后无进展超过 `STALL_RELEASE` 则放行，绝不假死；
 //! - `BlockFinal` / `TimelineAppended` / `TurnFinished` 到达时瞬时放行 100%，零丢字零延迟。
 
 use std::collections::HashMap;
@@ -12,34 +13,40 @@ use std::time::{Duration, Instant};
 
 use qaqh_protocol::{BlockId, BlockKind};
 
-/// 兜底节拍上限：超过该间隔且有缓冲文本即推进一次，避免慢速模型或长句产生卡顿感。
-pub(crate) const FALLBACK_FLUSH_INTERVAL: Duration = Duration::from_millis(180);
-/// 代码围栏内攒多行成批释放的兜底节拍。
-const FENCE_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+/// 游标推进帧间隔。
+pub(crate) const TICK_INTERVAL: Duration = Duration::from_millis(16);
+/// 追赶时间常数：积压约在该时长内排空。
+const CATCH_UP: Duration = Duration::from_millis(120);
+/// 切点被 Markdown 保护回退且无进展时，超过该时长强制放行。
+const STALL_RELEASE: Duration = Duration::from_millis(360);
 /// 折叠态思考流的最小刷新间隔（避免不可见内容驱动高频重绘）。
 const COLLAPSED_REASONING_INTERVAL: Duration = Duration::from_millis(320);
-/// 单行换行触发提前提交的最小缓冲字节数（覆盖中英文列表项、标题与短句行）。
-const LINE_COMMIT_MIN_BYTES: usize = 48;
-/// 句末标点触发提前提交的最小缓冲字节数。
-const SENTENCE_COMMIT_MIN_BYTES: usize = 96;
-/// 代码块内多行批提交的最小缓冲字节数。
-const FENCE_BATCH_MIN_BYTES: usize = 160;
-/// 兜底节拍推进时的最小字节数；超时更久（2× 间隔）则任意非空尾都放行。
-const FALLBACK_MIN_BYTES: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaceDecision {
-    /// 已推进可见游标，调用方应触发一次 `cx.notify()`。
+    /// 应触发一次 `cx.notify()`。
     CommitNow,
-    /// 暂存于原始缓冲，等待下一个语义边界或 180ms 兜底定时器。
+    /// 仅暂存，等待帧定时器推进游标。
     Defer,
 }
 
 #[derive(Clone, Debug)]
 struct BlockPace {
     committed_len: usize,
+    last_tick_at: Instant,
     last_commit_at: Instant,
     had_first_chunk: bool,
+}
+
+impl BlockPace {
+    fn new(now: Instant) -> Self {
+        Self {
+            committed_len: 0,
+            last_tick_at: now,
+            last_commit_at: now,
+            had_first_chunk: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,28 +56,17 @@ pub(crate) struct StreamPacer {
 }
 
 impl StreamPacer {
-    /// 收到一条 `AnswerDelta`：决定立即按语义块放行还是暂存等待。
+    /// 收到一条 `AnswerDelta`：仅登记；首个非空包触发一次轻量通知，游标由帧定时器推进。
     pub(crate) fn on_answer_delta(
         &mut self,
         block_id: &BlockId,
         raw: &str,
         now: Instant,
     ) -> PaceDecision {
-        let entry = self.blocks.entry(block_id.clone()).or_insert(BlockPace {
-            committed_len: 0,
-            last_commit_at: now,
-            had_first_chunk: false,
-        });
-        let elapsed = now.saturating_duration_since(entry.last_commit_at);
-        if let Some(next_len) =
-            find_answer_commit_boundary(raw, entry.committed_len, elapsed, false)
-        {
-            entry.committed_len = next_len;
-            entry.last_commit_at = now;
-            entry.had_first_chunk = true;
-            return PaceDecision::CommitNow;
-        }
-        // 首包到达但尚未凑齐首段：触发一次轻量通知，让「组织答复」活体短词立即可见。
+        let entry = self
+            .blocks
+            .entry(block_id.clone())
+            .or_insert_with(|| BlockPace::new(now));
         if !entry.had_first_chunk && !raw.trim().is_empty() {
             entry.had_first_chunk = true;
             return PaceDecision::CommitNow;
@@ -78,7 +74,7 @@ impl StreamPacer {
         PaceDecision::Defer
     }
 
-    /// 收到一条 `ReasoningDelta`：折叠态极低频唤醒，展开态按段/节拍平滑推进。
+    /// 收到一条 `ReasoningDelta`：折叠态极低频唤醒，展开态交给帧定时器匀速推进。
     pub(crate) fn on_reasoning_delta(
         &mut self,
         block_id: &BlockId,
@@ -86,11 +82,10 @@ impl StreamPacer {
         visible: bool,
         now: Instant,
     ) -> PaceDecision {
-        let entry = self.blocks.entry(block_id.clone()).or_insert(BlockPace {
-            committed_len: 0,
-            last_commit_at: now,
-            had_first_chunk: false,
-        });
+        let entry = self
+            .blocks
+            .entry(block_id.clone())
+            .or_insert_with(|| BlockPace::new(now));
         if !visible {
             if !entry.had_first_chunk && !raw.trim().is_empty() {
                 entry.had_first_chunk = true;
@@ -105,15 +100,6 @@ impl StreamPacer {
             }
             return PaceDecision::Defer;
         }
-        let elapsed = now.saturating_duration_since(entry.last_commit_at);
-        if let Some(next_len) =
-            find_reasoning_commit_boundary(raw, entry.committed_len, elapsed, false)
-        {
-            entry.committed_len = next_len;
-            entry.last_commit_at = now;
-            entry.had_first_chunk = true;
-            return PaceDecision::CommitNow;
-        }
         if !entry.had_first_chunk && !raw.trim().is_empty() {
             entry.had_first_chunk = true;
             return PaceDecision::CommitNow;
@@ -121,8 +107,8 @@ impl StreamPacer {
         PaceDecision::Defer
     }
 
-    /// 兜底定时器到点：推进所有存在未提交尾部的流式块；返回 `(是否有提交, 是否仍需续订定时器)`。
-    pub(crate) fn flush_due(
+    /// 帧定时器到点：逐块推进游标；返回 `(是否有提交, 是否仍需续订定时器)`。
+    pub(crate) fn advance(
         &mut self,
         streaming: &[(BlockId, BlockKind, String)],
         now: Instant,
@@ -136,20 +122,30 @@ impl StreamPacer {
             if entry.committed_len >= raw.len() {
                 continue;
             }
-            let elapsed = now.saturating_duration_since(entry.last_commit_at);
-            let next_len = match kind {
-                BlockKind::Answer => {
-                    find_answer_commit_boundary(raw, entry.committed_len, elapsed, true)
+            let dt = now
+                .saturating_duration_since(entry.last_tick_at)
+                .min(CATCH_UP);
+            entry.last_tick_at = now;
+            let next = match kind {
+                BlockKind::Answer | BlockKind::Reasoning => {
+                    let candidate = smooth_next(raw, entry.committed_len, dt);
+                    if matches!(kind, BlockKind::Answer) {
+                        let safe = safe_cut(raw, candidate);
+                        let stalled = now.saturating_duration_since(entry.last_commit_at)
+                            >= STALL_RELEASE;
+                        if safe > entry.committed_len || stalled {
+                            if safe > entry.committed_len { safe } else { candidate }
+                        } else {
+                            entry.committed_len
+                        }
+                    } else {
+                        candidate
+                    }
                 }
-                BlockKind::Reasoning => {
-                    find_reasoning_commit_boundary(raw, entry.committed_len, elapsed, true)
-                }
-                _ => Some(raw.len()),
+                _ => raw.len(),
             };
-            if let Some(next_len) = next_len
-                && next_len > entry.committed_len
-            {
-                entry.committed_len = next_len;
+            if next > entry.committed_len {
+                entry.committed_len = next;
                 entry.last_commit_at = now;
                 committed_any = true;
             }
@@ -187,146 +183,92 @@ impl StreamPacer {
     }
 }
 
-/// 计算 `Answer` 流的下一次提交位置。
-fn find_answer_commit_boundary(
-    raw: &str,
-    committed: usize,
-    elapsed: Duration,
-    from_timer: bool,
-) -> Option<usize> {
+/// 按积压量与帧间隔计算本帧游标位置（字符粒度）。
+fn smooth_next(raw: &str, committed: usize, dt: Duration) -> usize {
     let start = clamp_char_boundary(raw, committed);
-    if start >= raw.len() {
-        return None;
-    }
     let tail = &raw[start..];
-    let in_fence = open_fence_state(&raw[..start]);
-
-    if let Some(fence) = in_fence {
-        // 代码围栏内：若围栏闭合立即整块提交；否则攒够多行或超时按行边界释放。
-        if let Some(close_end) = find_closing_fence_end(tail, fence) {
-            return Some(start + close_end);
-        }
-        let newlines = tail.as_bytes().iter().filter(|&&b| b == b'\n').count();
-        if newlines >= 3 || (newlines >= 1 && tail.len() >= FENCE_BATCH_MIN_BYTES) {
-            if let Some(nl) = tail.rfind('\n') {
-                return Some(start + nl + 1);
-            }
-        }
-        if elapsed >= FENCE_FLUSH_INTERVAL {
-            if let Some(nl) = tail.rfind('\n') {
-                return Some(start + nl + 1);
-            }
-            if from_timer && elapsed >= FENCE_FLUSH_INTERVAL * 2 {
-                return Some(raw.len());
-            }
-        }
-        return None;
+    let backlog = tail.chars().count();
+    if backlog == 0 {
+        return raw.len();
     }
-
-    // 围栏外：若缓冲里开启了代码围栏但尚未闭合，只把围栏之前的安全正文先放出去，
-    // 代码块留待成行或闭合再释放，避免半截 ``` 触发 Markdown 错乱。
-    if let Some(fence_pos) = find_opening_fence_start(tail) {
-        if fence_pos > 0 {
-            return Some(start + fence_pos);
-        }
-        // tail 本身就以开围栏起步：等它攒出几行或闭合。
-        let fence_after = &tail[fence_pos..];
-        let after_header = fence_after.find('\n').map(|i| i + 1);
-        if let Some(body_start) = after_header {
-            let body = &fence_after[body_start..];
-            if let Some(fence) = parse_fence_opener(fence_after)
-                && let Some(close_end) = find_closing_fence_end(body, fence)
-            {
-                return Some(start + fence_pos + body_start + close_end);
-            }
-            let body_lines = body.as_bytes().iter().filter(|&&b| b == b'\n').count();
-            if body_lines >= 3 || (elapsed >= FENCE_FLUSH_INTERVAL && body_lines >= 1) {
-                if let Some(nl) = body.rfind('\n') {
-                    return Some(start + fence_pos + body_start + nl + 1);
-                }
-            }
-        }
-        if from_timer && elapsed >= FENCE_FLUSH_INTERVAL * 2 {
-            return Some(raw.len());
-        }
-        return None;
-    }
-
-    // 1. 段落边界（\n\n）：最理想的整段释放时机。
-    if let Some(para) = tail.rfind("\n\n") {
-        let end = start + para + 2;
-        if end > start {
-            return Some(end);
-        }
-    }
-
-    // 2. 完整换行（标题 / 列表项 / 表格行 / 达到最小字节的行）。
-    if let Some(nl) = tail.rfind('\n') {
-        let prefix = &tail[..nl];
-        let trimmed = prefix.trim_start();
-        let structural = trimmed.starts_with('#')
-            || trimmed.starts_with("- ")
-            || trimmed.starts_with("* ")
-            || trimmed.starts_with("> ")
-            || trimmed.starts_with('|')
-            || looks_like_ordered_list(trimmed);
-        if tail.len() >= LINE_COMMIT_MIN_BYTES || structural {
-            return Some(start + nl + 1);
-        }
-    }
-
-    // 3. 长段落句末标点：不等整段憋完，按完整句子自然推进。
-    if tail.len() >= SENTENCE_COMMIT_MIN_BYTES
-        && let Some(rel) = last_sentence_end(tail)
-    {
-        return Some(start + rel);
-    }
-
-    // 4. 兜底节拍：超过 180ms 按干净边界推进；超过 2× 间隔且由定时器触发则全量放行。
-    if elapsed >= FALLBACK_FLUSH_INTERVAL {
-        if from_timer && elapsed >= FALLBACK_FLUSH_INTERVAL * 2 {
-            return Some(raw.len());
-        }
-        if tail.len() >= FALLBACK_MIN_BYTES {
-            let cut = clean_fallback_cut(tail);
-            if cut > 0 {
-                return Some(start + cut);
-            }
-            return Some(raw.len());
-        }
-    }
-
-    None
+    let step = (backlog as u128 * dt.as_micros())
+        .div_ceil(CATCH_UP.as_micros())
+        .clamp(1, backlog as u128) as usize;
+    tail.char_indices()
+        .nth(step)
+        .map_or(raw.len(), |(idx, _)| start + idx)
 }
 
-fn find_reasoning_commit_boundary(
-    raw: &str,
-    committed: usize,
-    elapsed: Duration,
-    from_timer: bool,
-) -> Option<usize> {
-    let start = clamp_char_boundary(raw, committed);
-    if start >= raw.len() {
-        return None;
-    }
-    let tail = &raw[start..];
-    if let Some(para) = tail.rfind("\n\n") {
-        return Some(start + para + 2);
-    }
-    if elapsed >= FALLBACK_FLUSH_INTERVAL {
-        if from_timer && elapsed >= FALLBACK_FLUSH_INTERVAL * 2 {
-            return Some(raw.len());
+/// 把切点调整到 Markdown 成形边界：未成形前缀若其成形所需字符已在缓冲里则整体放出（向前延伸），
+/// 否则回退到行首或反引号之前；绝不在未成形处停步等待定时器。
+fn safe_cut(raw: &str, end: usize) -> usize {
+    let mut end = end;
+    loop {
+        let head = &raw[..end];
+        let line_start = head.rfind('\n').map_or(0, |i| i + 1);
+        let line = &head[line_start..];
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            return end;
         }
-        if let Some(nl) = tail.rfind('\n')
-            && nl > 0
+        let rest = &raw[end..];
+        let line_end = rest.find('\n').map(|i| end + i + 1);
+        let hold_line = |line_end: Option<usize>| match line_end {
+            Some(e) => Ok(e),
+            None => Err(line_start),
+        };
+        let step = if let Some((ch, _)) = open_fence_state(&head[..line_start]) {
+            if trimmed.bytes().all(|b| b == ch) {
+                hold_line(line_end)
+            } else {
+                return end;
+            }
+        } else if is_unformed_line_prefix(trimmed) {
+            if matches!(trimmed.as_bytes()[0], b'`' | b'~') {
+                hold_line(line_end)
+            } else {
+                let line_rest = rest.split('\n').next().unwrap_or("");
+                match line_rest
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_digit() && !"#-*>|+.".contains(*c))
+                {
+                    Some((i, c)) => Ok(end + i + c.len_utf8()),
+                    None => Err(line_start),
+                }
+            }
+        } else if trimmed.bytes().filter(|&b| b == b'`').count() % 2 == 1
+            && let Some(pos) = line.rfind('`')
         {
-            return Some(start + nl + 1);
-        }
-        if tail.len() >= 32 {
-            return Some(start + clean_fallback_cut(tail).max(tail.len()));
+            match rest.split('\n').next().and_then(|r| r.find('`')) {
+                Some(i) => Ok(end + i + 1),
+                None => Err(line_start + pos),
+            }
+        } else {
+            return end;
+        };
+        match step {
+            Ok(next) if next > end => end = next,
+            Ok(_) => return end,
+            Err(back) => return back,
         }
     }
-    None
+}
+fn is_unformed_line_prefix(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    let first = bytes[0];
+    if matches!(first, b'`' | b'~')
+        && (bytes.iter().all(|&b| b == first) || parse_fence_opener(trimmed).is_some())
+    {
+        return true;
+    }
+    if bytes
+        .iter()
+        .all(|b| matches!(b, b'#' | b'-' | b'*' | b'>' | b'|' | b'+'))
+    {
+        return true;
+    }
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && (digits == bytes.len() || (digits + 1 == bytes.len() && bytes[digits] == b'.'))
 }
 
 fn clamp_char_boundary(text: &str, idx: usize) -> usize {
@@ -370,71 +312,6 @@ fn is_fence_closer(trimmed: &str, ch: u8, min_len: usize) -> bool {
             .iter()
             .all(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
-
-fn find_opening_fence_start(tail: &str) -> Option<usize> {
-    let mut offset = 0usize;
-    for line in tail.split_inclusive('\n') {
-        if parse_fence_opener(line.trim_start()).is_some() {
-            return Some(offset);
-        }
-        offset += line.len();
-    }
-    None
-}
-
-fn find_closing_fence_end(tail: &str, (ch, len): (u8, usize)) -> Option<usize> {
-    let mut offset = 0usize;
-    for line in tail.split_inclusive('\n') {
-        let line_end = offset + line.len();
-        if line.ends_with('\n') && is_fence_closer(line.trim_start(), ch, len) {
-            return Some(line_end);
-        }
-        offset = line_end;
-    }
-    None
-}
-
-fn looks_like_ordered_list(trimmed: &str) -> bool {
-    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0 && trimmed[digits..].starts_with(". ")
-}
-
-fn last_sentence_end(tail: &str) -> Option<usize> {
-    let mut last: Option<usize> = None;
-    for (idx, ch) in tail.char_indices() {
-        let end = idx + ch.len_utf8();
-        if matches!(ch, '。' | '！' | '？' | '；') {
-            last = Some(end);
-        } else if matches!(ch, '.' | '!' | '?')
-            && tail[end..].starts_with(|c: char| c.is_whitespace())
-        {
-            last = Some(end);
-        }
-    }
-    last
-}
-
-/// 兜底推进时尽量落到标点/空格/换行上，避免把英文单词或行内代码劈成两半。
-fn clean_fallback_cut(tail: &str) -> usize {
-    if let Some(sent) = last_sentence_end(tail) {
-        return sent;
-    }
-    // 避免切断未闭合的行内反引号 `` `code ``
-    let backticks = tail.bytes().filter(|&b| b == b'`').count();
-    let search_slice = if backticks % 2 == 1 {
-        tail.rfind('`').map(|pos| &tail[..pos]).unwrap_or(tail)
-    } else {
-        tail
-    };
-    for (idx, ch) in search_slice.char_indices().rev() {
-        let end = idx + ch.len_utf8();
-        if matches!(ch, '，' | '、' | '：' | ',' | ':' | ' ' | '\n') && end >= 8 {
-            return end;
-        }
-    }
-    search_slice.len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,89 +320,158 @@ mod tests {
         BlockId::new(s).expect("valid block id")
     }
 
-    #[test]
-    fn defers_small_tokens_and_commits_on_paragraph_boundary() {
-        let mut pacer = StreamPacer::default();
-        let id = bid("blk-1");
-        let t0 = Instant::now();
+    fn frame(n: u64) -> Duration {
+        Duration::from_millis(16 * n)
+    }
 
-        // 首个极短 token：唤醒一次活体短词，但可见正文仍为空（不逐字抖动）
-        assert_eq!(
-            pacer.on_answer_delta(&id, "我先", t0),
-            PaceDecision::CommitNow
-        );
-        assert_eq!(pacer.visible_slice(&id, "我先"), "");
-
-        // 连续小增量在阈值内被合并暂存，零多余重绘
-        assert_eq!(
-            pacer.on_answer_delta(&id, "我先检查一下代码", t0 + Duration::from_millis(20)),
-            PaceDecision::Defer
-        );
-        assert_eq!(pacer.visible_slice(&id, "我先检查一下代码"), "");
-
-        // 到达段落空行：整段一次性释放
-        let para = "我先检查一下代码结构。\n\n下一段起头";
-        assert_eq!(
-            pacer.on_answer_delta(&id, para, t0 + Duration::from_millis(40)),
-            PaceDecision::CommitNow
-        );
-        assert_eq!(pacer.visible_slice(&id, para), "我先检查一下代码结构。\n\n");
-        assert!(pacer.has_pending(&id, para.len()));
+    fn streaming(id: &BlockId, raw: &str) -> Vec<(BlockId, BlockKind, String)> {
+        vec![(id.clone(), BlockKind::Answer, raw.to_string())]
     }
 
     #[test]
-    fn batches_fenced_code_lines_and_releases_on_close() {
+    fn small_backlog_drains_over_several_frames_without_jumping() {
         let mut pacer = StreamPacer::default();
-        let id = bid("blk-code");
+        let id = bid("blk-smooth");
         let t0 = Instant::now();
-
-        let partial = "```rust\nlet a = 1;\n";
-        assert_eq!(
-            pacer.on_answer_delta(&id, partial, t0),
-            PaceDecision::CommitNow
-        );
-        assert_eq!(pacer.visible_slice(&id, partial), "");
-
-        let two_lines = "```rust\nlet a = 1;\nlet b = 2;\n";
-        assert_eq!(
-            pacer.on_answer_delta(&id, two_lines, t0 + Duration::from_millis(30)),
-            PaceDecision::Defer
-        );
-
-        let closed = "```rust\nlet a = 1;\nlet b = 2;\n```\n";
-        assert_eq!(
-            pacer.on_answer_delta(&id, closed, t0 + Duration::from_millis(60)),
-            PaceDecision::CommitNow
-        );
-        assert_eq!(pacer.visible_slice(&id, closed), closed);
-    }
-
-    #[test]
-    fn fallback_timer_flushes_pending_tail_without_splitting_inline_code() {
-        let mut pacer = StreamPacer::default();
-        let id = bid("blk-slow");
-        let t0 = Instant::now();
-
-        let raw = "正在分析核心模块，重点排查 `timeline";
+        let raw = "The quick brown fox jumps over the lazy dog again and again";
         let _ = pacer.on_answer_delta(&id, raw, t0);
-        let streaming = vec![(id.clone(), BlockKind::Answer, raw.to_string())];
+        let s = streaming(&id, raw);
 
-        // 180ms 兜底：切在未闭合反引号之前，不把半截 `timeline 放出去闪胶囊
-        let (committed, still_pending) = pacer.flush_due(
-            &streaming,
-            t0 + FALLBACK_FLUSH_INTERVAL + Duration::from_millis(5),
-        );
-        assert!(committed);
-        assert!(still_pending);
-        assert_eq!(pacer.visible_slice(&id, raw), "正在分析核心模块，重点排查 ");
+        let mut last = 0;
+        let mut frames = 0;
+        while pacer.has_pending(&id, raw.len()) {
+            frames += 1;
+            let (_, _) = pacer.advance(&s, t0 + frame(frames));
+            let now_len = pacer.visible_slice(&id, raw).len();
+            assert!(now_len >= last, "cursor must be monotonic");
+            assert!(now_len - last < raw.len() / 2, "no single-frame jump");
+            last = now_len;
+            assert!(frames < 200, "must drain");
+        }
+        assert!(frames >= 4, "drains across multiple frames, got {frames}");
+        assert_eq!(pacer.visible_slice(&id, raw), raw);
+    }
 
-        // 2× 超时兜底：剩余全部放行
-        let (committed2, still_pending2) = pacer.flush_due(
-            &streaming,
-            t0 + FALLBACK_FLUSH_INTERVAL * 3 + Duration::from_millis(10),
-        );
-        assert!(committed2);
-        assert!(!still_pending2);
+    #[test]
+    fn large_backlog_catches_up_within_bounded_latency() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-burst");
+        let t0 = Instant::now();
+        let raw = "字".repeat(600);
+        let _ = pacer.on_answer_delta(&id, &raw, t0);
+        let s = streaming(&id, &raw);
+        let mut frames = 0;
+        while pacer.has_pending(&id, raw.len()) {
+            frames += 1;
+            pacer.advance(&s, t0 + frame(frames));
+            assert!(frames < 200);
+        }
+        assert!(frames <= 100, "catch-up bounded, got {frames} frames");
+    }
+
+    #[test]
+    fn cursor_never_splits_utf8() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-utf8");
+        let t0 = Instant::now();
+        let raw = "正在分析核心模块😀重点排查";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        let s = streaming(&id, raw);
+        for n in 1..60 {
+            pacer.advance(&s, t0 + frame(n));
+            let _ = pacer.visible_slice(&id, raw);
+        }
+        assert_eq!(pacer.visible_slice(&id, raw), raw);
+    }
+
+    #[test]
+    fn partial_fence_marker_is_held_back_until_stall_guard() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-fence");
+        let t0 = Instant::now();
+        let raw = "好的\n``";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        let s = streaming(&id, raw);
+        for n in 1..10 {
+            pacer.advance(&s, t0 + frame(n));
+        }
+        assert_eq!(pacer.visible_slice(&id, raw), "好的\n");
+        pacer.advance(&s, t0 + frame(10) + STALL_RELEASE);
+        pacer.advance(&s, t0 + frame(11) + STALL_RELEASE);
+        assert_eq!(pacer.visible_slice(&id, raw), raw);
+    }
+
+    #[test]
+    fn unmatched_inline_backtick_is_not_revealed_early() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-inline");
+        let t0 = Instant::now();
+        let raw = "重点排查 `timeline";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        let s = streaming(&id, raw);
+        for n in 1..14 {
+            pacer.advance(&s, t0 + frame(n));
+        }
+        assert_eq!(pacer.visible_slice(&id, raw), "重点排查 ");
+    }
+
+    #[test]
+    fn bare_list_marker_waits_for_its_content() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-list");
+        let t0 = Instant::now();
+        let raw = "说明：\n-";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        let s = streaming(&id, raw);
+        for n in 1..14 {
+            pacer.advance(&s, t0 + frame(n));
+        }
+        assert_eq!(pacer.visible_slice(&id, raw), "说明：\n");
+    }
+
+    #[test]
+    fn buffered_inline_code_span_is_revealed_atomically_without_stalling() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-span");
+        let t0 = Instant::now();
+        let raw = "重点排查 `timeline` 模块，再看 `advance` 与 `visible_slice` 的配合。";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        let s = streaming(&id, raw);
+        let mut frames = 0;
+        while pacer.has_pending(&id, raw.len()) {
+            frames += 1;
+            pacer.advance(&s, t0 + frame(frames));
+            let seen = pacer.visible_slice(&id, raw);
+            assert_eq!(seen.matches('`').count() % 2, 0, "half span: {seen:?}");
+            assert!(frames < 40, "must not wait for the stall timer");
+        }
+    }
+
+    #[test]
+    fn buffered_fence_opener_and_list_marker_do_not_stall() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-struct");
+        let t0 = Instant::now();
+        let raw = "说明：\n- 第一项\n1. 第二项\n```rust\nlet a = 1;\n```\n完。";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        let s = streaming(&id, raw);
+        let mut frames = 0;
+        while pacer.has_pending(&id, raw.len()) {
+            frames += 1;
+            pacer.advance(&s, t0 + frame(frames));
+            assert!(frames < 60, "stalled at {:?}", pacer.visible_slice(&id, raw));
+        }
+    }
+
+    #[test]
+    fn finish_releases_everything_instantly() {
+        let mut pacer = StreamPacer::default();
+        let id = bid("blk-final");
+        let t0 = Instant::now();
+        let raw = "尚未播完的尾巴";
+        let _ = pacer.on_answer_delta(&id, raw, t0);
+        assert_eq!(pacer.visible_slice(&id, raw), "");
+        pacer.finish(&id);
         assert_eq!(pacer.visible_slice(&id, raw), raw);
     }
 
@@ -554,3 +500,4 @@ mod tests {
         );
     }
 }
+

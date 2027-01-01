@@ -660,7 +660,7 @@ fn apply_event(
     should_notify
 }
 
-/// 流式段落发布门控兜底定时器:仅在存在未提交缓冲尾时按 180ms 节拍推进,空载自动退出。
+/// 流式段落发布门控兜底定时器:仅在存在未提交缓冲尾时按帧节拍匀速推进,空载自动退出。
 fn arm_stream_pacer_tick(store: &mut SessionStore, cx: &mut Context<SessionStore>) {
     if store.stream_pacer.timer_armed {
         return;
@@ -669,13 +669,13 @@ fn arm_stream_pacer_tick(store: &mut SessionStore, cx: &mut Context<SessionStore
     cx.spawn(async move |entity, cx| {
         loop {
             cx.background_executor()
-                .timer(crate::stream_pacer::FALLBACK_FLUSH_INTERVAL)
+                .timer(crate::stream_pacer::TICK_INTERVAL)
                 .await;
             let keep_going = entity
                 .update(cx, |store, cx| {
                     let (committed, still_pending) = store
                         .stream_pacer
-                        .flush_due(&store.streaming, std::time::Instant::now());
+                        .advance(&store.streaming, std::time::Instant::now());
                     if committed {
                         cx.notify();
                     }
